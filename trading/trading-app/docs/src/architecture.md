@@ -1,0 +1,170 @@
+# Architecture
+
+Status: describes the code as committed. The proposed public facade is parked
+for later; see [future-api.md](future-api.md). This page is the map — the
+module and item docs are the reference.
+
+## Bird's-eye
+
+```text
+                    IBKR gateway
+                         │
+        ┌────────────────┼─────────────────┐
+        │                │                 │
+        ▼                ▼                 ▼
+  market_data       order_update_stream  syncer
+  (bars, prices)    (status/open/exec)   (startup/reconnect)
+        │                │                 │
+        ▼                ▼                 ▼
+    strategy  ──────▶ execution ───────▶ database
+   (outcomes)        (orders, fills)     (TimescaleDB)
+        ▲
+        │
+  strategy_wrappers (gates, blended5 fund)
+```
+
+- `market_data` turns IBKR subscriptions into consolidated bars and prices, and
+  fans them to strategies through SPMC ring buffers.
+- `strategy` consumes bars and returns a `BarUpdateOutcome`: emit orders now,
+  ask the engine to compute the target/current difference, or do nothing.
+- `execution` translates outcomes into IBKR orders, mirrors working orders,
+  applies fills, and keeps positions/transactions in sync.
+- `database` is the only persistence layer; all writes go through it.
+- `init_app` wires the live process. `backtester` replays history through the
+  same strategy code behind the `backtest` feature.
+- `server` is a read-only axum API over prices, FX, strategy values and health.
+
+## Layers
+
+| Module | Responsibility | Key types |
+| --- | --- | --- |
+| `database` | Models, CRUD, executors, table accessors | `Exec`, `DbTxn`, `DbDirect`, `DbTables`, `CRUD`, `DbError` |
+| `market_data` | Consolidation, prices, rings, consumers | `Consolidator`, `DataSubscription`, SPMC producers/consumers, `PriceSupplier` |
+| `strategy` | Strategy contract, intents, fund | `Strategy`, `BarUpdateOutcome`, `StrategyDetails`, `blended5_fund` |
+| `strategy_wrappers` | Gate/chain composition | `GateLogic`, `FundGate`, `PoolState` |
+| `execution` | Orders, fills, sync | `OrderEngine`, `OrderIBKR`, `OrderStore`, `SyncerEngine`, `OrderUpdateStreamController` |
+| `backtester` | Historical replay | `BacktestMode`, replay contexts, oracle, output |
+| `init_app` | Live bootstrap | configuration, strategy parameters, controllers |
+| `server` | HTTP reads | axum routes, `ApplicationState` |
+
+## Live lifecycle
+
+1. **Bootstrap** — `init_app` reads configuration, builds the strategy roster
+   and `StrategyDetails`, creates the consolidator and the database pool, then
+   starts the order-update stream, the syncer and the server.
+2. **Startup/reconnect sync** — `SyncerEngine` replays executions, open orders
+   and positions from IBKR through the same handlers used live, so the DB
+   converges to the broker's view. Reconciliation is additive: it writes the
+   *discrepancy*, never an absolute overwrite.
+3. **Bars** — subscriptions feed producers; the consolidator closes bars and
+   pushes them into the strategy ring; each strategy's consumer calls its
+   flush/`on_bar` path on its own turn.
+4. **Outcome** — a strategy returns `EmitOrders` (cancel/place now),
+   `PendingDbQuery` (the engine reads target and current positions and decides)
+   or `NoAction`.
+5. **Orders** — `OrderEngine` writes an *optimistic* open-order row
+   (`order_perm_id = -1`) before/at submission, then IBKR acknowledgements
+   replace it with the real `(perm_id, order_id)` row.
+6. **Fills** — the order-update stream dispatches execution, commission, open
+   order and order-status events. One execution becomes one `DbTxn`: duplicate
+   check → `read_for_update` of its open order → open-order update/delete +
+   transaction insert + current-position and cash updates → commit. Only after
+   commit does it forward the strategy hook and place parked orders.
+7. **Shutdown** — controllers and the gateway are stopped; `DbTxn` rolls back
+   anything uncommitted on drop.
+
+## Execution semantics
+
+- **Duplicate executions** are ignored by `execution_id` before any write.
+- **Partial fills** keep the open-order row and persist
+  `filled = max(existing, cumulative_quantity)`; the position moves by the
+  execution's `shares`. A fill whose `cumulative_quantity == quantity` deletes
+  the row (full fill).
+- **Signs** — quantities are signed. Both transactions and positions sign from
+  `side == "BOT"` (buy positive, sell negative); cash is the opposite.
+- **Cash rows** are positions whose `stock` is `CASH:<currency>`; their
+  quantity is the available cash in the strategy's base currency. Do not
+  confuse them with instrument positions.
+- **Order references** — working orders carry the bare strategy name;
+  a parked/opening order may carry `strategy:price`, where `price` is the
+  reference price used for funding. Reconciliation uses the order's own
+  `order_ref` to find its peer working orders.
+- **Reconciliation gate** — `PendingDbQuery` only places orders when the
+  target/current difference is not already covered by working + parked orders.
+
+## Persistence
+
+- `Exec` is the single executor seam: either a borrowed pool or a borrowed
+  `&mut PgConnection`. `DbTxn` owns a transaction (auto-rollback on drop);
+  `DbDirect` holds a pooled connection (or acquires per statement).
+- `DbTables` gives one accessor per model (`db.open_orders(&asset)`,
+  `db.current_positions(&asset)`, …). Handles borrow the session and are
+  exclusive.
+- `CRUDTrait` implements create/read/update/delete and upsert. Two tables are
+  deliberately **append-only**: `logs.logs` and `trading.notifications` have
+  generated identity ids and no natural key, so their wrappers expose only
+  `create`/`read_all` (misuse is a compile error).
+- `trading.staged_commissions` is a merge buffer: commission reports are staged,
+  and SQL triggers apply them to the transaction row (latest fee wins, only the
+  applied staged ids are deleted).
+- Historical market data uses TimescaleDB hypertables. Bulk backfills go through
+  `BatchDbCreator`, which stages with `COPY` and merges in one transaction; call
+  `flush()` to await the worker before shutdown/assertions.
+- `logs.logs` is a TimescaleDB table too; it is append-only by design.
+
+## Fund layer
+
+The `blended5` fund runs four sleeves against one pool:
+
+- Each sleeve is a `SleeveExecutor` with its own gate chain; `FundGate` is the
+  gate that participates in the fund.
+- Fund state (`PoolState`) is **per run**. It is created lazily by
+  `FundGate::new` on the constructing thread (thread-local lookup) and captured
+  as an `Arc` by every gate; flush paths use the captured `Arc`, never TLS.
+- The ledger lives inside the run behind an `RwLock`. It is armed once in the
+  sleeve warm-up, with capital derived from the sleeves' SGD values
+  (`get_strategy_sgd_value`) and residual `0`; `e_i = capital / N`.
+- Month-end reallocation moves each sleeve's `CASH:SGD` toward the equal share.
+  The `PoolState` interior mutability assumes the run's single-thread execution
+  contract; see the `unsafe impl Sync` safety note in `fund_gate.rs`.
+
+## Backtesting
+
+`backtest` swaps the live wiring for a historical replay of the same strategy
+code:
+
+- `BacktestMode::InMemory` — thread-local in-memory position/transaction state;
+  replay reads and writes never touch Postgres.
+- `BacktestMode::Db` — replay persists to the database through the normal CRUD
+  layer.
+
+The clock, oracle and output/rollup code are backtest-only. JSON scenario cases
+under `tests/execution` exercise the same handlers against a live test database.
+
+## Concurrency and blocking
+
+- One Tokio runtime drives async DB and network work. Strategy flushes are
+  synchronous and may bridge with `block_on`; `handle_bar_update_outcome` must
+  run off the async worker (the tests use `spawn_blocking`).
+- The order-update controller owns a dedicated OS thread for the IBKR
+  subscription and dispatches events onto Tokio.
+- The database pool is the only shared mutable resource across tasks; DB
+  sessions are short-lived and never held across IBKR calls.
+- `PoolState` is shared by the four sleeves of one run (single-thread class);
+  separate backtests on separate threads get separate runs.
+
+## Testing map
+
+| Area | Where |
+| --- | --- |
+| Models, CRUD, ops, concurrency, batch | `tests/database` |
+| Execution handlers, syncer, engine, FX plans | `tests/execution` + JSON |
+| Consolidator, rings, consumers, prices | `tests/market_data` |
+| HTTP API | `tests/server` |
+| Bootstrap and strategy roster | `tests/init_app` |
+| Scheduling, mappings, helpers | `tests/schedule`, `tests/exchange_mappings`, `tests/helpers` |
+| Replay and output | `tests/backtester` |
+
+Database tests are `#[ignore]` by default and require `TEST_DATABASE_URL`; they
+truncate the target database on setup and teardown, so point it at a dedicated
+test database and run one DB test binary at a time.

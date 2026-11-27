@@ -1,0 +1,78 @@
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "trading/trading-app/src/**"
+      - "trading/trading-app/docs/**"
+      - "trading/trading-app/Cargo.toml"
+      - "trading/trading-app/crud_models/**"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: trading/trading-app
+
+      - name: Build rustdoc (trading-app)
+        working-directory: trading/trading-app
+        env:
+          SQLX_OFFLINE: "true"
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps --document-private-items --lib
+
+      - name: Build rustdoc (crud_models)
+        working-directory: trading/trading-app
+        env:
+          SQLX_OFFLINE: "true"
+        run: cargo doc --no-deps --document-private-items --manifest-path crud_models/Cargo.toml
+
+      - uses: peaceiris/actions-mdbook@v2
+        with:
+          mdbook-version: "latest"
+
+      - name: Build the book
+        run: mdbook build trading/trading-app/docs
+
+      - name: Assemble the site
+        run: |
+          mkdir -p site/reference
+          cp -r trading/trading-app/docs/book/* site/
+          cp -r trading/trading-app/target/doc/* site/reference/
+          if [ -d trading/trading-app/crud_models/target/doc ]; then
+            mkdir -p site/reference/crud_models
+            cp -r trading/trading-app/crud_models/target/doc/crud_models/* site/reference/crud_models/
+          fi
+          touch site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -460,7 +460,7 @@ where
 ///
 /// Delegates to
 /// [`CurrentPositionsOps::update_positions_additive`](crate::database::models_crud::current_positions::current_positions::CurrentPositionsOps),
-/// passing [`BacktestMode::Db`](crate::backtester::setup::config::BacktestMode)
+/// passing `BacktestMode::Db`
 /// when the `backtest` feature is on so the SQL path (rather than the in-memory
 /// book) is used.
 async fn update_position(

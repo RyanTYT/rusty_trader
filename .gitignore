@@ -33,3 +33,5 @@ data/backtest-results/
 
 # Research scratch — 238 files. Comment out if you actually track research/
 research/
+# mdBook build output
+trading/trading-app/docs/book/
