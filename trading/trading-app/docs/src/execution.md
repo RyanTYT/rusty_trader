@@ -1,0 +1,138 @@
+# Execution and the OMS
+
+Execution is split into three pieces: an **order engine** that turns strategy
+outcomes into IBKR orders, an **order-update stream** that turns IBKR events into
+database transactions, and a **syncer** that replays broker state after a
+restart. All three write through the same handlers, so live and recovery paths
+cannot drift.
+
+## Orders
+
+`OrderEngine` holds only a pool and a runtime handle. The IBKR client and the
+parked-order store are passed per call, so the engine owns no broker lifecycle.
+
+`OrderIBKR` pairs a `Contract` with an `Order` and a parent index. Its equality
+is deliberately suffix-insensitive: `order_ref` is truncated at the first `:` so
+`"strat:123.4"` and `"strat"` are the same order. That is what lets a parked
+order be matched against the working order it becomes.
+
+Placement:
+
+- `place_order` allocates an id through the `OrderRouter`, submits, and writes an
+  **optimistic open-order row** keyed by `(perm_id = -1, order_id)` before IBKR
+  confirms. It returns the id immediately.
+- `place_orders` links bracket legs by `references_parent_order` and rewrites
+  each leg's `parent_id`; if the head fails, the batch aborts, later legs are
+  logged.
+- `place_order_checked` returns `Err` instead of panicking when the client is
+  dead; the unchecked variant still panics, because a dead client at that point
+  is a programming error.
+
+Cancellation is always attempted **before** placement for the same bar, so the
+broker never briefly holds both the old and the new position.
+
+## Reconciliation and funding
+
+`PendingDbQuery` is the engine's slow path:
+
+1. Read the strategy's target differences (`get_target_pos_diff_by_strat`).
+2. Read its working orders and overlay parked orders from redb.
+3. Ask `requires_reconciliation`: is every target difference already covered by
+   working quantity? If yes, do nothing.
+4. Build one `FxFundingPlan` from the collated stock **and** option diffs —
+   `CASH:` rows are the shared cash budget, and closing sales can fund openings
+   in either asset class.
+5. Run each ready batch through `on_new_qty_diff_for_strat`.
+6. Place root FX orders directly; park anything that is only partially funded.
+
+`on_new_qty_diff_for_strat` is where sizing happens. It looks up working orders
+under the **head order's** `order_ref` (bare `strategy` for closes and FX roots,
+`strategy:price` for openings), computes signed current exposure as
+`(|Σqty| − Σfilled) × sign(Σqty)`, then:
+
+- target 0 → cancel everything;
+- opposite sign or over-sized → cancel everything, resubmit the full target;
+- under-sized → submit the residual;
+- equal → nothing.
+
+The `order_ref` convention is load-bearing and stringly-typed; it is the main
+sharp edge of this subsystem.
+
+## The order-update stream
+
+`OrderUpdateStreamController` is a process singleton. It owns one OS thread for
+the IBKR subscription, parses events, and dispatches them onto Tokio through a
+1024-slot channel. If the subscription errors, the thread resubscribes after a
+short delay.
+
+Routing:
+
+| Event | Handler |
+|---|---|
+| `OrderStatus::Submitted` | `order_status::submitted` (read-only consistency check) |
+| `OrderStatus::PendingCancel / Cancelled / Inactive / ApiCancelled` | `order_status::cancelled` (delete both tables) |
+| `OpenOrder::Submitted / PreSubmitted` | `open_order::submitted` (replace optimistic row) |
+| `ExecutionData` | `execution::on_execution_update` |
+| `CommissionReport` | `commission_report::on_commission_update` |
+
+`open_order::submitted` validates the contract through `ContractBroker`, then in
+one transaction deletes `(-1, order_id)` and inserts the acknowledged row. It is
+idempotent: a replay leaves one row.
+
+## One fill, one transaction
+
+`on_execution_update` validates the contract and the asset type synchronously,
+resolves the strategy, then spawns a task that owns a single `DbTxn`:
+
+1. Reject a duplicate `execution_id` (silent no-op; IBKR re-sends).
+2. `read_for_update` the open order by `(perm_id, order_id)`; this serialises
+   concurrent fills for the same order.
+3. If there is no open order: insert the transaction, apply both position deltas
+   (instrument and `CASH:<currency>`), commit, then run the strategy hook and
+   release parked orders.
+4. If there is an open order: update or delete it, insert the transaction,
+   apply the same deltas, commit, then hooks and release.
+
+Semantics that are easy to get wrong:
+
+- **Full fill** is `cumulative_quantity == ⟨order quantity⟩`; the row is deleted.
+  There is no over-fill check.
+- **Partial fill** keeps the row and stores
+  `filled = max(existing, cumulative_quantity)`; the position moves by the
+  execution's `shares`, not by the cumulative. IBKR's cumulative is authoritative
+  for the counter because a reconnect can deliver a fill whose earlier partials
+  were never seen.
+- **Signs**: `side == "BOT"` is positive for transactions and positions; cash is
+  the opposite. This is implemented in one place in each table's mapping so the
+  two can never disagree (an earlier version signed them from opposite sides;
+  see [Known bugs](known_bugs.md)).
+- **Cash**: position rows whose `stock` is `CASH:<currency>` are cash balances;
+  for non-FX strategies an instrument position named `FX:a:b` is rewritten to
+  `CASH:a` before the delta is applied.
+
+Hooks and parked-order placement happen **after** commit. A failed write rolls
+the whole group back; the hook never fires for a fill that was not persisted.
+
+## Commissions
+
+Commission reports are staged in `trading.staged_commissions`, not applied
+directly. SQL triggers merge them into the transaction row:
+
+- the `try_apply` trigger locks the transaction row (`SELECT … FOR UPDATE`) and
+  overwrites `fees` with the latest report;
+- if the transaction does not exist yet, the row stays staged;
+- when the transaction is inserted, a data-modifying CTE applies the latest staged
+  fee and deletes only the rows it applied.
+
+Last report wins. The lock is what prevents a commission and its fill from
+missing each other under concurrency.
+
+## Drawbacks
+
+- `order_ref` parsing is a string protocol shared across strategies, the engine
+  and the parked-order store. It is the most likely source of future bugs.
+- A dead client panics in `place_order`; only the checked variant is safe.
+- Over-fills are not detected; the code trusts IBKR's cumulative quantity.
+- The controller is a process global, which makes two engines in one process
+  impossible (intentional, but it also means tests must exercise the handlers
+  directly rather than the controller).

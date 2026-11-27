@@ -596,8 +596,8 @@ impl<
     }
 }
 
-/// Implements [`CRUDTrait`](crate::database::crud::CRUDTrait) for a concrete table wrapper by forwarding every
-/// method to its inner [`CRUD`](crate::database::crud::CRUD) field.
+/// Implements [`CRUDTrait`] for a concrete table wrapper by forwarding every
+/// method to its inner [`CRUD`] field.
 ///
 /// Arguments: `(delegator_field, FullKeys, PrimaryKeys, UpdateKeys, Wrapper)`,
 /// where `Wrapper` is a generic type (`$crud<'a>`) exposing `delegator_field`.
@@ -668,7 +668,7 @@ macro_rules! implement_all_crud_methods {
     };
 }
 
-/// Implements [`CRUDTrait`](crate::database::crud::CRUDTrait) for an asset-class interface enum.
+/// Implements [`CRUDTrait`] for an asset-class interface enum.
 ///
 /// Arguments: `(Enum, FullKeys, PrimaryKeys, UpdateKeys, [Variant, ...])`.
 /// Each variant must hold a concrete CRUD whose key/row payloads correspond

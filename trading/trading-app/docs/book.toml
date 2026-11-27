@@ -1,0 +1,14 @@
+[book]
+title = "rusty_trader — design notes"
+authors = ["RyanTYT"]
+language = "en"
+description = "How the rusty_trader bot is put together: architecture, execution, persistence, testing, and the trade-offs behind them."
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "rust"
+git-repository-url = "https://github.com/RyanTYT/rusty_trader"
+site-url = "/rusty_trader/"
