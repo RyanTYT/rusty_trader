@@ -56,7 +56,7 @@ const COMMAND_SERVER_PORT: &str = "localhost:7462";
 /// [`with_gateway`] / [`with_gateway_retry`], which own both halves of the
 /// lifecycle (start -> use -> shutdown) in one place. `start` and `shutdown`
 /// are kept private/crate-visible so callers can't accidentally obtain an
-/// owned `IBGateway` and let it fall out of scope without shutting down.
+/// owned [`IBGateway`](crate::ibc) and let it fall out of scope without shutting down.
 pub struct IBGateway {
     child: Child,
     /// Set to true only inside `shutdown`. Read by `Drop` to distinguish a
@@ -392,10 +392,10 @@ async fn probe_gateway_handshake(addr: &str, probe_timeout: Duration) -> bool {
     matches!(timeout(probe_timeout, fut).await, Ok(Some(())))
 }
 
-/// The only supported way to use an `IBGateway`. Starts the gateway, hands
+/// The only supported way to use an [`IBGateway`](crate::ibc). Starts the gateway, hands
 /// a reference to `f`, then unconditionally attempts a graceful shutdown
 /// once `f` completes - success or not. There is no code path through this
-/// function that returns an owned `IBGateway` to the caller, so it's
+/// function that returns an owned [`IBGateway`](crate::ibc) to the caller, so it's
 /// structurally impossible (within this crate) to obtain one and forget to
 /// shut it down through normal, non-cancelled control flow.
 pub async fn with_gateway<F, Fut, T>(log_file: &str, f: F) -> Result<T, String>

@@ -240,7 +240,7 @@ pub struct DbMultiOutput {
     pub names: Vec<String>,
     /// One curve per strategy, same order as `names`.
     pub curves: Vec<EquityCurve>,
-    /// Fund-level residual cash reported by the run's `PoolState`, or the
+    /// Fund-level residual cash reported by the run's [`PoolState`](crate::strategy_wrappers::gates::impls::fund_gate), or the
     /// equal-split remainder when no fund pool exists.
     pub residual: f64,
     /// Sum of all per-strategy curves (the residual is NOT included).
@@ -258,7 +258,7 @@ impl HistoricalReplay {
     /// 1. every broker begins a slot and receives every available bar; parked
     ///    limit intents are drained immediately;
     /// 2. each bar is published to the clock/prices once, then every strategy
-    ///    sees it in turn and its outcome goes through `OrderEngine`;
+    ///    sees it in turn and its outcome goes through [`OrderEngine`](crate::execution::order_engine);
     /// 3. a bucket-end sentinel bar runs the same path, so pending
     ///    reconciliation work flushes at the close;
     /// 4. each strategy's equity is snapshotted from the DB and the rollup

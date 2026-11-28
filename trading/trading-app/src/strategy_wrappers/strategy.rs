@@ -1,7 +1,7 @@
-//! `BasicStrategy` — the base contract for a plain strategy (v2 restructure).
+//! [`BasicStrategy`](crate::strategy_wrappers::strategy) — the base contract for a plain strategy (v2 restructure).
 //!
 //! There is NO separate `NaiveSource` adapter: a concrete strategy implements
-//! this trait directly and it is used AS the chain head (the `GateEnum` head
+//! this trait directly and it is used AS the chain head (the [`GateEnum`](crate::strategy_wrappers::gate) head
 //! variant holds `dyn BasicStrategy`). `blended5_fund/strategies/*` implement
 //! it; `blended5_fund/enhancements/*` wrap them in gate chains.
 //!
@@ -52,7 +52,7 @@ pub struct ClockCtx {
 /// Base contract for a plain strategy: signal emission + warm-up lifecycle.
 ///
 /// `on_row` yields SIZING INTENTS (sc pre-stamped from `ctx.scale`, skip
-/// `unscaled`); the enhancement chain transforms them and the `SharesGate`
+/// `unscaled`); the enhancement chain transforms them and the [`SharesGate`](crate::strategy_wrappers::gates::impls::shares)
 /// tail converts once. Fill feedback enters via `on_realised`, routed by the
 /// fund's `on_fill`.
 pub trait BasicStrategy: Send + Sync + std::any::Any {
@@ -66,7 +66,7 @@ pub trait BasicStrategy: Send + Sync + std::any::Any {
     /// Emission for the current tick.
     ///
     /// Returns sizing intents (never shares): the enhancement chain transforms
-    /// them and the `SharesGate` tail converts once. The returned side is +1
+    /// them and the [`SharesGate`](crate::strategy_wrappers::gates::impls::shares) tail converts once. The returned side is +1
     /// long, -1 short, 0 explicit flatten.
     ///
     /// # Errors

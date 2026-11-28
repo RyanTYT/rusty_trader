@@ -36,7 +36,8 @@ jobs:
         working-directory: trading/trading-app
         env:
           SQLX_OFFLINE: "true"
-          RUSTDOCFLAGS: "-D warnings"
+          RUSTDOCFLAGS: "-D warnings -Z unstable-options --sort-modules-by-appearance"
+          RUSTC_BOOTSTRAP: "1"
         run: cargo doc --no-deps --document-private-items --lib
 
       - name: Build rustdoc (crud_models)

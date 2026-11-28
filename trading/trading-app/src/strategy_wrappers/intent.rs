@@ -1,16 +1,18 @@
-//! Inter-gate emission payload for strategy_wrappers (battery-exact mirror of
-//! `stratlab/stratlab/strategy_wrappers/intent.py`).
+//! Inter-gate emission payload: sizing intents rather than share counts.
 //!
-//! Gates between the chain head and the root transform SIZING INTENTS, not
-//! truncated share counts. Rationale = battery-exact arithmetic (ARCH-0 byte
-//! parity, promoted/blended5_fund/ARCHITECTURE.md §4):
+//! Gates between the chain head and the tail transform **sizing intents**.
+//! Keeping the arithmetic at the intent level is what makes the chain exact:
+//! weights multiply the notional, and only the tail truncates once.
 //!
-//!   battery: q = floor(N * sc * W_product / px)     (one truncation)
-//!   share-level weighting would give q = floor(floor(N/px) * W) — a different
-//!   integer where frac(N/px) * W crosses a unit boundary.
+//! ```text
+//!   intended:      q = floor(N * sc * W_product / px)      (one truncation)
+//!   share-level:   q = floor(floor(N / px) * W)            (different integer
+//!                                                          when frac(N/px)*W
+//!                                                          crosses a unit)
+//! ```
 //!
-//! So gate inputs/outputs are `{sym: Intent}`; the chain TAIL (`SharesGate`)
-//! converts to engine shares exactly once (`shares_from_intents`), which is
+//! So gate inputs/outputs are `{symbol: Intent}`; the chain tail ([`SharesGate`](crate::strategy_wrappers::gates::impls::shares))
+//! converts to engine shares exactly once ([`shares_from_intents`]), which is
 //! where the single truncation happens.
 
 use super::BarFrame;
@@ -28,7 +30,7 @@ use super::payload::ShareOut;
 ///   EqScale gate stays a fixed-path book because `shares_from_intents`
 ///   consumes ONLY this.
 /// - `strategy`: cross-sleeve attribution (§8 pooled emission). `None` =
-///   the owning sleeve (`SharesGate` passes it unattributed; the sleeve
+///   the owning sleeve ([`SharesGate`](crate::strategy_wrappers::gates::impls::shares) passes it unattributed; the sleeve
 ///   fills its own name when building order_ref). `Some(name)` = this
 ///   intent belongs to sleeve `name` (the central pooled trim emits the
 ///   whole fund's sheet through the completing sleeve's chain — order_ref
@@ -102,7 +104,7 @@ pub type IntentMap = Vec<(String, Intent)>;
 /// emits an EXPLICIT 0 target (forces the engine to sell-to-flat). A symbol
 /// with no printable bar is OMITTED (engine keeps the position — silent-skip).
 ///
-/// Attribution is stamped at the CONSUMER (`SharesGate` + pooled sheet):
+/// Attribution is stamped at the CONSUMER ([`SharesGate`](crate::strategy_wrappers::gates::impls::shares) + pooled sheet):
 /// own intents → `ShareOut.strategy = None`; the single share-count
 /// arithmetic stays here.
 pub fn shares_from_intents(intents: &IntentMap, bars: &BarFrame, zero_is_flat: bool) -> Vec<ShareOut> {

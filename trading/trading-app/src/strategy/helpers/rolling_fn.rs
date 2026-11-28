@@ -1279,7 +1279,7 @@ impl RollingDayVwap {
     }
 }
 
-/// `RollingBeta` — rolling ordinary-least-squares β of `y` on `x` over a
+/// [`RollingBeta`](crate::strategy::helpers::rolling_fn) — rolling ordinary-least-squares β of `y` on `x` over a
 /// fixed-size window (f64-based, like `RollingRankPct`). Used by the
 /// residual-momentum signal in `relative_v2`: regress an instrument's
 /// bar returns (y) on the benchmark/market's bar returns (x), then take
@@ -1354,7 +1354,7 @@ impl RollingBeta {
     }
 }
 
-/// `RollingFracDiff` — fractional differentiation of a price series of order
+/// [`RollingFracDiff`](crate::strategy::helpers::rolling_fn) — fractional differentiation of a price series of order
 /// `d ∈ (0, 1)` (López de Prado, *Advances in Financial Machine Learning*
 /// Ch. 5). Standard integer differencing (d=1, i.e. bar returns) is
 /// stationary but *memoryless*; the raw price (d=0) has full memory but is

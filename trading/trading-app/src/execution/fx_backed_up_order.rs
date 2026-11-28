@@ -34,7 +34,7 @@
 //!   table atomically.
 //!
 //! The store is process-local file state, not a database transaction: it is not
-//! coordinated with `DbTxn`, and two processes opening the same redb file will
+//! coordinated with [`DbTxn`](crate::database::db), and two processes opening the same redb file will
 //! contend on the file lock.
 
 use ibapi::contracts::SecurityType;
@@ -210,7 +210,7 @@ impl OrderStore {
     }
 
     /// Removes `orders` from the parked list for `key` in one write transaction.
-    /// Matching uses `OrderIBKR` equality, so the `"{strategy}:{price}"` suffix is ignored
+    /// Matching uses [`OrderIBKR`](crate::execution::order_engine) equality, so the `"{strategy}:{price}"` suffix is ignored
     /// and a plain-strategy order matches its parked counterpart.
     ///
     /// A missing key is `Ok(())`. When the key exists, the kept remainder is

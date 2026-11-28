@@ -32,14 +32,14 @@
 //!    table. Orders awaiting FX cash are parked in the redb store instead.
 //! 3. IBKR sends an execution or order status; the controller routes it to the
 //!    matching handler under [`event_handlers`](crate::execution::order_update_stream::event_handlers).
-//! 4. The handler applies the change in **one** `DbTxn`: open order,
+//! 4. The handler applies the change in **one** [`DbTxn`](crate::database::db): open order,
 //!    transaction row, current position and currency position commit together.
 //!    Post-commit work (strategy hooks, placing backed-up orders) happens only
 //!    after that commit.
 //!
 //! # Invariants
 //!
-//! - Never hold a `DbTxn` across an IBKR call, a sleep, or a spawned task.
+//! - Never hold a [`DbTxn`](crate::database::db) across an IBKR call, a sleep, or a spawned task.
 //! - An execution is idempotent by `execution_id`; duplicates are ignored.
 //! - An open order is identified by `(perm_id, order_id)`; the optimistic row
 //!   uses `perm_id = -1` until the broker acknowledges it.
@@ -50,7 +50,7 @@
 //!
 //! [`order_update_stream`](crate::execution::order_update_stream) and [`syncer`](crate::execution::syncer) are compiled only for live builds.
 //! Backtests drive the same handlers through [`traits`](crate::execution::traits) fakes and the
-//! `OrderSubmitter`/`PriceSupplier` seams, without IB Gateway.
+//! `OrderSubmitter`/[`PriceSupplier`](crate::market_data::traits::current_price) seams, without IB Gateway.
 //!
 //! [`BarUpdateOutcome`]: crate::strategy::strategy::BarUpdateOutcome
 

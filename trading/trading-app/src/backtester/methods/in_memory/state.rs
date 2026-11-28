@@ -242,7 +242,7 @@ pub fn clear() {
 //   same `on_fill → apply_realised` shape as direct fills.
 
 /// One routed realized fill (engine-side record; the sleeve layer converts
-/// to its `RealisedFill`).
+/// to its [`RealisedFill`](crate::strategy_wrappers::payload)).
 #[derive(Debug, Clone)]
 pub struct MailFill {
     pub sym: String,

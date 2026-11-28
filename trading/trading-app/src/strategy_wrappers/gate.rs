@@ -1,18 +1,18 @@
 //! The gate contract + enum (v2 restructure — ONE file holds the trait, the
-//! macro and the single `GateEnum` registration).
+//! macro and the single [`GateEnum`](crate::strategy_wrappers::gate) registration).
 //!
 //! What a Gate is: a PURE transform in a chain tree. `on_bar_update(up, bars,
 //! ctx)` with `up: None` = produce (head), `Some(up)` = transform the upstream
 //! emission. `on_realised` receives engine-cleared fills (routed by the fund's
 //! `on_fill`, NEVER inferred) — default no-op.
 //!
-//! What the enum is: `GateEnum` is a TREE (`Chain(head, tail)`, both boxed).
+//! What the enum is: [`GateEnum`](crate::strategy_wrappers::gate) is a TREE (`Chain(head, tail)`, both boxed).
 //! The nested calling is injected in ONE place — the `Chain` arm below — so
 //! gates never route each other and stay reusable/composable. Chains are
 //! built receiver-first: `head.chain(w1).chain(w2)` evaluates head → w1 → w2.
 //!
 //! Execution: `chain::run_chain` drives a whole chain per bar; the tail MUST
-//! be `SharesGate` (type-level safety net at the runner).
+//! be [`SharesGate`](crate::strategy_wrappers::gates::impls::shares) (type-level safety net at the runner).
 //!
 //! Registration: one variant line per gate in the `strategy_gate_enum!`
 //! invocation below (mirrors `strategy_enum!` in `strategy/strategy.rs`);
@@ -38,7 +38,7 @@ pub trait GateLogic {
     fn on_realised(&mut self, _fills: &[RealisedFill], _ctx: &ClockCtx) {}
 }
 
-/// Generates `GateEnum` + `chain()` + `GateLogic` dispatch + per-variant
+/// Generates [`GateEnum`](crate::strategy_wrappers::gate) + `chain()` + [`GateLogic`](crate::strategy_wrappers::gate) dispatch + per-variant
 /// `From` impls. Registration = ONE variant line.
 #[macro_export]
 macro_rules! strategy_gate_enum {
@@ -46,7 +46,7 @@ macro_rules! strategy_gate_enum {
         pub enum GateEnum {
             /// (head-applying-first, tail) — BOTH boxed (recursive enum; also
             /// mirrors the settled v2 receiver-first design note). The nested
-            /// calling lives ONLY here — the Chain arm of the two `GateLogic`
+            /// calling lives ONLY here — the Chain arm of the two [`GateLogic`](crate::strategy_wrappers::gate)
             /// match blocks below.
             Chain(Box<GateEnum>, Box<GateEnum>),
             $($variant($type)),*
@@ -137,7 +137,7 @@ strategy_gate_enum! {
     OrderGate(crate::strategy_wrappers::gates::impls::order_gate::OrderGate),
 }
 
-/// Convenience constructor for the `BasicStrategy` head variant.
+/// Convenience constructor for the [`BasicStrategy`](crate::strategy_wrappers::strategy) head variant.
 pub fn basic(s: impl BasicStrategy + 'static) -> GateEnum {
     GateEnum::BasicStrategy(Box::new(s))
 }
@@ -154,7 +154,7 @@ pub fn downcast_leaf<T: std::any::Any, A: std::any::Any>(g: &mut A) -> Option<&m
 }
 
 /// Introspection: a mutable handle to the chain HEAD as `dyn Any`, when the
-/// head is a boxed `BasicStrategy`. Sleeves use this to downcast to their own
+/// head is a boxed [`BasicStrategy`](crate::strategy_wrappers::strategy). Sleeves use this to downcast to their own
 /// strategy type and install warm-up-recomputed grids without adding trait
 /// methods. Recurses through `GateEnum::Chain`; exhausts at other variants.
 impl GateEnum {
@@ -185,7 +185,7 @@ impl GateLogic for dyn BasicStrategy {
 }
 
 /// Blanket forward for boxed gate registrations (`Dyn(Box<..>)` etc.) —
-/// `Box<T>` delegates to `T` for every `GateLogic` method.
+/// `Box<T>` delegates to `T` for every [`GateLogic`](crate::strategy_wrappers::gate) method.
 impl<T: GateLogic + ?Sized> GateLogic for Box<T> {
     fn on_bar_update(
         &mut self,

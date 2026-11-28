@@ -1,6 +1,6 @@
 //! Live application boot: IBKR connection, market data, sync, funding, strategies.
 //!
-//! [`init_app`] is the single live entry point. Its order is load-bearing:
+//! [`init_app`](crate::init_app::init_app) is the single live entry point. Its order is load-bearing:
 //!
 //! 1. connect the master client (id `0`, the only client allowed to own the
 //!    order-update subscription);
@@ -15,6 +15,37 @@
 //!    its consumers.
 //!
 //! Nothing trades before step 7 completes.
+//!
+//! ## Reading guide
+//!
+//! Start at [`init_app`](crate::init_app::init_app) and follow the calls; every dependency it assembles is
+//! reachable from there:
+//!
+//! 1. `connect_to_client_with_retry` — master client id `0`.
+//! 2. [`OrderStore::open`](crate::execution::fx_backed_up_order::OrderStore::open)
+//!    — the parked-order store (redb).
+//! 3. [`OrderEngine::new`](crate::execution::order_engine::OrderEngine::new).
+//! 4. [`init_strategies`](crate::init_app::init_strategies) — roster, subscriptions, and DB rows.
+//! 5. [`IbkrContractScheduler::new`](crate::schedule::contract_scheduler::IbkrContractScheduler)
+//!    plus `add_all_schedules` — trading hours per contract.
+//! 6. [`MarketDataHandler::new`](crate::market_data::handler::MarketDataHandler)
+//!    and `load_all_subscription_producers` — one SPMC ring per subscription.
+//! 7. [`Consolidator::new`](crate::market_data::consolidator::Consolidator) — the
+//!    read facade over the handler.
+//! 8. one execution-event `SpmcRingBuffer` per strategy.
+//! 9. [`SyncerEngine::new`](crate::execution::syncer::SyncerEngine) and
+//!    [`SyncOps`](crate::execution::syncer::SyncOps) — replay executions, open
+//!    orders, and positions through the live handlers.
+//! 10. [`fund_strategies`](crate::helpers::allocator::fund_strategies) — capital
+//!     allocation.
+//! 11. [`OrderUpdateStreamController::new`](crate::execution::order_update_stream::controller::OrderUpdateStreamController)
+//!     — the live IBKR event stream.
+//! 12. per strategy: [`StrategyExecutor::warm_up_data`](crate::strategy::strategy::StrategyExecutor::warm_up_data),
+//!     then [`StrategyDataBundler::hook_strategy`](crate::market_data::consumer::strategy_consumer::StrategyDataBundler)
+//!     wires bar consumers and execution events to the strategy and engine.
+//!
+//! The values produced along the way are [`StrategyParameters`](crate::init_app::StrategyParameters), [`IbkrState`](crate::init_app::IbkrState),
+//! and [`ApplicationState`](crate::init_app::ApplicationState).
 
 use crate::database::tables::DbTables;
 use std::{collections::HashMap, sync::Arc, time::Duration};

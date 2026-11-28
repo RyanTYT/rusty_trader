@@ -2,10 +2,10 @@
 //!
 //! Two independent `tracing` layers live here:
 //!
-//! - `IbConnectionLayer` watches ERROR/WARN events for IBKR disconnection
+//! - [`IbConnectionLayer`](crate::logger) watches ERROR/WARN events for IBKR disconnection
 //!   signatures and turns them into [`ConnectionAlert`](crate::logger::ConnectionAlert)s on a channel consumed
 //!   by the supervisor in `schedule::program_scheduler` (restart vs. continue);
-//! - `ChannelLayer` + [`init_db_logger`](crate::logger::init_db_logger) forward normal log records into
+//! - [`ChannelLayer`](crate::logger) + [`init_db_logger`](crate::logger::init_db_logger) forward normal log records into
 //!   `logs.logs` through a bounded channel (best-effort: a full channel drops
 //!   the record).
 //!
@@ -581,7 +581,7 @@ where
 /// inserts every record into `logs.logs`.
 ///
 /// Best-effort by design: a full channel drops records, and insert failures
-/// are ignored. The returned sender is handed to `ChannelLayer`.
+/// are ignored. The returned sender is handed to [`ChannelLayer`](crate::logger).
 pub fn init_db_logger(pool: PgPool) -> tokio::sync::mpsc::Sender<LogRecord> {
     let (tx, mut rx) = mpsc::channel::<LogRecord>(1024);
 

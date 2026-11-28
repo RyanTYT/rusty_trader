@@ -20,7 +20,7 @@ use crate::{
 /// Build a raw [`CRUD`] for `trading.stock_transactions`.
 ///
 /// Used where the table wrapper adds nothing, for example when the
-/// transactions interface needs a `CRUD` to dispatch on directly.
+/// transactions interface needs a [`CRUD`](crate::database::crud) to dispatch on directly.
 pub fn get_stock_transactions_crud<'a>(
     exec: Exec<'a>,
 ) -> CRUD<'a, StockTransactionsFullKeys, StockTransactionsPrimaryKeys, StockTransactionsUpdateKeys>

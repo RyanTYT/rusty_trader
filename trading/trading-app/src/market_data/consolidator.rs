@@ -485,7 +485,7 @@ pub(crate) fn last_bar_available_time_forex(now: DateTime<Tz>) -> DateTime<Tz> {
 ///
 /// # Panics
 ///
-/// Panics for asset types this calendar does not model (`CASH`, `Unknown`), and
+/// Panics for asset types this calendar does not model (`CASH`, [`Unknown`](crate::strategy::unknown)), and
 /// on impossible New York local times (DST gaps) when capping at the close.
 ///
 /// pub(crate) visibility ONLY for testing purposes

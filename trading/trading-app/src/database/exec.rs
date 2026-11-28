@@ -1,6 +1,6 @@
 //! Execution seam: where a query runs.
 //!
-//! `Exec` is either a borrowed pool (acquire per statement) or a borrowed
+//! [`Exec`](crate::database::exec) is either a borrowed pool (acquire per statement) or a borrowed
 //! connection (reuse one). It implements `sqlx::Executor` both by value and
 //! by `&mut`, so a model accessor can hand out a borrow without rebuilding
 //! the enum.
@@ -15,7 +15,7 @@ use sqlx::{Describe, Either, Execute, Executor, FromRow, PgConnection, PgPool, P
 ///
 /// `Pool` mirrors sqlx's `&PgPool` executor: a connection is acquired and
 /// released per statement. `Conn` reuses the caller's connection (a transaction
-/// or a held `DbDirect` session).
+/// or a held [`DbDirect`](crate::database::db) session).
 ///
 /// # Examples
 ///
@@ -39,7 +39,7 @@ use sqlx::{Describe, Either, Execute, Executor, FromRow, PgConnection, PgPool, P
 ///
 /// # Invariants
 ///
-/// `Exec` never owns a connection. The owning session ([`crate::database::db::DbTxn`]
+/// [`Exec`](crate::database::exec) never owns a connection. The owning session ([`crate::database::db::DbTxn`]
 /// or [`crate::database::db::DbDirect`]) must outlive it and is responsible for
 /// commit/rollback or returning the connection to the pool.
 pub enum Exec<'a> {
@@ -142,11 +142,11 @@ impl std::fmt::Debug for Exec<'_> {
     }
 }
 
-/// `Exec` is a transparent executor: queries can be run either through the
+/// [`Exec`](crate::database::exec) is a transparent executor: queries can be run either through the
 /// convenience methods above (`exec.fetch_all(query)`) or through sqlx's
 /// native shape (`query.fetch_all(exec)`).
 ///
-/// This by-value impl consumes the short-lived `Exec` (it is cheap to build);
+/// This by-value impl consumes the short-lived [`Exec`](crate::database::exec) (it is cheap to build);
 /// the `&mut Exec` impl below lets model enums lend their executor without
 /// rebuilding it.
 ///

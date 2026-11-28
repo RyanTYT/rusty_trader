@@ -1,6 +1,6 @@
 //! Model accessors shared by every database session.
 //!
-//! Import `DbTables` and any `DbConn` session (`DbDirect` or `DbTxn`) gets one
+//! Import [`DbTables`](crate::database::tables) and any [`DbConn`](crate::database::db) session ([`DbDirect`](crate::database::db) or [`DbTxn`](crate::database::db)) gets one
 //! method per table, each returning the model CRUD bound to that session:
 //!
 //! ```no_run
@@ -19,7 +19,7 @@
 //! ```
 //!
 //! Interface models (`open_orders`, `current_positions`, `target_positions`,
-//! `transactions`, `historical_data`) take an `AssetType` and return the
+//! `transactions`, `historical_data`) take an [`AssetType`](crate::database::models) and return the
 //! stock/option/forex enum. The concrete tables are exposed too, for when the
 //! asset class is known statically.
 
@@ -47,7 +47,7 @@ use crate::database::models_crud::transactions::option_transactions::OptionTrans
 use crate::database::models_crud::transactions::stock_transactions::StockTransactionsCRUD;
 use crate::database::models_crud::transactions::transactions::TransactionsCRUD;
 
-/// One accessor per table, implemented for every `DbConn`.
+/// One accessor per table, implemented for every [`DbConn`](crate::database::db).
 ///
 /// Each method borrows the session for the lifetime of the returned model
 /// handle; call operations before requesting the next handle. Interface

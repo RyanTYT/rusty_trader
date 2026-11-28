@@ -87,7 +87,7 @@ use crate::{
 ///   the canonical security type. A dropped weak reference is an error, never a
 ///   silent skip.
 /// - `pool` — database pool moved into the spawned task. The task begins one
-///   `DbTxn` per fill, so the duplicate check, open-order write, transaction
+///   [`DbTxn`](crate::database::db) per fill, so the duplicate check, open-order write, transaction
 ///   insert and both position upserts commit or roll back together.
 /// - `execution_data` — the fill as IBKR reported it. `execution.order_reference`
 ///   names the strategy; the other execution fields drive the transaction row,

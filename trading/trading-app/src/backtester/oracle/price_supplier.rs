@@ -42,7 +42,7 @@ pub struct BacktestPriceSupplier {
     /// `0` = not yet published. Indexed by `slot_map`; size is fixed at init
     /// (= the number of contracts the strategy tracks).
     cache: Box<[AtomicU64]>,
-    /// `HashContract` → slot index. Immutable after `new` — concurrent reads
+    /// [`HashContract`](crate::helpers::contract) → slot index. Immutable after `new` — concurrent reads
     /// are safe (no mutation, so `&HashMap` from multiple threads is sound).
     slot_map: HashMap<HashContract<'static>, usize>,
     /// Fixed FX rates for pairs not in the bar stream. Keyed by

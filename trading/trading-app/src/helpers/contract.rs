@@ -80,7 +80,7 @@ impl<'a> HashContract<'a> {
     }
 }
 
-/// The fields a `HashContract`/`HashContractRef` is hashed + eq'd on
+/// The fields a [`HashContract`](crate::helpers::contract)/`HashContractRef` is hashed + eq'd on
 /// (primary_exchange trimmed, symbol, currency, security_type + option
 /// fields) — NOT the full `Contract`. Two contracts with the same
 /// (pe, symbol, currency, security_type) [+ option fields] are equal even

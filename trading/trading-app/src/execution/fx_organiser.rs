@@ -36,7 +36,7 @@
 //! # Where the plan goes
 //! [`OrderEngine::handle_bar_update_outcome`](crate::execution::order_engine::OrderEngine::handle_bar_update_outcome)
 //! passes each batch to `on_new_qty_diff_for_strat`, places `root_orders` directly (they carry
-//! no target) and stores `parked_orders` in the `OrderStore`.
+//! no target) and stores `parked_orders` in the [`OrderStore`](crate::execution::fx_backed_up_order).
 use std::collections::HashMap;
 #[cfg(not(feature = "backtest"))]
 use std::sync::Weak;
