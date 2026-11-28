@@ -423,20 +423,38 @@ pub fn handle_bar_update_outcome_in_memory(
                 });
             };
 
+            // sorted for determinism
+            let mut targets: Vec<(PositionKey, InMemoryPosition)> =
+                targets_map.into_iter().collect();
+            targets.sort_by(|a, b| {
+                (
+                    &a.0.strategy,
+                    &a.0.stock,
+                    &a.0.primary_exchange,
+                    &a.0.currency,
+                )
+                    .cmp(&(
+                        &b.0.strategy,
+                        &b.0.stock,
+                        &b.0.primary_exchange,
+                        &b.0.currency,
+                    ))
+            });
+
             let mut new_strategy = strategy;
             // Deferred fills: target deltas whose OWN symbol has no bar at this
             // slot are parked as resting market orders (fill at the symbol's own
             // next bar), never priced off another symbol's ambient bar
             // (AAPL-close leak, fixed 2026-10-30).
             let mut deferred: Vec<RestingOrder> = Vec::new();
-            for (key, target_pos) in targets_map.iter() {
+            for (key, target_pos) in targets.iter() {
                 // skip CASH positions
                 if key.stock.strip_prefix("CASH:").is_some() {
                     continue;
                 }
 
                 let target_qty = target_pos.quantity;
-                let current_qty = state.current_qty(&key);
+                let current_qty = state.current_qty(key);
                 let delta = target_qty - current_qty;
                 if delta.abs() < 1e-9 {
                     continue;

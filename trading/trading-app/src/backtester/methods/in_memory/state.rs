@@ -186,13 +186,31 @@ impl InMemoryState {
 
     /// Snapshot all current positions as `(key, position)` pairs (for the
     /// equity snapshot + `get_strategy_sgd_value`).
+    ///
+    /// Sorted for determinism.
     pub fn current_positions_snapshot(&self) -> Vec<(PositionKey, InMemoryPosition)> {
-        self.current_positions
+        let mut rows: Vec<(PositionKey, InMemoryPosition)> = self
+            .current_positions
             .read()
             .expect("InMemoryState current_positions poisoned")
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
+            .collect();
+        rows.sort_by(|a, b| {
+            (
+                &a.0.strategy,
+                &a.0.stock,
+                &a.0.primary_exchange,
+                &a.0.currency,
+            )
+                .cmp(&(
+                    &b.0.strategy,
+                    &b.0.stock,
+                    &b.0.primary_exchange,
+                    &b.0.currency,
+                ))
+        });
+        rows
     }
 }
 
