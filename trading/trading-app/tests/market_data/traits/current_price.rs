@@ -17,6 +17,7 @@
 //! Covering it externally would need a src-level helper that fabricates a
 //! subscription; no src edits were made.
 
+use ibapi::Client;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -203,7 +204,7 @@ fn yahoo_ticker_from_contract_exchange_table() {
             case.currency,
         );
         assert_eq!(
-            Consolidator::yahoo_ticker_from_contract(&c),
+            Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&c),
             case.expected.map(str::to_string),
             "symbol={} sec_type={} exchange={} primary={} currency={}",
             case.symbol,
@@ -236,14 +237,14 @@ fn yahoo_ticker_from_contract_rejects_options() {
     // BUG-1 fix: an option resolves to no Yahoo ticker at all. Falling back to
     // the underlying's quote would price the option wrongly.
     assert_eq!(
-        Consolidator::yahoo_ticker_from_contract(&Contract {
+        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&Contract {
             security_type: SecurityType::Option,
             ..call_option
         }),
         None
     );
     assert_eq!(
-        Consolidator::yahoo_ticker_from_contract(&Contract {
+        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&Contract {
             security_type: SecurityType::Option,
             ..put_option
         }),
@@ -253,14 +254,14 @@ fn yahoo_ticker_from_contract_rejects_options() {
     // Same for bonds / indices on a US venue: symbol only, no Yahoo-specific
     // encoding (Yahoo indices need a leading '^', which is never added).
     assert_eq!(
-        Consolidator::yahoo_ticker_from_contract(&Contract {
+        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&Contract {
             security_type: SecurityType::Bond,
             ..stock("US912828", "SMART", "NYSE", "USD")
         }),
         Some("US912828".to_string())
     );
     assert_eq!(
-        Consolidator::yahoo_ticker_from_contract(&Contract {
+        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&Contract {
             security_type: SecurityType::Index,
             ..stock("SPX", "SMART", "CBOE", "USD")
         }),
@@ -273,15 +274,15 @@ fn yahoo_ticker_from_contract_rejects_options() {
 #[test]
 fn yahoo_ticker_from_contract_us_branch_ignores_currency() {
     assert_eq!(
-        Consolidator::yahoo_ticker_from_contract(&stock("7203", "NYSE", "", "JPY")),
+        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&stock("7203", "NYSE", "", "JPY")),
         Some("7203".to_string())
     );
     assert_eq!(
-        Consolidator::yahoo_ticker_from_contract(&stock("7203", "NYSE", "TSEJ", "JPY")),
+        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&stock("7203", "NYSE", "TSEJ", "JPY")),
         Some("7203".to_string())
     );
     assert_eq!(
-        Consolidator::yahoo_ticker_from_contract(&stock("7203", "", "", "JPY")),
+        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&stock("7203", "", "", "JPY")),
         None
     );
 }
@@ -334,7 +335,7 @@ fn is_ibkr_market_data_error_table() {
 
     for (input, expected) in cases {
         assert_eq!(
-            Consolidator::is_ibkr_market_data_error(input),
+            Consolidator::<Arc<Client>>::is_ibkr_market_data_error(input),
             *expected,
             "input={input:?}"
         );

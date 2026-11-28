@@ -144,7 +144,7 @@ pub fn fund_strategies(
     pool: PgPool,
 ) -> Result<FundingSummary, String> {
     // ── Snapshot ────────────────────────────────────────────────────────
-    let fund_value = consolidator.get_fund_value(&client, &handle, &pool)?;
+    let fund_value = consolidator.get_fund_value(&handle, &pool)?;
     let rows = on_rt!(handle, {
         let pool = pool.clone();
         async move {
@@ -439,7 +439,7 @@ pub fn fund_strategies(
             OrderEngine::place_order_checked(
                 handle.clone(),
                 pool.clone(),
-                &Arc::downgrade(&consolidator.client),
+                &Arc::downgrade(&consolidator.broker),
                 OrderIBKR::new(
                     build_contract_from_stock(
                         &format!("FX:{sell}/{buy}"),

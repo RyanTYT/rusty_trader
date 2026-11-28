@@ -9,12 +9,15 @@
 //! [`PriceSource`] is implemented for the live [`Client`]. Tests and replay can
 //! provide their own implementation without an IBKR gateway.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use ibapi::{
     Client,
     client::Subscription,
-    market_data::MarketDataType,
+    market_data::{
+        MarketDataType,
+        historical::{Bar as HistoricalBar, BarSize, Duration as HistoricalDuration, WhatToShow},
+    },
     prelude::{Contract, SecurityType, TickTypes},
 };
 
@@ -40,9 +43,51 @@ pub trait PriceSource {
     /// `vwap = true` requests the VWAP tick (233). The generic-tick list is not
     /// part of this port; callers that need specific ticks should extend it.
     fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String>;
+
+    /// Fetches historical bars for one request window.
+    ///
+    /// This is the transport half only: no caching, no batching and no database
+    /// writes. The supplier layer decides which legs to request and how to
+    /// persist the bars.
+    fn historical_bars(&self, request: &HistoricalBarsRequest)
+        -> Result<Vec<HistoricalBar>, String>;
+}
+
+/// One historical-bar request.
+#[derive(Debug, Clone)]
+pub struct HistoricalBarsRequest {
+    /// Contract to fetch.
+    pub contract: Contract,
+    /// Requested window, counted back from now.
+    pub duration: HistoricalDuration,
+    /// Bar size.
+    pub bar_size: BarSize,
+    /// What to sample (trades, bid, ask, ...).
+    pub what_to_show: WhatToShow,
 }
 
 impl PriceSource for Client {
+    fn historical_bars(
+        &self,
+        request: &HistoricalBarsRequest,
+    ) -> Result<Vec<HistoricalBar>, String> {
+        self.historical_data(
+            &request.contract,
+            None,
+            request.duration.clone(),
+            request.bar_size.clone(),
+            request.what_to_show.clone(),
+            ibapi::market_data::TradingHours::Regular,
+        )
+        .map(|data| data.bars)
+        .map_err(|e| {
+            format!(
+                "Expected Historical Data Request to TWS to succeed for {}: {}",
+                request.contract.symbol, e
+            )
+        })
+    }
+
     fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String> {
         let result = snapshot_price(self, &contract, vwap, false, false);
 
@@ -186,4 +231,17 @@ pub fn is_ibkr_market_data_error(err: &str) -> bool {
             .filter(|token| !token.is_empty())
             .filter_map(|token| token.parse::<u32>().ok())
             .any(|code| matches!(code, 200 | 354 | 10090))
+}
+
+impl PriceSource for Arc<Client> {
+    fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String> {
+        (**self).get_current_price(contract, vwap)
+    }
+
+    fn historical_bars(
+        &self,
+        request: &HistoricalBarsRequest,
+    ) -> Result<Vec<HistoricalBar>, String> {
+        (**self).historical_bars(request)
+    }
 }

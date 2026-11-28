@@ -134,7 +134,7 @@ pub trait PriceSupplier {
 }
 
 #[async_trait::async_trait]
-impl PriceSupplier for Consolidator {
+impl<B: crate::broker::data_broker::DataBroker> PriceSupplier for Consolidator<B> {
     /// Live: cache → self-priced currency → memoised snapshot; backtest: delegate
     /// to the replay supplier.
     ///
@@ -163,7 +163,7 @@ impl PriceSupplier for Consolidator {
                 .get(&MemoisedConsolidatorFns::GetPrice)
                 .expect("all MemoisedConsolidatorFns variants must be registered");
 
-            let client = self.client.clone();
+            let client = self.broker.clone();
             let ticks_owned: Vec<String> = generic_ticks.iter().map(|s| s.to_string()).collect();
 
             // `contract` is already owned by this fn — no need to clone it,
@@ -177,8 +177,7 @@ impl PriceSupplier for Consolidator {
         }
 
         #[cfg(feature = "backtest")]
-        self.price_supplier
-            .get_current_price(contract, vwap, generic_ticks)
+        self.broker.get_current_price(contract, vwap)
     }
 
     // If is_forex is true, what_to_show is ignored - takes both bid and ask
@@ -205,30 +204,15 @@ impl PriceSupplier for Consolidator {
         use crate::helpers::sync_timeout::async_call;
 
         let pool = self.pool.clone();
-        let (cloned_client, cloned_contract, duration, bar_size, what_to_show) = (
-            self.client.clone(),
-            contract.clone(),
-            config.duration.clone(),
-            config.bar_size.clone(),
-            config.what_to_show.clone(),
-        );
+        let cloned_client = self.broker.clone();
+        let request = crate::broker::price_source::HistoricalBarsRequest {
+            contract: contract.clone(),
+            duration: config.duration.clone(),
+            bar_size: config.bar_size.clone(),
+            what_to_show: config.what_to_show.clone(),
+        };
         let historical_bars = async_call(move || {
-            cloned_client
-                .historical_data(
-                    &cloned_contract,
-                    None,
-                    duration,
-                    bar_size.clone(),
-                    what_to_show.clone(),
-                    ibapi::market_data::TradingHours::Regular,
-                )
-                .map_err(|e| {
-                    format!(
-                        "Expected Historical Data Request to TWS to succeed for {}: {}",
-                        &cloned_contract.symbol.clone(),
-                        e
-                    )
-                })
+            crate::broker::price_source::PriceSource::historical_bars(&cloned_client, &request)
         })
         .await
         .map_err(|e| format!("Failed to fetch historical data: {e:?}"))?;
@@ -266,7 +250,7 @@ impl PriceSupplier for Consolidator {
 
         let asset_type = AssetType::from_str(&contract.security_type);
         let mut join_handles = Vec::new();
-        for bar in historical_bars.bars {
+        for bar in historical_bars {
             if bar.date.unix_timestamp() == latest_request_time_bar {
                 continue;
             }
@@ -314,7 +298,7 @@ impl PriceSupplier for Consolidator {
         futures::future::join_all(join_handles).await;
 
         if asset_type == AssetType::ForexPair
-            && what_to_show == ibapi::market_data::historical::WhatToShow::Bid
+            && config.what_to_show == ibapi::market_data::historical::WhatToShow::Bid
         {
             self.populate_historical_data(
                 contract,
@@ -352,7 +336,7 @@ pub enum PriceExtraction {
 // Price helpers
 // ---------------------------------------------------------------------------
 
-impl Consolidator {
+impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
     /// Derives the Yahoo Finance ticker symbol from an IBKR Contract.
     ///
     /// Yahoo Finance uses suffixed tickers to identify non-US exchanges:
@@ -545,14 +529,14 @@ impl Consolidator {
     /// [`MarketDataType::Realtime`] happens even when the price lookup fails; a
     /// reset failure is only warned.
     pub(crate) fn _get_current_price(
-        client: Arc<Client>,
+        broker: B,
         contract: &Contract,
         handle: &tokio::runtime::Handle,
         vwap: bool,
         _generic_ticks: &[&str],
         _is_second_try: bool,
     ) -> Result<f64, String> {
-        match PriceSource::get_current_price(&*client, contract.clone(), vwap) {
+        match PriceSource::get_current_price(&broker, contract.clone(), vwap) {
             Ok(price) => Ok(price),
             Err(err) if is_ibkr_market_data_error(&err) => {
                 match Self::yahoo_ticker_from_contract(contract) {
@@ -675,7 +659,7 @@ where
 }
 
 #[cfg(not(feature = "backtest"))]
-impl Consolidator {
+impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
 
     /// Assumes that each day has 78 5-min bars
     /// - today exclusive: 1 refers to yesterday/most recent trading days
@@ -827,7 +811,7 @@ impl Consolidator {
 }
 
 #[cfg(not(feature = "backtest"))]
-impl Consolidator {
+impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
     /// Refreshes the contract's bars only if its newest bucket is behind the
     /// calendar's last available bar.
     ///

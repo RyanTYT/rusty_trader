@@ -43,6 +43,10 @@ use moka::sync::Cache;
 use nyse_holiday_cal::HolidayCal;
 use sqlx::PgPool;
 
+use crate::broker::data_broker::{DataBroker, DefaultDataBroker};
+#[cfg(feature = "backtest")]
+use crate::broker::data_broker::BacktestDataBroker;
+
 use crate::{
     database::{
         models::AssetType,
@@ -84,7 +88,7 @@ pub enum MemoisedConsolidatorFns {
 }
 
 /// Shared read facade over live market data, caches and the database.
-pub struct Consolidator {
+pub struct Consolidator<B: DataBroker = DefaultDataBroker> {
     /// Pool used for bar reads and strategy-value computation.
     pub pool: PgPool,
     /// Owns the live subscription threads; shut down via [`Consolidator::async_drop`].
@@ -98,15 +102,12 @@ pub struct Consolidator {
     #[cfg(not(feature = "backtest"))]
     pub(super) contract_scheduler: Arc<IbkrContractScheduler>,
 
-    /// IBKR client (live only).
-    #[cfg(not(feature = "backtest"))]
-    pub(crate) client: Arc<Client>,
-    /// Replay price source (backtest only).
-    #[cfg(feature = "backtest")]
-    pub(crate) price_supplier: Arc<dyn PriceSupplier + Send + Sync>,
+    /// Broker-side data capabilities: prices, historical bars, contract details.
+    pub(crate) broker: B,
 }
 
-impl Consolidator {
+#[cfg(not(feature = "backtest"))]
+impl Consolidator<Arc<Client>> {
     /// Stops market-data threads and disconnects the IBKR client.
     ///
     /// Prefer this over dropping: `Drop` disconnects but cannot await the
@@ -116,24 +117,21 @@ impl Consolidator {
         {
             self.market_data_handler.async_drop().await;
             tracing::info!("Client disconnected");
-            self.client.disconnect();
+            self.broker.disconnect();
         }
+    }
+}
+
+impl<B: DataBroker> Drop for Consolidator<B> {
+    /// Best-effort disconnect when the consolidator is dropped outside
+    /// [`Consolidator::async_drop`]. Thread shutdown is not awaited here.
+    fn drop(&mut self) {
+        self.broker.disconnect();
     }
 }
 
 #[cfg(not(feature = "backtest"))]
-impl Drop for Consolidator {
-    /// Best-effort disconnect when the consolidator is dropped outside
-    /// [`Consolidator::async_drop`]. Thread shutdown is not awaited here.
-    fn drop(&mut self) {
-        if self.client.is_connected() {
-            self.client.disconnect();
-            tracing::info!("Client disconnected");
-        }
-    }
-}
-
-impl Consolidator {
+impl Consolidator<Arc<Client>> {
     /// Builds the live consolidator and installs the memoised lookups.
     ///
     /// Memoiser keys:
@@ -209,7 +207,7 @@ impl Consolidator {
 
         Self {
             pool: pool.clone(),
-            client: client.clone(),
+            broker: client.clone(),
             market_data_handler: market_data_handler,
             // contract_coordinator: Arc::new(IbkrContractScheduler::new(client)),
             memoisers: Arc::new(memoisers),
@@ -223,12 +221,15 @@ impl Consolidator {
         }
     }
 
+}
+
+#[cfg(feature = "backtest")]
+impl Consolidator<BacktestDataBroker> {
     /// Builds a replay consolidator whose prices come from `price_supplier`.
     ///
     /// Unlike [`Consolidator::new`], this installs **no** memoised price or
     /// strategy-value functions (`memoisers` is empty); every read goes to the
     /// supplier. That keeps backtests deterministic and replayable.
-    #[cfg(feature = "backtest")]
     pub fn new_for_backtest(
         pool: PgPool,
         price_supplier: Arc<dyn PriceSupplier + Send + Sync>,
@@ -244,10 +245,9 @@ impl Consolidator {
                     .max_capacity(100)
                     .build(),
             ),
-            price_supplier,
+            broker: BacktestDataBroker(price_supplier),
         }
     }
-
 }
 
 /// Last FX trading minute at or before `now`.

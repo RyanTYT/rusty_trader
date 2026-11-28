@@ -7,6 +7,7 @@ use ibapi::{
     prelude::{Contract, Symbol},
 };
 use sqlx::PgPool;
+use crate::broker::data_broker::DefaultDataBroker;
 
 use crate::{
     database::{
@@ -88,7 +89,7 @@ impl StrategyExecutor for Manual {
 
     fn get_contracts(&mut self, client: Arc<Client>) -> Vec<Contract> {
         vec![
-            Consolidator::_get_contract_details(
+            Consolidator::<DefaultDataBroker>::_get_contract_details(
                 client,
                 None,
                 Contract {
@@ -98,7 +99,6 @@ impl StrategyExecutor for Manual {
                     currency: ibapi::prelude::Currency("USD".to_string()),
                     ..Default::default()
                 },
-                Duration::from_secs(10),
             )
             .map(|v| v.contract)
             .expect("Expected forex_momentum contract not to be None"),
