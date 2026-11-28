@@ -1,7 +1,6 @@
 # Summary
 
 [Introduction](introduction.md)
-- [Reading path: follow `init_app`](reading-path.md)
 
 # The system
 
