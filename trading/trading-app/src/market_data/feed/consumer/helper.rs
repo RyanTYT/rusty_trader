@@ -18,7 +18,7 @@ use ibapi::{
 
 use crate::{
     database::models_crud::historical_data::historical_data::HistoricalDataFullKeys,
-    market_data::consumer::strategy_consumer::IbkrBarConsumer,
+    market_data::feed::consumer::strategy_consumer::IbkrBarConsumer,
     schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
 };
 

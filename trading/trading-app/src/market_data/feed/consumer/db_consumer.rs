@@ -31,8 +31,8 @@ use crate::database::models::AssetType;
 use crate::database::models_crud::historical_data::historical_data::{
     HistoricalDataPrimaryKeys, HistoricalDataUpdateKeys,
 };
-use crate::market_data::consumer::helper::{aggregate_bars, align_and_prime_schedule};
-use crate::market_data::consumer::strategy_consumer::{IbkrBarConsumer, IbkrBarType};
+use crate::market_data::feed::consumer::helper::{aggregate_bars, align_and_prime_schedule};
+use crate::market_data::feed::consumer::strategy_consumer::{IbkrBarConsumer, IbkrBarType};
 use crate::schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler};
 
 /// Cadence of the consumer loop; matches the producer's 5-second bars.

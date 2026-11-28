@@ -11,12 +11,12 @@
 //!                                        MarketDataHandler.live_prices (60 s TTL)
 //! ```
 //!
-//! - [`producer`](crate::market_data::producer) owns the IBKR realtime-bar subscriptions and pushes bars into
+//! - [`producer`](crate::market_data::feed::producer) owns the IBKR realtime-bar subscriptions and pushes bars into
 //!   the ring. Producers are *not* one-per-thread by contract: a producer group
 //!   handles a batch of subscriptions.
-//! - [`consumer`](crate::market_data::consumer) drains rings. [`consumer::db_consumer`](crate::market_data::consumer::db_consumer) batches bars into
+//! - [`consumer`](crate::market_data::feed::consumer) drains rings. [`consumer::db_consumer`](crate::market_data::feed::consumer::db_consumer) batches bars into
 //!   TimescaleDB and updates the in-memory price cache;
-//!   [`consumer::strategy_consumer`](crate::market_data::consumer::strategy_consumer) hands bars to a running strategy.
+//!   [`consumer::strategy_consumer`](crate::market_data::feed::consumer::strategy_consumer) hands bars to a running strategy.
 //! - [`handler`](crate::market_data::feed) owns the lifetimes of every producer and consumer created for a
 //!   set of [`handler::DataSubscription`](crate::market_data::feed::DataSubscription)s, and holds the live price cache.
 //! - [`consolidator`](crate::market_data::consolidator) is the read-side facade used by strategies and the server:
@@ -46,7 +46,5 @@
 //! strategy code does not branch on the source of data.
 
 pub mod consolidator;
-pub mod consumer;
 pub mod feed;
-pub mod producer;
 pub mod traits;

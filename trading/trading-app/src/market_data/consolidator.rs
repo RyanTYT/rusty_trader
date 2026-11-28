@@ -96,7 +96,7 @@ pub struct Consolidator {
 
     /// Decides whether a contract is currently trading (live only).
     #[cfg(not(feature = "backtest"))]
-    contract_scheduler: Arc<IbkrContractScheduler>,
+    pub(super) contract_scheduler: Arc<IbkrContractScheduler>,
 
     /// IBKR client (live only).
     #[cfg(not(feature = "backtest"))]
@@ -248,66 +248,6 @@ impl Consolidator {
         }
     }
 
-    /// Refreshes the contract's bars only if its newest bucket is behind the
-    /// calendar's last available bar.
-    ///
-    /// Skips entirely when the contract is not currently trading. Compares the
-    /// latest stored bucket time with `last_bar_available`; a mismatch triggers
-    /// [`Consolidator::populate_historical_data`] with `config`. All failures are
-    /// logged, never returned, because this is a best-effort freshness check.
-    #[cfg(not(feature = "backtest"))]
-    pub(super) async fn refresh_if_stale(&self, contract: &Contract, config: &HistoricalDataConfig) {
-        let asset_type = AssetType::from_str(&contract.security_type);
-        if self
-            .contract_scheduler
-            .is_trading(contract)
-            .is_ok_and(|is_trading| !is_trading)
-        {
-            return;
-        }
-
-        // if this returns None -> last bar was previous trading day
-        let target = match last_bar_available(Utc::now().with_timezone(&New_York), &asset_type) {
-            Some(v) => v,
-            None => {
-                return;
-            }
-        };
-
-        let mut db = crate::database::db::DbDirect::connect(&self.pool);
-        let mut historical_data_crud = db.historical_data(&asset_type);
-
-        match historical_data_crud
-            .read_last_n(
-                HistoricalDataPrimaryKeysWoTime::from_contract(&contract),
-                if asset_type == AssetType::ForexPair || asset_type == AssetType::CFD {
-                    1
-                } else {
-                    5
-                },
-                1,
-            )
-            .await
-        {
-            Ok(bars) => {
-                if bars.full.is_empty() {
-                    tracing::error!("Full bars is empty on fetch last bar")
-                } else {
-                    let bar = bars.full.first().unwrap();
-                    if bar.get_time() != target {
-                        if let Err(e) = self.populate_historical_data(contract, config).await {
-                            tracing::error!(
-                                "Failed to populate_historical_data in refresh_if_stale: {e:?}"
-                            );
-                        };
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to fetch last available bar: {e:?}");
-            }
-        };
-    }
 }
 
 /// Last FX trading minute at or before `now`.

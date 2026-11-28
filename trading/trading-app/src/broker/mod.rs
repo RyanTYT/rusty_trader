@@ -21,4 +21,5 @@
 
 pub mod contract_broker;
 pub mod order_router;
+pub mod price_source;
 pub mod positions;

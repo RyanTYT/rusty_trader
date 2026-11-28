@@ -49,7 +49,7 @@ use ibapi::{
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 
 use crate::{
-    market_data::consumer::helper::next_boundary,
+    market_data::feed::consumer::helper::next_boundary,
     schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
 };
 

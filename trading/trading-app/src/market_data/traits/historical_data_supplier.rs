@@ -37,7 +37,10 @@ use chrono_tz::America::New_York;
 use ibapi::market_data::historical::ToDuration;
 use nyse_holiday_cal::HolidayCal;
 
+use crate::schedule::contract_scheduler::ContractScheduler;
+
 use crate::{
+    broker::price_source::{PriceSource, is_ibkr_market_data_error},
     database::{
         crud::CRUDTrait,
         models::{
@@ -54,6 +57,7 @@ use crate::{
     },
     market_data::consolidator::{
         Consolidator, MemoisedConsolidatorFns, fx_trading_day_start, is_fx_trading_datetime,
+        last_bar_available,
     },
 };
 
@@ -522,57 +526,6 @@ impl Consolidator {
             .any(|code| matches!(code, 200 | 354 | 10090))
     }
 
-    /// Helper function to extract the price of contract from the ticker received
-    /// NOTE: this extracts the first price returned which may NOT be the actual correct data point
-    /// - i.e. smth like requesting for ask -> may result in ticktype of high, open, ... to come
-    /// first and is returned first
-    ///
-    /// Both `Price` and `PriceSize` ticks are accepted (IBKR sends either for a
-    /// snapshot). `SnapshotEnd` cancels the subscription before returning the
-    /// error. Notice `10167` maps to [`PriceExtraction::DelayedDataConfirmed`];
-    /// every other notice is an error.
-    ///
-    /// pub visibility ONLY for testing purposes
-    pub fn _extract_price(
-        tick: TickTypes,
-        contract: &Contract,
-        subscription: &Subscription<TickTypes>,
-    ) -> PriceExtraction {
-        match tick {
-            TickTypes::PriceSize(tick_price) => PriceExtraction::Price(tick_price.price),
-            TickTypes::Price(tick_price) => PriceExtraction::Price(tick_price.price),
-            TickTypes::SnapshotEnd => {
-                subscription.cancel();
-                PriceExtraction::Err(format!(
-                    "Got SnapshotEnd from request for market data: {}",
-                    contract.symbol
-                ))
-            }
-            TickTypes::RequestParameters(_) => PriceExtraction::Err(format!(
-                "Got RequestParameters ticker from request for mkt data: {}:",
-                contract.symbol
-            )),
-            TickTypes::String(msg) => PriceExtraction::Err(format!(
-                "Got string from request for market data: {}",
-                msg.value
-            )),
-            // ── notices: disambiguate by numeric code, not message text ──
-            // Message text overlaps between "you have no access" (fatal, e.g.
-            // 10089) and "confirming delayed data is now streaming" (10167,
-            // informational), so string-matching alone can't tell them apart.
-            TickTypes::Notice(notice) if notice.code == 10167 => {
-                PriceExtraction::DelayedDataConfirmed
-            }
-            TickTypes::Notice(notice) => PriceExtraction::Err(format!(
-                "Got notice {} from request for market data: {}: {}",
-                notice.code, contract.symbol, notice.message
-            )),
-            other => PriceExtraction::Err(format!(
-                "Got unknown ticker from request for market data: {}: {:?}",
-                contract.symbol, other
-            )),
-        }
-    }
 
     /// Gets the current price of the contract from IBKR
     /// - if currently subscribed to their live data - unlocks and returns it
@@ -596,117 +549,13 @@ impl Consolidator {
         contract: &Contract,
         handle: &tokio::runtime::Handle,
         vwap: bool,
-        generic_ticks: &[&str],
-        is_second_try: bool,
+        _generic_ticks: &[&str],
+        _is_second_try: bool,
     ) -> Result<f64, String> {
-        let result = Self::_get_current_price_inner(
-            client.clone(),
-            contract,
-            handle,
-            vwap,
-            generic_ticks,
-            is_second_try,
-            false,
-        );
-
-        if let Err(e) = client.switch_market_data_type(MarketDataType::Realtime) {
-            tracing::warn!("Failed to switch market data type back to live: {e:?}");
-        }
-
-        result
-    }
-
-    /// Snapshot request loop: up to 10 ticks with a 5 s timeout each.
-    ///
-    /// Fallback rules:
-    /// - one delayed-data retry, only when IBKR reports delayed data is available;
-    /// - one FX inversion (swap symbol/currency, take the reciprocal), only when
-    ///   access is denied for an FX pair and this is not already the second try;
-    /// - otherwise, on an access error, Yahoo Finance (or `Err` when no ticker can
-    ///   be derived).
-    ///
-    /// All failures across the attempts are accumulated into one newline-joined
-    /// error.
-    fn _get_current_price_inner(
-        client: Arc<Client>,
-        contract: &Contract,
-        handle: &tokio::runtime::Handle,
-        vwap: bool,
-        generic_ticks: &[&str],
-        is_second_try: bool,
-        is_delayed_retry: bool,
-    ) -> Result<f64, String> {
-        let generic_ticks = if vwap { &["233"] } else { generic_ticks };
-
-        let subscription = client
-            .market_data(contract)
-            .generic_ticks(generic_ticks)
-            .snapshot()
-            .subscribe()
-            .map_err(|e| {
-                tracing::error!("Failed to request current price from IBKR: {e:?}");
-                format!("Failed to request current price from IBKR: {e:?}")
-            })?;
-
-        let mut cum_err = Vec::new();
-        for attempt in 1..=10 {
-            let Some(tick) = subscription.next_timeout(Duration::from_secs(5)) else {
-                cum_err.push("Timed out!".to_string());
-                continue;
-            };
-
-            let err = match Self::_extract_price(tick, contract, &subscription) {
-                PriceExtraction::Price(price) => return Ok(price),
-                PriceExtraction::DelayedDataConfirmed => {
-                    tracing::debug!(
-                        "Delayed market data confirmed for {}, awaiting tick",
-                        contract.symbol
-                    );
-                    continue; // doesn't consume a retry, doesn't trip fallback logic
-                }
-                PriceExtraction::Err(e) => e,
-            };
-
-            // ── delayed-data fallback: only once, and only when live access is denied ──
-            if !is_delayed_retry && err.contains("Delayed market data is available") {
-                tracing::warn!(
-                    "Live market data unavailable for {}, switching to delayed data: {err}",
-                    contract.symbol
-                );
-                client
-                    .switch_market_data_type(MarketDataType::Delayed)
-                    .map_err(|e| format!("Failed to switch to delayed market data: {e:?}"))?;
-                return Self::_get_current_price_inner(
-                    client,
-                    contract,
-                    handle,
-                    vwap,
-                    generic_ticks,
-                    is_second_try,
-                    true,
-                );
-            }
-
-            // ── yfinance fallback: only on access/subscription errors ──
-            if Self::is_ibkr_market_data_error(&err) {
-                if contract.security_type == SecurityType::ForexPair && !is_second_try {
-                    return Self::_get_current_price_inner(
-                        client,
-                        &Contract {
-                            symbol: contract.currency.to_string().into(),
-                            currency: contract.symbol.to_string().into(),
-                            ..contract.clone()
-                        },
-                        handle,
-                        vwap,
-                        generic_ticks,
-                        true,
-                        is_delayed_retry,
-                    )
-                    .map(|v| 1.0 / v);
-                }
-
-                return match Self::yahoo_ticker_from_contract(contract) {
+        match PriceSource::get_current_price(&*client, contract.clone(), vwap) {
+            Ok(price) => Ok(price),
+            Err(err) if is_ibkr_market_data_error(&err) => {
+                match Self::yahoo_ticker_from_contract(contract) {
                     Some(yt) => {
                         tracing::warn!(
                             "IBKR market data access denied for {} ({err}), falling back to yfinance-rs with ticker '{yt}'",
@@ -716,21 +565,11 @@ impl Consolidator {
                             .map_err(|e| format!("yfinance error for {yt}: {e}"))?
                             .ok_or_else(|| format!("yfinance returned no price data for {yt}"))
                     }
-                    None => Err("Failed to fetch data from yfinance".to_string()),
-                };
+                    None => Err(err),
+                }
             }
-
-            cum_err.push(format!(
-                "{attempt}th try for price data for {} failed due to {err}",
-                contract.symbol
-            ));
+            Err(err) => Err(err),
         }
-
-        cum_err.push(format!(
-            "Final try for price data for {} failed. Function has failed and is returning Error!",
-            contract.symbol
-        ));
-        Err(cum_err.join("\n"))
     }
 
     /// Unused Dukascopy minute-candle fetcher kept for reference.
@@ -984,5 +823,69 @@ impl Consolidator {
             Err(e) => tracing::error!("Failed to check for get_rows_since: {e:?}"),
         };
         Ok(())
+    }
+}
+
+#[cfg(not(feature = "backtest"))]
+impl Consolidator {
+    /// Refreshes the contract's bars only if its newest bucket is behind the
+    /// calendar's last available bar.
+    ///
+    /// Skips entirely when the contract is not currently trading. Compares the
+    /// latest stored bucket time with `last_bar_available`; a mismatch triggers
+    /// [`Consolidator::populate_historical_data`] with `config`. All failures are
+    /// logged, never returned, because this is a best-effort freshness check.
+    #[cfg(not(feature = "backtest"))]
+    pub(super) async fn refresh_if_stale(&self, contract: &Contract, config: &HistoricalDataConfig) {
+        let asset_type = AssetType::from_str(&contract.security_type);
+        if self
+            .contract_scheduler
+            .is_trading(contract)
+            .is_ok_and(|is_trading| !is_trading)
+        {
+            return;
+        }
+
+        // if this returns None -> last bar was previous trading day
+        let target = match last_bar_available(Utc::now().with_timezone(&New_York), &asset_type) {
+            Some(v) => v,
+            None => {
+                return;
+            }
+        };
+
+        let mut db = crate::database::db::DbDirect::connect(&self.pool);
+        let mut historical_data_crud = db.historical_data(&asset_type);
+
+        match historical_data_crud
+            .read_last_n(
+                HistoricalDataPrimaryKeysWoTime::from_contract(&contract),
+                if asset_type == AssetType::ForexPair || asset_type == AssetType::CFD {
+                    1
+                } else {
+                    5
+                },
+                1,
+            )
+            .await
+        {
+            Ok(bars) => {
+                if bars.full.is_empty() {
+                    tracing::error!("Full bars is empty on fetch last bar")
+                } else {
+                    let bar = bars.full.first().unwrap();
+                    if bar.get_time() != target {
+                        if let Err(e) = self.populate_historical_data(contract, config).await {
+                            tracing::error!(
+                                "Failed to populate_historical_data in refresh_if_stale: {e:?}"
+                            );
+                        };
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!("Failed to fetch last available bar: {e:?}");
+            }
+        };
     }
 }

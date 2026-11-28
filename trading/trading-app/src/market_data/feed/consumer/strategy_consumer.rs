@@ -41,7 +41,7 @@ use crate::database::models_crud::historical_data::historical_data::HistoricalDa
 use crate::execution::fx_backed_up_order::OrderStore;
 use crate::execution::order_engine::OrderEngine;
 use crate::market_data::consolidator::Consolidator;
-use crate::market_data::consumer::helper::{aggregate_bars, align_and_prime_schedule};
+use crate::market_data::feed::consumer::helper::{aggregate_bars, align_and_prime_schedule};
 use crate::schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler};
 use crate::strategy::strategy::{BarUpdateOutcome, StrategyExecutor};
 use crate::{database::models::AssetType, strategy::strategy::StrategyEnum};
