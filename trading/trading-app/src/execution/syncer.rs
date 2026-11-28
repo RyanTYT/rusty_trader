@@ -29,7 +29,7 @@
 
 use crate::{
     database::tables::DbTables,
-    execution::traits::{order_router::OrderRouter, positions_tracker::PositionsTracker},
+    broker::{order_router::OrderRouter, positions::PositionsTracker},
     market_data::traits::contracts::ContractBroker,
 };
 use std::{
@@ -65,7 +65,7 @@ use crate::{
         },
     },
     execution::{fx_backed_up_order::OrderStore, order_update_stream},
-    helpers::contract::{HashContract, LocalContractTypes, get_contract_from},
+    contract::{HashContract, LocalContractTypes, get_contract_from},
     init_app::StrategyParameters,
     market_data::traits::current_price::PriceSupplier,
     strategy::strategy::{StrategyDetails, StrategyExecutor},

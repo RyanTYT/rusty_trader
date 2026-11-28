@@ -35,11 +35,11 @@ use crate::{
             CurrentPositionsFullKeys, CurrentPositionsOps,
         },
     },
-    helpers::contract::{HashContract, LocalContractTypes, get_contract_from},
+    contract::{HashContract, LocalContractTypes, get_contract_from},
     market_data::{
         consolidator::{Consolidator, MemoisedConsolidatorFns},
-        memoise::AnyMemoized,
     },
+    helpers::memoise::AnyMemoized,
 };
 
 /// Reads a strategy's signed market value in SGD.
@@ -341,7 +341,7 @@ impl Consolidator {
         )>,
     ) -> Result<f64, String> {
         use crate::backtester::methods::in_memory::state::PositionKey;
-        use crate::helpers::contract::HashContract;
+        use crate::contract::HashContract;
         use ibapi::contracts::Contract;
         use ibapi::prelude::SecurityType;
         use std::collections::HashMap;
@@ -353,7 +353,7 @@ impl Consolidator {
         let mut exchange_rates: HashMap<HashContract<'static>, f64> = HashMap::new();
 
         for (key, pos) in positions {
-            use crate::helpers::contract::build_contract_from_stock;
+            use crate::contract::build_contract_from_stock;
 
             if pos.quantity.abs() < 1e-9 {
                 continue;

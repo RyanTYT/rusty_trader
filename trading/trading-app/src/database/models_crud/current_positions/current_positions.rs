@@ -126,7 +126,7 @@ use crate::{
             open_orders::open_orders::OpenOrdersFullKeys,
         },
     },
-    helpers::contract::get_local_symbol,
+    contract::get_local_symbol,
     implement_crud_trait_for_interface,
 };
 

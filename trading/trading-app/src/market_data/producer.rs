@@ -29,7 +29,7 @@
 //! The producer thread treats an unusable client or scheduler as fatal: a dead
 //! `Weak<Client>`, a failed `realtime_bars` subscription, or a scheduler lookup
 //! error panics the thread. There is no in-thread recovery; the owning
-//! [`crate::market_data::handler::MarketDataHandler`] must be rebuilt.
+//! [`crate::market_data::feed::MarketDataHandler`] must be rebuilt.
 
 use std::{
     sync::{

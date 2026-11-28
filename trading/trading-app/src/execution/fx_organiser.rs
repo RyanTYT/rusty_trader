@@ -56,7 +56,7 @@ use crate::{
         fx_backed_up_order::OrderStore,
         order_engine::{OrderEngine, OrderIBKR},
     },
-    helpers::contract::{HashContract, LocalContractTypes, get_contract_from},
+    contract::{HashContract, LocalContractTypes, get_contract_from},
     market_data::traits::current_price::PriceSupplier,
 };
 

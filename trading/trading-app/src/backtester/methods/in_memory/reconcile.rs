@@ -45,7 +45,7 @@ use crate::backtester::setup::config::BacktestConfig;
 use crate::database::models::OpenStockOrdersFullKeys;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 use crate::database::models_crud::open_orders::open_orders::OpenOrdersFullKeys;
-use crate::helpers::contract::get_local_symbol;
+use crate::contract::get_local_symbol;
 use crate::market_data::traits::current_price::PriceSupplier;
 use crate::strategy::strategy::StrategyExecutor;
 use crate::strategy::strategy::{BarUpdateOutcome, StrategyEnum};
@@ -75,9 +75,9 @@ fn resolve_own_bar<'a>(
     contracts: &'a [Option<HistoricalDataFullKeys>],
     target_contract: &Contract,
 ) -> Option<&'a HistoricalDataFullKeys> {
-    let target_hash = crate::helpers::contract::HashContract::borrowed(&target_contract);
+    let target_hash = crate::contract::HashContract::borrowed(&target_contract);
     for (i, c) in config.subscribed_contracts.iter().enumerate() {
-        let hash = crate::helpers::contract::HashContract::borrowed(&c);
+        let hash = crate::contract::HashContract::borrowed(&c);
         if hash == target_hash {
             if let Some(Some(bar)) = contracts.get(i) {
                 return Some(bar);
@@ -454,7 +454,7 @@ pub fn handle_bar_update_outcome_in_memory(
                     ..Default::default()
                 };
                 // The order's contract mirrors the target's key.
-                let contract = crate::helpers::contract::build_contract_from_stock(
+                let contract = crate::contract::build_contract_from_stock(
                     &key.stock,
                     &key.primary_exchange,
                     &key.currency,
@@ -1234,7 +1234,7 @@ mod tests {
     use super::*;
     use crate::database::models::AssetType;
     use crate::execution::order_engine::OrderIBKR;
-    use crate::helpers::contract::build_contract_from_stock;
+    use crate::contract::build_contract_from_stock;
     use chrono::TimeZone;
     use ibapi::market_data::realtime::WhatToShow;
 

@@ -17,27 +17,27 @@
 //! - [`consumer`](crate::market_data::consumer) drains rings. [`consumer::db_consumer`](crate::market_data::consumer::db_consumer) batches bars into
 //!   TimescaleDB and updates the in-memory price cache;
 //!   [`consumer::strategy_consumer`](crate::market_data::consumer::strategy_consumer) hands bars to a running strategy.
-//! - [`handler`](crate::market_data::handler) owns the lifetimes of every producer and consumer created for a
-//!   set of [`handler::DataSubscription`](crate::market_data::handler::DataSubscription)s, and holds the live price cache.
+//! - [`handler`](crate::market_data::feed) owns the lifetimes of every producer and consumer created for a
+//!   set of [`handler::DataSubscription`](crate::market_data::feed::DataSubscription)s, and holds the live price cache.
 //! - [`consolidator`](crate::market_data::consolidator) is the read-side facade used by strategies and the server:
 //!   prices, validated contracts, FX conversion and strategy values.
-//! - [`memoise`](crate::market_data::memoise) is the TTL cache used to avoid duplicate IBKR round trips.
+//! - [`memoise`](crate::helpers::memoise) is the TTL cache used to avoid duplicate IBKR round trips.
 //! - [`traits`](crate::market_data::traits) holds the ports ([`PriceSupplier`](crate::market_data::traits::current_price), [`ContractBroker`](crate::market_data::traits::contracts),
 //!   [`StrategyValue`](crate::server::server)) that let tests and the backtester replace IBKR.
 //!
 //! # Invariants
 //!
 //! - Exactly one [`spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBuffer`] exists per
-//!   distinct [`handler::DataSubscription`](crate::market_data::handler::DataSubscription); repeated `load_all_subscription_producers`
+//!   distinct [`handler::DataSubscription`](crate::market_data::feed::DataSubscription); repeated `load_all_subscription_producers`
 //!   calls with an existing subscription are no-ops.
-//! - A subscription's ring has a fixed capacity ([`handler`](crate::market_data::handler) uses 128 bars) and at
+//! - A subscription's ring has a fixed capacity ([`handler`](crate::market_data::feed) uses 128 bars) and at
 //!   most 10 consumers. A full ring applies backpressure to the producer rather
 //!   than dropping bars.
-//! - [`handler::DataSubscription`](crate::market_data::handler::DataSubscription) equality is deliberately narrower than
+//! - [`handler::DataSubscription`](crate::market_data::feed::DataSubscription) equality is deliberately narrower than
 //!   [`ibapi::contracts::Contract`] equality: it ignores fields that do not
 //!   change the market-data stream (see its `Hash`/`PartialEq` docs).
-//! - Dropping a [`handler::MarketDataHandler`](crate::market_data::handler::MarketDataHandler) does not stop its threads; call
-//!   [`handler::MarketDataHandler::async_drop`](crate::market_data::handler::MarketDataHandler::async_drop) for a clean shutdown.
+//! - Dropping a [`handler::MarketDataHandler`](crate::market_data::feed::MarketDataHandler) does not stop its threads; call
+//!   [`handler::MarketDataHandler::async_drop`](crate::market_data::feed::MarketDataHandler::async_drop) for a clean shutdown.
 //!
 //! # Live vs backtest
 //!
@@ -47,7 +47,6 @@
 
 pub mod consolidator;
 pub mod consumer;
-pub mod handler;
-pub mod memoise;
+pub mod feed;
 pub mod producer;
 pub mod traits;

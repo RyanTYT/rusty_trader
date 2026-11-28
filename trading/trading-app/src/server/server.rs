@@ -19,7 +19,7 @@
 //! runtime, and dropping [`ServerHandle`] shuts the server down and joins the
 //! thread so the port is released.
 
-use crate::helpers::contract::{LocalContractTypes, get_contract_from};
+use crate::contract::{LocalContractTypes, get_contract_from};
 use crate::{
     database::{
         models::CurrentStockPositionsFullKeys,

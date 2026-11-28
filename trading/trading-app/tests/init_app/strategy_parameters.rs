@@ -15,7 +15,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ibapi::contracts::{Contract, Currency, Exchange, SecurityType, Symbol};
 use ibapi::prelude::RealtimeWhatToShow;
-use trading_app::market_data::handler::DataSubscription;
+use trading_app::market_data::feed::DataSubscription;
 use trading_app::strategy::manual::Manual;
 use trading_app::strategy::strategy::{StrategyEnum, StrategyExecutor};
 use trading_app::strategy::unknown::Unknown;

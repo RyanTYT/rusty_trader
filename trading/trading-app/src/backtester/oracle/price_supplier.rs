@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ibapi::contracts::Contract;
 use ibapi::prelude::SecurityType;
 
-use crate::helpers::contract::HashContract;
+use crate::contract::HashContract;
 use crate::market_data::traits::current_price::{HistoricalDataConfig, PriceSupplier};
 
 /// Point-in-time price oracle used by every backtest method.
@@ -42,7 +42,7 @@ pub struct BacktestPriceSupplier {
     /// `0` = not yet published. Indexed by `slot_map`; size is fixed at init
     /// (= the number of contracts the strategy tracks).
     cache: Box<[AtomicU64]>,
-    /// [`HashContract`](crate::helpers::contract) → slot index. Immutable after `new` — concurrent reads
+    /// [`HashContract`](crate::contract) → slot index. Immutable after `new` — concurrent reads
     /// are safe (no mutation, so `&HashMap` from multiple threads is sound).
     slot_map: HashMap<HashContract<'static>, usize>,
     /// Fixed FX rates for pairs not in the bar stream. Keyed by

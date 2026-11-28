@@ -7,7 +7,7 @@
 //!    producer and one strategy consumer;
 //! 2. all new producers are driven by one producer thread group;
 //! 3. bars are persisted by DB consumers, either one thread per subscription or
-//!    one grouped thread per [`MarketDataHandler::load_all_subscription_producers`](crate::market_data::handler::MarketDataHandler::load_all_subscription_producers) call;
+//!    one grouped thread per [`MarketDataHandler::load_all_subscription_producers`](crate::market_data::feed::MarketDataHandler::load_all_subscription_producers) call;
 //! 4. the latest price per IBKR request id is cached in `live_prices` for 60 s.
 //!
 //! # Invariants and caveats
@@ -15,9 +15,9 @@
 //! - Existing [`DataSubscription`]s are never re-subscribed; the ring and its
 //!   threads are reused.
 //! - A ring's producer/consumer slots are bounded; exhausting them panics while
-//!   loading (see [`MarketDataHandler::load_all_subscription_producers`](crate::market_data::handler::MarketDataHandler::load_all_subscription_producers)).
+//!   loading (see [`MarketDataHandler::load_all_subscription_producers`](crate::market_data::feed::MarketDataHandler::load_all_subscription_producers)).
 //! - Dropping the handler does **not** stop its threads or cancel IBKR
-//!   subscriptions; call [`MarketDataHandler::async_drop`](crate::market_data::handler::MarketDataHandler::async_drop).
+//!   subscriptions; call [`MarketDataHandler::async_drop`](crate::market_data::feed::MarketDataHandler::async_drop).
 //! - Prices in `live_prices` are keyed by IBKR request id and expire after
 //!   60 s, so a stale id reads as `None` rather than an old price.
 
@@ -164,7 +164,7 @@ impl Eq for DataSubscription {}
 /// Owns every producer and consumer created for a set of subscriptions.
 ///
 /// Each field is a lifetime handle: dropping the handler without
-/// [`MarketDataHandler::async_drop`](crate::market_data::handler::MarketDataHandler::async_drop) leaks running threads.
+/// [`MarketDataHandler::async_drop`](crate::market_data::feed::MarketDataHandler::async_drop) leaks running threads.
 pub struct MarketDataHandler {
     /// DB writer threads created so far.
     db_consumers: Vec<MarketDataDbConsumer>,

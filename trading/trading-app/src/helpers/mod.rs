@@ -1,8 +1,7 @@
 //! Small cross-cutting utilities shared by the rest of the crate.
 //!
-//! - [`contract`](crate::helpers::contract) — the local contract vocabulary
-//!   ([`LocalContractTypes`](crate::helpers::contract)) and conversions between DB rows, strategy diffs
-//!   and IBKR contracts;
+//! - [`memoise`](crate::helpers::memoise) — TTL memoisation with shared
+//!   in-flight computations;
 //! - [`sync_timeout`](crate::helpers::sync_timeout) — run blocking calls on a
 //!   worker thread, with optional deadline / panic-on-timeout variants;
 //! - [`sentinel`](crate::helpers::sentinel) — placeholder values for fixed-size
@@ -12,8 +11,8 @@
 
 /// Bounded queue helpers for strategies.
 pub mod allocator;
-/// Contract vocabulary and row ⇄ IBKR contract conversions.
-pub mod contract;
+/// TTL memoisation (`Memoized`) used by the consolidator.
+pub mod memoise;
 /// Placeholder values for fixed-size buffers and streams.
 pub mod sentinel;
 /// Worker-thread execution with optional timeouts.

@@ -33,7 +33,7 @@ use crate::{
         },
     },
     execution::order_engine::{OrderEngine, OrderIBKR},
-    helpers::contract::build_contract_from_stock,
+    contract::build_contract_from_stock,
     market_data::{
         consolidator::Consolidator,
         traits::{current_price::PriceSupplier, strategy_value::GetStrategyValue},

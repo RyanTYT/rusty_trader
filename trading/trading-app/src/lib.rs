@@ -119,17 +119,21 @@ pub mod init_app;
 pub mod database;
 /// Bar consolidation, price providers, and SPMC ring distribution.
 pub mod market_data;
+/// Local contract vocabulary and row ⇄ IBKR contract conversions.
+pub mod contract;
 /// Strategy definitions, intents/outcomes, and the `blended5` fund.
 pub mod strategy;
 /// Gate/chain composition around strategies.
 pub mod strategy_wrappers;
+/// Client-facing ports (`OrderRouter`, `PositionsTracker`, …) used by execution.
+pub mod broker;
 /// Order placement, fills, position updates, and IBKR synchronisation.
 pub mod execution;
 /// Trading-session and scheduling helpers.
 pub mod schedule;
 /// Read-only axum HTTP API (prices, FX, strategy values, health).
 pub mod server;
-/// Small shared helpers (contracts, hashing, timeouts, …).
+/// Small shared helpers (memoisation, timeouts, queues, …).
 pub mod helpers;
 /// Logging setup and market-hours helpers.
 pub mod logger;
@@ -147,12 +151,12 @@ pub mod backtester;
 #[cfg(all(any(test, feature = "test-utils"), not(feature = "backtest")))]
 pub mod test_internals {
     // ─── Types (already pub in source — safe to pub use) ───────────────────
-    pub use crate::helpers::contract::{HashContract, LocalContractTypes};
+    pub use crate::contract::{HashContract, LocalContractTypes};
     pub use crate::helpers::sync_timeout::TimeoutError;
     pub use crate::ibc::IBGateway;
     pub use crate::market_data::consumer::strategy_consumer::{IbkrBarConsumer, IbkrBarType};
-    pub use crate::market_data::handler::DataSubscription;
-    pub use crate::market_data::memoise::{AnyMemoized, Memoized};
+    pub use crate::market_data::feed::DataSubscription;
+    pub use crate::helpers::memoise::{AnyMemoized, Memoized};
 
     // ─── Functions (pub(crate) in source — wrapped as pub here) ────────────
     // The source functions stay pub(crate); these pub wrappers delegate to them,
@@ -163,17 +167,17 @@ pub mod test_internals {
 
     // helpers
     pub fn get_local_symbol(contract: &ibapi::contracts::Contract) -> String {
-        crate::helpers::contract::get_local_symbol(contract)
+        crate::contract::get_local_symbol(contract)
     }
     pub fn build_contract_from_stock(
         stock: &String,
         primary_exchange: &String,
         currency: &String,
     ) -> ibapi::contracts::Contract {
-        crate::helpers::contract::build_contract_from_stock(stock, primary_exchange, currency)
+        crate::contract::build_contract_from_stock(stock, primary_exchange, currency)
     }
     pub fn get_contract_from(pos_diff: &LocalContractTypes) -> ibapi::contracts::Contract {
-        crate::helpers::contract::get_contract_from(pos_diff)
+        crate::contract::get_contract_from(pos_diff)
     }
     pub fn timeout<F, O, E>(duration: std::time::Duration, func: F) -> Result<O, TimeoutError<E>>
     where
@@ -302,7 +306,7 @@ pub mod test_internals {
     pub use crate::init_app::StrategyParameters;
     pub fn strategy_parameters(
         strategy: crate::strategy::strategy::StrategyEnum,
-        subscribed_contracts: Vec<crate::market_data::handler::DataSubscription>,
+        subscribed_contracts: Vec<crate::market_data::feed::DataSubscription>,
     ) -> StrategyParameters {
         StrategyParameters {
             strategy,

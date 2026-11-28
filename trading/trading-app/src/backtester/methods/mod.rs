@@ -21,7 +21,7 @@ use sqlx::FromRow;
 
 use crate::database::models::HistoricalStockDataFullKeys;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
-use crate::helpers::contract::get_local_symbol;
+use crate::contract::get_local_symbol;
 
 use crate::backtester::output::equity::EquityCurve;
 use crate::backtester::setup::context::BacktestContext;

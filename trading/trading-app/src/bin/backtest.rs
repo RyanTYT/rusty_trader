@@ -51,7 +51,7 @@ use ibapi::contracts::Contract;
 use serde::Deserialize;
 
 use trading_app::backtester::{BacktestConfig, BacktestMode, BacktestPeriod, CommissionModel};
-use trading_app::helpers::contract::build_contract_from_stock;
+use trading_app::contract::build_contract_from_stock;
 use trading_app::strategy::{ContractEntry, StrategySpec};
 
 /// The `config` section of `backtest.json`. `start` + `end` (RFC3339) OR

@@ -5,7 +5,7 @@
 //! is a stock (or the underlying of an option, whose identity lives in the
 //! separate option columns).
 //!
-//! [`HashContract`](crate::helpers::contract::HashContract) is the map key used
+//! [`HashContract`](crate::contract::HashContract) is the map key used
 //! across the crate. Its equality and hash deliberately ignore most of
 //! `Contract`: they compare trimmed `primary_exchange`, `symbol`, `currency`,
 //! `security_type` and — only for options — right, expiry/month, strike
@@ -80,7 +80,7 @@ impl<'a> HashContract<'a> {
     }
 }
 
-/// The fields a [`HashContract`](crate::helpers::contract)/`HashContractRef` is hashed + eq'd on
+/// The fields a [`HashContract`](crate::contract)/`HashContractRef` is hashed + eq'd on
 /// (primary_exchange trimmed, symbol, currency, security_type + option
 /// fields) — NOT the full `Contract`. Two contracts with the same
 /// (pe, symbol, currency, security_type) [+ option fields] are equal even

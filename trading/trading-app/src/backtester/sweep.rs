@@ -15,7 +15,7 @@ use crate::backtester::methods::in_memory::replay::InMemoryReplay;
 use crate::backtester::output::results::BacktestResults;
 use crate::backtester::setup::config::BacktestConfig;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
-use crate::helpers::contract::get_local_symbol;
+use crate::contract::get_local_symbol;
 use crate::strategy::ContractEntry;
 
 /// One sweep result: the params that produced it + the computed metrics.

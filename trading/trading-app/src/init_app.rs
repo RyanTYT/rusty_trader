@@ -28,7 +28,7 @@
 //! 4. [`init_strategies`](crate::init_app::init_strategies) — roster, subscriptions, and DB rows.
 //! 5. [`IbkrContractScheduler::new`](crate::schedule::contract_scheduler::IbkrContractScheduler)
 //!    plus `add_all_schedules` — trading hours per contract.
-//! 6. [`MarketDataHandler::new`](crate::market_data::handler::MarketDataHandler)
+//! 6. [`MarketDataHandler::new`](crate::market_data::feed::MarketDataHandler)
 //!    and `load_all_subscription_producers` — one SPMC ring per subscription.
 //! 7. [`Consolidator::new`](crate::market_data::consolidator::Consolidator) — the
 //!    read facade over the handler.
@@ -67,7 +67,7 @@ use crate::{
     market_data::{
         consolidator::Consolidator,
         consumer::strategy_consumer::{IbkrBarConsumer, StrategyDataBundler},
-        handler::{DataSubscription, DbSubscriptionMethod, MarketDataHandler},
+        feed::{DataSubscription, DbSubscriptionMethod, MarketDataHandler},
     },
     schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
     strategy::{

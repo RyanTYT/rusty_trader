@@ -16,8 +16,8 @@ use ibapi::orders::{
 use ibapi::prelude::Contract;
 use serde_json::Value;
 use trading_app::execution::order_engine::OrderIBKR;
-use trading_app::execution::traits::order_router::OrderRouter;
-use trading_app::execution::traits::positions_tracker::PositionsTracker;
+use trading_app::broker::order_router::OrderRouter;
+use trading_app::broker::positions::PositionsTracker;
 use trading_app::market_data::traits::contracts::ContractBroker;
 use trading_app::market_data::traits::current_price::{HistoricalDataConfig, PriceSupplier};
 
