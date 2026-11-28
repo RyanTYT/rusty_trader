@@ -25,7 +25,7 @@ use crate::backtester::setup::config::BacktestConfig;
 use crate::execution::fx_backed_up_order::OrderStore;
 use crate::execution::order_engine::OrderEngine;
 use crate::market_data::consolidator::Consolidator;
-use crate::market_data::traits::current_price::PriceSupplier;
+use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum};
 
 use crate::backtester::methods::load_bars;

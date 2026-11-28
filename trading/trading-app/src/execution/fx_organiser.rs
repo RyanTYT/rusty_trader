@@ -57,7 +57,7 @@ use crate::{
         order_engine::{OrderEngine, OrderIBKR},
     },
     contract::{HashContract, LocalContractTypes, get_contract_from},
-    market_data::traits::current_price::PriceSupplier,
+    market_data::traits::historical_data_supplier::PriceSupplier,
 };
 
 /// Account base currency. Everything that has to be compared across currencies
@@ -108,7 +108,7 @@ impl OrderEngine {
         strategy: &str,
         #[cfg(not(feature = "backtest"))] consolidator: &Weak<MarketBroker>,
         #[cfg(feature = "backtest")]
-        price_supplier: &dyn crate::market_data::traits::current_price::PriceSupplier,
+        price_supplier: &dyn crate::market_data::traits::historical_data_supplier::PriceSupplier,
     ) -> FxAttachments
     where
         MarketBroker: PriceSupplier,
@@ -262,7 +262,7 @@ impl OrderEngine {
     /// # use trading_app::database::models_crud::target_positions::target_stock_positions::TargetStockPositionsQtyDiff;
     /// # use trading_app::execution::fx_backed_up_order::OrderStore;
     /// # use trading_app::execution::order_engine::OrderEngine;
-    /// # use trading_app::market_data::traits::current_price::{HistoricalDataConfig, PriceSupplier};
+    /// # use trading_app::market_data::traits::historical_data_supplier::{HistoricalDataConfig, PriceSupplier};
     /// # #[derive(Debug)]
     /// # struct FixedPrice(f64);
     /// # #[async_trait]

@@ -22,7 +22,7 @@
 //! - [`consolidator`](crate::market_data::consolidator) is the read-side facade used by strategies and the server:
 //!   prices, validated contracts, FX conversion and strategy values.
 //! - [`memoise`](crate::helpers::memoise) is the TTL cache used to avoid duplicate IBKR round trips.
-//! - [`traits`](crate::market_data::traits) holds the ports ([`PriceSupplier`](crate::market_data::traits::current_price), [`ContractBroker`](crate::market_data::traits::contracts),
+//! - [`traits`](crate::market_data::traits) holds the ports ([`PriceSupplier`](crate::market_data::traits::historical_data_supplier), [`ContractBroker`](crate::broker::contract_broker),
 //!   [`StrategyValue`](crate::server::server)) that let tests and the backtester replace IBKR.
 //!
 //! # Invariants

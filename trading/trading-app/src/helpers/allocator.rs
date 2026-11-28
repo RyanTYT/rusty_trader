@@ -36,7 +36,7 @@ use crate::{
     contract::build_contract_from_stock,
     market_data::{
         consolidator::Consolidator,
-        traits::{current_price::PriceSupplier, strategy_value::GetStrategyValue},
+        traits::{historical_data_supplier::PriceSupplier, strategy_value::GetStrategyValue},
     },
     strategy::strategy::StrategyFund,
 };

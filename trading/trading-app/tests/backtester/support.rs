@@ -13,7 +13,7 @@ use rust_decimal::Decimal;
 
 use trading_app::database::models::HistoricalStockDataFullKeys;
 use trading_app::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
-use trading_app::market_data::traits::current_price::PriceSupplier;
+use trading_app::market_data::traits::historical_data_supplier::PriceSupplier;
 
 /// Fixed UTC timestamp builder. Panics on an invalid date (test bug).
 pub fn utc(y: i32, m: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime<Utc> {

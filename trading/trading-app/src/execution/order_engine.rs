@@ -77,7 +77,7 @@
 #[cfg(feature = "backtest")]
 use crate::backtester::setup::config::BacktestMode;
 use crate::broker::order_router::OrderRouter;
-use crate::{database::tables::DbTables, market_data::traits::current_price::PriceSupplier};
+use crate::{database::tables::DbTables, market_data::traits::historical_data_supplier::PriceSupplier};
 use ibapi::Client;
 use ibapi::{
     orders::{Action, Order, order_builder::market_order},
@@ -566,7 +566,7 @@ impl OrderEngine {
         #[cfg(feature = "backtest")] submitter: &dyn crate::backtester::execution::OrderSubmitter,
         #[cfg(not(feature = "backtest"))] consolidator: &Weak<MarketBroker>,
         #[cfg(feature = "backtest")]
-        price_supplier: &dyn crate::market_data::traits::current_price::PriceSupplier,
+        price_supplier: &dyn crate::market_data::traits::historical_data_supplier::PriceSupplier,
 
         bar_update_outcome: BarUpdateOutcome,
         strategy_detail: &StrategyDetails,

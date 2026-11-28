@@ -23,7 +23,7 @@
 use crate::database::tables::DbTables;
 use std::{sync::Arc, time::Duration};
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveTime, TimeZone, Utc};
 use ibapi::{
     Client,
     client::Subscription,
@@ -32,6 +32,10 @@ use ibapi::{
 };
 use rust_decimal::str;
 use yfinance_rs::{Ticker, YfClient};
+
+use chrono_tz::America::New_York;
+use ibapi::market_data::historical::ToDuration;
+use nyse_holiday_cal::HolidayCal;
 
 use crate::{
     database::{
@@ -43,11 +47,14 @@ use crate::{
         models_crud::historical_data::{
             batch_operations::{BatchDbCreatorEnum, init_channel},
             historical_data::{
-                HistoricalDataFullKeys, HistoricalDataPrimaryKeys, HistoricalDataUpdateKeys,
+                HistoricalDataFullKeys, HistoricalDataOps, HistoricalDataPrimaryKeys,
+                HistoricalDataPrimaryKeysWoTime, HistoricalDataUpdateKeys,
             },
         },
     },
-    market_data::consolidator::{Consolidator, MemoisedConsolidatorFns},
+    market_data::consolidator::{
+        Consolidator, MemoisedConsolidatorFns, fx_trading_day_start, is_fx_trading_datetime,
+    },
 };
 
 #[allow(dead_code)]
@@ -792,7 +799,7 @@ impl Consolidator {
 /// Forwards both price calls to the inner supplier.
 ///
 /// Lets `Arc<dyn PriceSupplier>` and `Arc<Consolidator>` be used wherever a
-/// [`PriceSupplier`](crate::market_data::traits::current_price) is expected, including in spawned tasks.
+/// [`PriceSupplier`](crate::market_data::traits::historical_data_supplier) is expected, including in spawned tasks.
 impl<T> PriceSupplier for Arc<T>
 where
     T: PriceSupplier,
@@ -825,5 +832,157 @@ where
         Self: 'async_trait,
     {
         (**self).populate_historical_data(contract, config)
+    }
+}
+
+#[cfg(not(feature = "backtest"))]
+impl Consolidator {
+
+    /// Assumes that each day has 78 5-min bars
+    /// - today exclusive: 1 refers to yesterday/most recent trading days
+    ///      - Note: most recent day of data will always be updated
+    /// - gives leeway of one half day before requesting full data: 39 bars less
+    /// - Always checks for most recent trading day at least
+    /// - apply_batching bool should ONLY be set to true if you have opened the relevant crud
+    /// channels beforehand - it WILL fail otherwise. After usage, remember to close the channel to
+    /// free up the postgres connection
+    /// - what_to_show: doesn't matter for ForexPair - fetches BOTH bid and ask to be updated as
+    /// historical data
+    ///
+    /// Could be Betters
+    /// - Can get last bar via historical_data, then request additional data since then, but fck it
+    /// for me
+    ///
+    /// NOTE: Requests always for 5 minute data
+    ///
+    /// The bar budget is `days * 78` for stocks/options and `days * 1425` for
+    /// FX/CFD. It counts rows since the earliest required trading session, then
+    /// either refreshes the newest bar (budget already met) or populates the
+    /// missing window.
+    ///
+    /// # Errors
+    ///
+    /// The `Result` is currently always `Ok`: row-count failures and population
+    /// failures are logged and swallowed so a freshness check cannot abort a
+    /// trading session.
+    #[cfg(not(feature = "backtest"))]
+    pub async fn update_at_least_n_days_data(
+        &self,
+        contract: &Contract,
+        days: u32,
+        use_batching: bool,
+    ) -> Result<(), String> {
+        // =====================================================
+        // Calculate the required_num_bars and earliest_datetime
+        // =====================================================
+        const FX_BARS_PER_DAY: i64 = 1425; // 15 min of inactive trading
+        const STOCK_BARS_PER_DAY: i64 = 78;
+
+        let now_ny = Utc::now().with_timezone(&New_York);
+        let mut earliest_datetime = now_ny;
+
+        let required_num_bars = if matches!(contract.security_type, SecurityType::ForexPair)
+            || matches!(contract.security_type, SecurityType::CFD)
+        {
+            // Start from the previous FX trading day (one minute before the day starts)
+            let mut cursor = fx_trading_day_start(&now_ny.date_naive(), &New_York)
+                - chrono::Duration::minutes(1);
+
+            // Step backwards through N valid FX trading days
+            let mut valid_days_found = 0;
+            while valid_days_found < days {
+                // Move to the previous FX trading day start (minus 1 minute to land in previous day)
+                cursor = fx_trading_day_start(&cursor.date_naive(), &New_York)
+                    - chrono::Duration::minutes(1);
+
+                // Check if this is actually a valid FX trading datetime
+                // (skips weekends and holidays)
+                if is_fx_trading_datetime(&cursor) {
+                    valid_days_found += 1;
+                }
+            }
+
+            earliest_datetime = cursor;
+            let required_num_bars = (days) as i64 * FX_BARS_PER_DAY;
+            required_num_bars
+        } else {
+            let session_start = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+
+            let required_num_bars = (days) as i64 * STOCK_BARS_PER_DAY;
+
+            let mut days_counter = 0;
+            for day in now_ny.date_naive().busday_iter().rev() {
+                days_counter += 1;
+
+                if days_counter == days {
+                    earliest_datetime = New_York
+                        .from_local_datetime(&day.and_time(session_start))
+                        .single()
+                        .unwrap();
+                    break;
+                }
+            }
+            required_num_bars
+        };
+        tracing::info!(
+            "required_num_bars: {required_num_bars:?}, earliest_datetime: {earliest_datetime:?}"
+        );
+        // =====================================================
+        // END OF
+        // Calculate the required_num_bars and earliest_datetime
+        // =====================================================
+
+        let asset_type = AssetType::from_str(&contract.security_type);
+        let mut db = crate::database::db::DbDirect::connect(&self.pool);
+        let mut historical_data_crud = db.historical_data(&asset_type);
+        let historical_data_pk = HistoricalDataPrimaryKeysWoTime::from_contract(&contract);
+        match historical_data_crud
+            .get_rows_since(
+                historical_data_pk,
+                required_num_bars as u64,
+                &earliest_datetime,
+            )
+            .await
+        {
+            Ok(n_rows) => {
+                let num_bars_in_day =
+                    if asset_type == AssetType::ForexPair || asset_type == AssetType::CFD {
+                        STOCK_BARS_PER_DAY * 5
+                    } else {
+                        STOCK_BARS_PER_DAY
+                    };
+                let num_days_required =
+                    ((required_num_bars - n_rows) as f64 / num_bars_in_day as f64).ceil();
+                let config = HistoricalDataConfig::new(
+                    if n_rows >= (required_num_bars as i64) {
+                        1.days()
+                    } else {
+                        (num_days_required as i32).days()
+                    },
+                    if asset_type == AssetType::ForexPair || asset_type == AssetType::CFD {
+                        ibapi::market_data::historical::BarSize::Min
+                    } else {
+                        ibapi::market_data::historical::BarSize::Min5
+                    },
+                    if asset_type == AssetType::ForexPair || asset_type == AssetType::CFD {
+                        ibapi::market_data::historical::WhatToShow::Bid
+                    } else {
+                        ibapi::market_data::historical::WhatToShow::Trades
+                    },
+                    use_batching,
+                );
+                if n_rows >= required_num_bars as i64 {
+                    self.refresh_if_stale(&contract, &config).await;
+                } else {
+                    if let Err(e) = self.populate_historical_data(&contract, &config).await {
+                        tracing::error!(
+                            "Failed to populate_historical_data in update_at_least_n_days_data: {e:?}"
+                        );
+                    };
+                }
+            }
+            Err(e) => tracing::error!("Failed to check for get_rows_since: {e:?}"),
+        };
+        Ok(())
     }
 }

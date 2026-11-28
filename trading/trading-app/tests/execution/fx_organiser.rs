@@ -10,8 +10,8 @@ use trading_app::database::models_crud::target_positions::target_positions::Targ
 use trading_app::execution::fx_backed_up_order::OrderStore;
 use trading_app::execution::fx_organiser::FxFundingPlan;
 use trading_app::execution::order_engine::{OrderEngine, OrderIBKR};
-use trading_app::market_data::traits::contracts::ContractBroker;
-use trading_app::market_data::traits::current_price::{HistoricalDataConfig, PriceSupplier};
+use trading_app::broker::contract_broker::ContractBroker;
+use trading_app::market_data::traits::historical_data_supplier::{HistoricalDataConfig, PriceSupplier};
 
 use crate::common::TestDb;
 use crate::common::scenario::{self, FromJson, ToJson, arr, assert_exact};

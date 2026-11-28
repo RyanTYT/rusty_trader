@@ -22,7 +22,7 @@ use ibapi::contracts::Contract;
 use ibapi::prelude::SecurityType;
 
 use crate::contract::HashContract;
-use crate::market_data::traits::current_price::{HistoricalDataConfig, PriceSupplier};
+use crate::market_data::traits::historical_data_supplier::{HistoricalDataConfig, PriceSupplier};
 
 /// Point-in-time price oracle used by every backtest method.
 ///

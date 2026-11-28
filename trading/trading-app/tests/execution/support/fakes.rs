@@ -18,8 +18,8 @@ use serde_json::Value;
 use trading_app::execution::order_engine::OrderIBKR;
 use trading_app::broker::order_router::OrderRouter;
 use trading_app::broker::positions::PositionsTracker;
-use trading_app::market_data::traits::contracts::ContractBroker;
-use trading_app::market_data::traits::current_price::{HistoricalDataConfig, PriceSupplier};
+use trading_app::broker::contract_broker::ContractBroker;
+use trading_app::market_data::traits::historical_data_supplier::{HistoricalDataConfig, PriceSupplier};
 
 use crate::common::scenario::{FromJson, JsonError, arr, f, i, opt_s, s};
 

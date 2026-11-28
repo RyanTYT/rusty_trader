@@ -98,7 +98,7 @@ pub struct BacktestBroker {
     /// Point-in-time price oracle — used to look up the FX rate
     /// (contract.currency → SGD) when settling non-SGD fills into CASH:SGD.
     prices:
-        std::sync::Arc<dyn crate::market_data::traits::current_price::PriceSupplier + Send + Sync>,
+        std::sync::Arc<dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync>,
     execution_backlog: std::sync::Mutex<Vec<ExecutionData>>,
 }
 
@@ -110,7 +110,7 @@ impl BacktestBroker {
         handle: tokio::runtime::Handle,
         config: BacktestConfig,
         prices: std::sync::Arc<
-            dyn crate::market_data::traits::current_price::PriceSupplier + Send + Sync,
+            dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync,
         >,
     ) -> Self {
         let starting_cash = config.starting_capital_sgd;

@@ -50,7 +50,7 @@
 //!
 //! [`order_update_stream`](crate::execution::order_update_stream) and [`syncer`](crate::execution::syncer) are compiled only for live builds.
 //! Backtests drive the same handlers through [`traits`](crate::broker) fakes and the
-//! `OrderSubmitter`/[`PriceSupplier`](crate::market_data::traits::current_price) seams, without IB Gateway.
+//! `OrderSubmitter`/[`PriceSupplier`](crate::market_data::traits::historical_data_supplier) seams, without IB Gateway.
 //!
 //! [`BarUpdateOutcome`]: crate::strategy::strategy::BarUpdateOutcome
 
