@@ -18,7 +18,7 @@
 //! FX rates are cached per contract for the duration of one valuation, so a book
 //! with many USD names performs one rate lookup.
 //!
-//! [`PriceSupplier`]: crate::market_data::traits::current_price::PriceSupplier
+//! [`PriceSupplier`]: crate::market_data::traits::historical_data_supplier::PriceSupplier
 
 use crate::database::tables::DbTables;
 use std::{collections::HashMap, sync::Arc};
@@ -218,7 +218,7 @@ impl Consolidator {
     #[cfg(feature = "backtest")]
     pub(crate) fn _get_strategy_sgd_value_backtest(
         price_supplier: &std::sync::Arc<
-            dyn crate::market_data::traits::current_price::PriceSupplier + Send + Sync,
+            dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync,
         >,
         pool: &PgPool,
         strategy: &str,
@@ -333,7 +333,7 @@ impl Consolidator {
     #[cfg(feature = "backtest")]
     pub(crate) fn _get_strategy_sgd_value_from_positions(
         price_supplier: &std::sync::Arc<
-            dyn crate::market_data::traits::current_price::PriceSupplier + Send + Sync,
+            dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync,
         >,
         positions: Vec<(
             crate::backtester::methods::in_memory::state::PositionKey,

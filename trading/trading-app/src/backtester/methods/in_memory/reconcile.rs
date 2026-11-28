@@ -46,7 +46,7 @@ use crate::database::models::OpenStockOrdersFullKeys;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 use crate::database::models_crud::open_orders::open_orders::OpenOrdersFullKeys;
 use crate::contract::get_local_symbol;
-use crate::market_data::traits::current_price::PriceSupplier;
+use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::strategy::strategy::StrategyExecutor;
 use crate::strategy::strategy::{BarUpdateOutcome, StrategyEnum};
 

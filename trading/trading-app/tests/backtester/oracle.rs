@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use trading_app::backtester::oracle::price_supplier::BacktestPriceSupplier;
 use trading_app::backtester::setup::clock::BacktestClock;
-use trading_app::market_data::traits::current_price::PriceSupplier;
+use trading_app::market_data::traits::historical_data_supplier::PriceSupplier;
 
 use crate::support::{assert_close, forex, stock, stock_full};
 

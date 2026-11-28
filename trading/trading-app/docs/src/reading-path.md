@@ -18,7 +18,7 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
    `create_or_ignore`s every strategy row.
 5. **Trading hours** — [`IbkrContractScheduler::new`](reference/trading_app/schedule/contract_scheduler/struct.IbkrContractScheduler.html)
    plus `add_all_schedules`; IBKR contract details become UTC intervals.
-6. **Bar plane** — [`MarketDataHandler::new`](reference/trading_app/market_data/handler/struct.MarketDataHandler.html)
+6. **Bar plane** — [`MarketDataHandler::new`](reference/trading_app/market_data/feed/struct.MarketDataHandler.html)
    then `load_all_subscription_producers`: one producer thread per [`DataSubscription`](reference/trading_app/market_data/handler/struct.DataSubscription.html),
    one SPMC ring per subscription.
 7. **Read facade** — [`Consolidator::new`](reference/trading_app/market_data/consolidator/struct.Consolidator.html)

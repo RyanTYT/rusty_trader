@@ -16,7 +16,7 @@ use crate::database::models_crud::current_positions::current_positions::{
     CurrentPositionsCRUD, CurrentPositionsFullKeys, CurrentPositionsOps,
 };
 use crate::contract::{LocalContractTypes, get_contract_from};
-use crate::market_data::traits::current_price::PriceSupplier;
+use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 
 /// One mark-to-market snapshot, taken after the bar's fills settle.
 #[derive(Debug, Clone)]

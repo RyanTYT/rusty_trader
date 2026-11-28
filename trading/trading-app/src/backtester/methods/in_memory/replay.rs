@@ -24,7 +24,7 @@ use ibapi::contracts::Contract;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 use crate::helpers::sentinel::Sentinel;
 use crate::market_data::consolidator::Consolidator;
-use crate::market_data::traits::current_price::PriceSupplier;
+use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum, StrategyExecutor};
 
 use crate::backtester::oracle::price_supplier::BacktestPriceSupplier;

@@ -11,7 +11,7 @@ use std::sync::{
 };
 
 use ibapi::contracts::Contract;
-use trading_app::market_data::traits::contracts::ContractBroker;
+use trading_app::broker::contract_broker::ContractBroker;
 
 fn stock(symbol: &str) -> Contract {
     Contract {

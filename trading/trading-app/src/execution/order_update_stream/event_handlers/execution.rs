@@ -35,7 +35,8 @@
 use crate::{
     database::tables::DbTables,
     broker::order_router::OrderRouter,
-    market_data::traits::{contracts::ContractBroker, current_price::PriceSupplier},
+    broker::contract_broker::ContractBroker,
+    market_data::traits::historical_data_supplier::PriceSupplier,
 };
 use std::{
     collections::HashMap,

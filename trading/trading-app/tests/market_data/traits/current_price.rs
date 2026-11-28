@@ -25,7 +25,7 @@ use std::sync::{
 use ibapi::contracts::{Contract, Currency, Exchange, SecurityType, Symbol};
 use ibapi::market_data::historical::{BarSize, Duration, WhatToShow};
 use trading_app::market_data::consolidator::Consolidator;
-use trading_app::market_data::traits::current_price::{HistoricalDataConfig, PriceSupplier};
+use trading_app::market_data::traits::historical_data_supplier::{HistoricalDataConfig, PriceSupplier};
 
 // ──────────────────────────── helpers ────────────────────────────
 
