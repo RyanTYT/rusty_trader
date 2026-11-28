@@ -56,6 +56,8 @@ use ibapi::{
     Client,
     orders::{ExecutionData, OrderUpdate},
 };
+
+use crate::broker::order_feed::OrderFeed;
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 use sqlx::PgPool;
 use tracing::{info, warn};
@@ -211,7 +213,8 @@ impl OrderUpdateStreamController {
     ///
     /// Panics on the subscription thread if the client id is not `0`, because
     /// only client `0` receives the account-wide order stream.
-    pub fn new(
+    pub fn new<F: OrderFeed + 'static>(
+        feed: F,
         pool: PgPool,
         consolidator: Weak<Consolidator>,
         weak_client: Weak<Client>,
@@ -245,59 +248,29 @@ impl OrderUpdateStreamController {
 
         // spawn a new os blocking thread to await for updates synchronously
         // - send updates via channel back to async runtime
-        let weak_client_cloned = weak_client.clone();
         let stream_handle = std::thread::Builder::new().name("order_update_stream".to_string()).spawn(move || {
-            let mut event_subscription = {
-                let client_opt = weak_client_cloned.upgrade();
-                if client_opt.is_none() {
-                    tracing::error!("client is dead before init! could not subscribe!");
-                    return;
-                }
-                let client = client_opt.unwrap();
-                assert!(client.client_id() == 0);
-                let event_subscription = client.order_update_stream();
-                if let Err(e) = &event_subscription {
-                    tracing::error!("Failed to begin order_update_stream in OrderEngine: {e:?}");
-                    ORDER_UPDATE_STREAM_NO.store(0, std::sync::atomic::Ordering::Release);
-                    return;
-                }
-                event_subscription.unwrap()
-            };
+            let mut events = feed.order_updates();
             info!("Subscribed for updates for orders!");
 
-            while is_alive.load(std::sync::atomic::Ordering::Acquire){
-                if let Some(e) = event_subscription.error() {
-                    warn!(
-                        "order_update_stream subscription died! but not killed:{e:?}\
-                        \nRetrying subscription!"
-                    );
-                    event_subscription = {
-                        let client_opt = weak_client_cloned.upgrade();
-                        if client_opt.is_none() {
-                            warn!("client is dead! could not resubscribe!");
-                            return;
-                        }
-                        let client = client_opt.unwrap();
-                        let event_subscription = client.order_update_stream();
-                        if let Err(e) = &event_subscription {
-                            tracing::error!(
-                                "Failed to restart order_update_stream in OrderEngine: {e:?}"
-                            );
-                            return;
-                        }
-                        event_subscription.unwrap()
-                    };
-                }
-                if let Some(event) = event_subscription.next_timeout(Duration::from_secs(5)) {
-                    info!("New order event received!");
-                    let cloned_sender = sender.clone();
-                    std::thread::spawn(move || {
-                        if let Err(e) = cloned_sender.blocking_send(event) {
-                            tracing::warn!(
-                                "synchronous sender in init_order_update_stream failed to send event to async event loop: {e:?}"
-                            )
-                        };
-                    });
+            while is_alive.load(std::sync::atomic::Ordering::Acquire) {
+                match events.next() {
+                    Some(Ok(event)) => {
+                        info!("New order event received!");
+                        let cloned_sender = sender.clone();
+                        std::thread::spawn(move || {
+                            if let Err(e) = cloned_sender.blocking_send(event) {
+                                tracing::warn!(
+                                    "synchronous sender in init_order_update_stream failed to send event to async event loop: {e:?}"
+                                )
+                            };
+                        });
+                    }
+                    Some(Err(e)) => {
+                        tracing::error!("order_update_stream failed: {e:?}; retrying in 1s");
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                    // The iterator is idle-polled: no event arrived this tick.
+                    None => std::thread::sleep(Duration::from_millis(1)),
                 }
             }
 

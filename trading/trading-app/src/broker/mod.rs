@@ -6,10 +6,14 @@
 //!
 //! - [`ContractBroker`](crate::broker::contract_broker::ContractBroker) —
 //!   resolve a raw contract into the broker's canonical one.
+//! - [`MarketDataFeed`](crate::broker::market_data_feed::MarketDataFeed) —
+//!   stream realtime bars.
 //! - [`OrderRouter`](crate::broker::order_router::OrderRouter) — place and
 //!   cancel orders.
 //! - [`PositionsTracker`](crate::broker::positions::PositionsTracker) — stream
 //!   executions, open orders, account updates and positions.
+//! - [`OrderFeed`](crate::broker::order_feed::OrderFeed) — the account-wide
+//!   order-update stream, as a pollable iterator.
 //!
 //! Live code supplies the implementations; tests and backtests substitute
 //! fakes, which is why the traits stay free of database and engine types.
@@ -20,6 +24,8 @@
 //! live with the consolidator.
 
 pub mod contract_broker;
+pub mod market_data_feed;
+pub mod order_feed;
 pub mod order_router;
 pub mod price_source;
 pub mod positions;

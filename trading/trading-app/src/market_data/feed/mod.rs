@@ -252,14 +252,16 @@ impl MarketDataHandler {
     /// one producer or more than `MAX_NO_OF_CONSUMERS` consumers for one
     /// subscription. That indicates subscriptions are being loaded twice for
     /// the same key, which the `contains_key` guard is meant to prevent.
-    pub fn load_all_subscription_producers(
+    pub fn load_all_subscription_producers<F>(
         &mut self,
-        client: &Weak<Client>,
+        feed: F,
         contract_scheduler: Arc<IbkrContractScheduler>,
         subscriptions: Vec<DataSubscription>,
         subscription_method: DbSubscriptionMethod,
         rt_handle: tokio::runtime::Handle,
-    ) {
+    ) where
+        F: crate::broker::market_data_feed::MarketDataFeed + Clone + Send + 'static,
+    {
         // let ring_buffers = HashMap::new();
         // for subscription in subscriptions {
         //     ring_buffers
@@ -285,7 +287,7 @@ impl MarketDataHandler {
         }
 
         let producer_heartbeat =
-            begin_producer_thread_grouped(client, contract_scheduler.clone(), new_producers);
+            begin_producer_thread_grouped(feed, contract_scheduler.clone(), new_producers);
         self.client_producers.push(producer_heartbeat);
 
         match subscription_method {
