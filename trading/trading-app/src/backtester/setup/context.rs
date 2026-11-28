@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use crate::execution::fx_backed_up_order::OrderStore;
 use crate::execution::order_engine::OrderEngine;
 use crate::market_data::consolidator::Consolidator;
-use crate::market_data::handler::MarketDataHandler;
+use crate::market_data::feed::MarketDataHandler;
 use crate::market_data::traits::current_price::PriceSupplier;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum, StrategyExecutor};
 

@@ -1,6 +1,6 @@
 //! TTL memoisation of fallible computations.
 //!
-//! [`Memoized`] wraps a function `I -> Result<V, E>` in a `moka` TTL cache.
+//! [`Memoized`](crate::helpers::memoise::Memoized) wraps a function `I -> Result<V, E>` in a `moka` TTL cache.
 //! The cache key is *derived* by `key_fn` instead of requiring `I: Hash + Eq`,
 //! so raw inputs such as an [`ibapi::contracts::Contract`] can be cached by a
 //! narrower identity than their own equality.

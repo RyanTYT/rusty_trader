@@ -50,10 +50,10 @@ use crate::{
             HistoricalDataOps, HistoricalDataPrimaryKeysWoTime,
         },
     },
-    helpers::contract::HashContract,
+    contract::HashContract,
+    helpers::memoise::{AnyMemoized, Memoized},
     market_data::{
-        handler::MarketDataHandler,
-        memoise::{AnyMemoized, Memoized},
+        feed::MarketDataHandler,
         traits::current_price::{HistoricalDataConfig, PriceSupplier},
     },
     schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},

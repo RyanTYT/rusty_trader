@@ -145,7 +145,7 @@ use crate::{
             open_option_orders::OpenOptionOrdersCRUD, open_stock_orders::OpenStockOrdersCRUD,
         },
     },
-    helpers::contract::get_local_symbol,
+    contract::get_local_symbol,
     implement_crud_trait_for_interface,
 };
 use chrono::Utc;

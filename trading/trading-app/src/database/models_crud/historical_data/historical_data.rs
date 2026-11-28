@@ -132,7 +132,7 @@ use crate::{
             historical_stock_data::HistoricalStockDataCRUD,
         },
     },
-    helpers::contract::get_local_symbol,
+    contract::get_local_symbol,
     implement_crud_trait_for_interface,
 };
 

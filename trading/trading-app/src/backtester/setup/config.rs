@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 use ibapi::contracts::Contract;
 
 use crate::backtester::execution::fill_model::CommissionModel;
-use crate::helpers::contract::build_contract_from_stock;
+use crate::contract::build_contract_from_stock;
 use crate::strategy::StrategySpec;
 
 /// The backtest execution lane.
@@ -213,7 +213,7 @@ impl BacktestConfig {
         primary_exchange: impl Into<String>,
         currency: impl Into<String>,
     ) -> Self {
-        let contract = crate::helpers::contract::build_contract_from_stock(
+        let contract = crate::contract::build_contract_from_stock(
             &stock.into(),
             &primary_exchange.into(),
             &currency.into(),

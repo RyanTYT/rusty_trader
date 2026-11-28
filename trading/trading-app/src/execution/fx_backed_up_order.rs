@@ -21,7 +21,7 @@
 //!
 //! - At most one parked order per *contract* and key:
 //!   [`OrderStore::insert_or_update_orders`](crate::execution::fx_backed_up_order::OrderStore::insert_or_update_orders) replaces the parked order for a
-//!   contract (matched by [`HashContract`](crate::helpers::contract::HashContract)) while leaving other contracts and
+//!   contract (matched by [`HashContract`](crate::contract::HashContract)) while leaving other contracts and
 //!   other keys untouched.
 //! - Order matching for removal is suffix-insensitive
 //!   ([`OrderIBKR`](crate::execution::order_engine::OrderIBKR) equality truncates `order_ref` at the first `:`), so the
@@ -42,7 +42,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::collections::HashMap;
 
 use crate::execution::order_engine::OrderIBKR;
-use crate::helpers::contract::HashContract;
+use crate::contract::HashContract;
 
 /// The single redb table: bare strategy name -> postcard-encoded parked orders.
 const ORDERS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("orders_by_FX");

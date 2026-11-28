@@ -40,7 +40,7 @@ use crate::database::models_crud::open_orders::open_orders::{
 use crate::database::models_crud::transactions::transactions::{
     TransactionsCRUD, TransactionsFullKeys,
 };
-use crate::helpers::contract::{HashContract, get_local_symbol};
+use crate::contract::{HashContract, get_local_symbol};
 
 use crate::backtester::execution::{
     execution_report::synthetic_execution,

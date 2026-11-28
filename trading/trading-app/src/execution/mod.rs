@@ -19,8 +19,8 @@
 //!   order status, open-order, execution and commission events.
 //! - [`syncer`](crate::execution::syncer) — startup/reconnect reconciliation of executions, open orders
 //!   and positions against the broker.
-//! - [`traits`](crate::execution::traits) — the seams ([`OrderRouter`](crate::execution::traits::order_router::OrderRouter),
-//!   [`PositionsTracker`](crate::execution::traits::positions_tracker::PositionsTracker)) that let
+//! - [`broker`] — the seams ([`OrderRouter`](crate::broker::order_router::OrderRouter),
+//!   [`PositionsTracker`](crate::broker::positions::PositionsTracker)) that let
 //!   the engine and syncer be tested without IB Gateway.
 //!
 //! # Lifecycle
@@ -49,7 +49,7 @@
 //! # Live vs backtest
 //!
 //! [`order_update_stream`](crate::execution::order_update_stream) and [`syncer`](crate::execution::syncer) are compiled only for live builds.
-//! Backtests drive the same handlers through [`traits`](crate::execution::traits) fakes and the
+//! Backtests drive the same handlers through [`traits`](crate::broker) fakes and the
 //! `OrderSubmitter`/[`PriceSupplier`](crate::market_data::traits::current_price) seams, without IB Gateway.
 //!
 //! [`BarUpdateOutcome`]: crate::strategy::strategy::BarUpdateOutcome
@@ -66,5 +66,3 @@ pub mod order_update_stream;
 /// Startup/reconnect reconciliation against IBKR.
 #[cfg(not(feature = "backtest"))]
 pub mod syncer;
-/// Executor-facing ports used by the engine, syncer and tests.
-pub mod traits;

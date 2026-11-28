@@ -536,7 +536,7 @@ async fn try_alpaca_range(
 
             let fk = HistoricalDataFullKeys::Stock(
                 crate::database::models::HistoricalStockDataFullKeys {
-                    stock: crate::helpers::contract::get_local_symbol(contract),
+                    stock: crate::contract::get_local_symbol(contract),
                     primary_exchange: contract.primary_exchange.to_string(),
                     currency: contract.currency.to_string(),
                     time,

@@ -29,7 +29,7 @@ use std::hash::{Hash, Hasher};
 
 use ibapi::contracts::{Contract, SecurityType};
 use ibapi::market_data::realtime::WhatToShow;
-use trading_app::market_data::handler::{DataSubscription, MarketDataHandler};
+use trading_app::market_data::feed::{DataSubscription, MarketDataHandler};
 
 // ──────────────────────────── helpers ────────────────────────────
 

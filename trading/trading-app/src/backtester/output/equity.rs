@@ -15,7 +15,7 @@ use crate::database::models::AssetType;
 use crate::database::models_crud::current_positions::current_positions::{
     CurrentPositionsCRUD, CurrentPositionsFullKeys, CurrentPositionsOps,
 };
-use crate::helpers::contract::{LocalContractTypes, get_contract_from};
+use crate::contract::{LocalContractTypes, get_contract_from};
 use crate::market_data::traits::current_price::PriceSupplier;
 
 /// One mark-to-market snapshot, taken after the bar's fills settle.
@@ -188,7 +188,7 @@ pub fn compute_snapshot_from_positions(
         if pos.quantity.abs() < 1e-9 {
             continue;
         }
-        let pcontract = crate::helpers::contract::build_contract_from_stock(
+        let pcontract = crate::contract::build_contract_from_stock(
             &key.stock,
             &key.primary_exchange,
             &key.currency,

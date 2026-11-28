@@ -149,7 +149,7 @@ use crate::{
             stock_transactions::{StockTransactionsCRUD, StockTransactionsUnderlyingPrimaryKeys},
         },
     },
-    helpers::contract::get_local_symbol,
+    contract::get_local_symbol,
     implement_crud_trait_for_interface,
 };
 

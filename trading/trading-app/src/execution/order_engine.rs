@@ -76,7 +76,7 @@
 // just maybe different order types but that is fine - should be minimal impact)
 #[cfg(feature = "backtest")]
 use crate::backtester::setup::config::BacktestMode;
-use crate::execution::traits::order_router::OrderRouter;
+use crate::broker::order_router::OrderRouter;
 use crate::{database::tables::DbTables, market_data::traits::current_price::PriceSupplier};
 use ibapi::Client;
 use ibapi::{
@@ -101,7 +101,7 @@ use crate::{
         },
     },
     execution::{fx_backed_up_order::OrderStore, fx_organiser::FxFundingPlan},
-    helpers::contract::{HashContract, LocalContractTypes, get_contract_from},
+    contract::{HashContract, LocalContractTypes, get_contract_from},
     strategy::strategy::{BarUpdateOutcome, StrategyDetails, StrategyEnum},
 };
 

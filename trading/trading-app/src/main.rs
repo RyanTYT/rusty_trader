@@ -41,6 +41,8 @@ use tracing_subscriber::{layer::Layer, util::SubscriberInitExt};
 
 #[cfg(feature = "backtest")]
 pub mod backtester;
+pub mod broker;
+pub mod contract;
 pub mod database;
 pub mod execution;
 pub mod helpers;
