@@ -319,7 +319,7 @@ fn sharpe_sortino(snapshots: &[EquitySnapshot]) -> (f64, f64) {
 /// buys; a sell realizes `(sell_price - avg_cost) * sell_qty - fees`).
 ///
 /// Takes a tuple slice `(stock, primary_exchange, currency, quantity, price,
-/// fees)` so both the DB (`TransactionsFullKeys`) + the in-memory
+/// fees)` so both the DB ([`TransactionsFullKeys`](crate::database::models_crud::transactions::transactions)) + the in-memory
 /// (`InMemoryTransaction`) paths can adapt to it.
 ///
 /// Positions are keyed by `stock:primary_exchange:currency`; a fill that flips

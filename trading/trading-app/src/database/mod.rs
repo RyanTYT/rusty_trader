@@ -38,15 +38,15 @@
 //! [`tables::DbTables`](crate::database::tables::DbTables) only borrow it for one operation, so keep operations
 //! sequential rather than holding two models from one session.
 
-/// Generic statement layer: `CRUD`, `CRUDTrait`, and model-forwarding macros.
+/// Generic statement layer: [`CRUD`](crate::database::crud), [`CRUDTrait`](crate::database::crud), and model-forwarding macros.
 pub mod crud;
-/// Sessions (`DbTxn`, `DbDirect`), the `DbConn` seam, and `DbError`.
+/// Sessions ([`DbTxn`](crate::database::db), [`DbDirect`](crate::database::db)), the [`DbConn`](crate::database::db) seam, and [`DbError`](crate::database::db).
 pub mod db;
-/// Query execution seam (`Exec`).
+/// Query execution seam ([`Exec`](crate::database::exec)).
 pub mod exec;
 /// Row, key, and classification types mirrored from the SQL schema.
 pub mod models;
 /// Per-table CRUD wrappers and asset-class interface enums.
 pub mod models_crud;
-/// Session accessors: one method per table (`DbTables`).
+/// Session accessors: one method per table ([`DbTables`](crate::database::tables)).
 pub mod tables;

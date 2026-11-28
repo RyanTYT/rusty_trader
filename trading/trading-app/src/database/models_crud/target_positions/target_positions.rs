@@ -269,7 +269,7 @@ impl<'a> TargetPositionsCRUD<'a> {
 
     /// Builds the handle for `asset_type`.
     ///
-    /// Cash, futures, CFDs and forex map to the stock table; `Unknown` panics.
+    /// Cash, futures, CFDs and forex map to the stock table; [`Unknown`](crate::strategy::unknown) panics.
     pub fn from_exec(asset_type: &AssetType, exec: Exec<'a>) -> Self {
         match asset_type {
             AssetType::Stock

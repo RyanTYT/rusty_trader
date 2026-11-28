@@ -792,7 +792,7 @@ impl Consolidator {
 /// Forwards both price calls to the inner supplier.
 ///
 /// Lets `Arc<dyn PriceSupplier>` and `Arc<Consolidator>` be used wherever a
-/// `PriceSupplier` is expected, including in spawned tasks.
+/// [`PriceSupplier`](crate::market_data::traits::current_price) is expected, including in spawned tasks.
 impl<T> PriceSupplier for Arc<T>
 where
     T: PriceSupplier,

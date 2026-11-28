@@ -141,7 +141,7 @@ impl AppReturnState {
 ///
 /// # Arguments
 ///
-/// - `init_application` — async factory producing a fresh `ApplicationState`;
+/// - `init_application` — async factory producing a fresh [`ApplicationState`](crate::init_app);
 ///   invoked once per available-broker iteration behind
 ///   `with_gateway_retry("/tmp/ibc.log", 3)`;
 /// - `interrupt_rcx` — connection alerts from the logger/connection monitor;

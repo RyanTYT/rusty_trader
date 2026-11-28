@@ -111,7 +111,7 @@ pub fn submitted(pool: PgPool, order_status: &OrderStatus) {
 /// # Panics
 ///
 /// Panics when `perm_id`/`order_id` cannot address an open-order table (the
-/// constructors reject `CASH`/`Unknown`); the asset types here are fixed.
+/// constructors reject `CASH`/[`Unknown`](crate::strategy::unknown)); the asset types here are fixed.
 pub fn cancelled(pool: PgPool, order_status: &OrderStatus) {
     let (order_perm_id, order_id) = (order_status.perm_id, order_status.order_id);
 

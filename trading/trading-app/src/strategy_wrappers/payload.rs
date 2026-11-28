@@ -1,8 +1,8 @@
 //! Payload types of the wrapper chains (v2).
 //!
-//! Split out of the old monolith `mod.rs` (restructure 2026-10-25): `BarFrame`
-//! is the app-native bar frame, `Payload` the mid-chain emission, and
-//! `RealisedFill` one engine-cleared execution routed down the chain by the
+//! Split out of the old monolith `mod.rs` (restructure 2026-10-25): [`BarFrame`](crate::strategy_wrappers::payload)
+//! is the app-native bar frame, [`Payload`](crate::strategy_wrappers::payload) the mid-chain emission, and
+//! [`RealisedFill`](crate::strategy_wrappers::payload) one engine-cleared execution routed down the chain by the
 //! fund's `on_fill` — there is NO inferred-fill machinery anymore.
 
 use std::collections::BTreeMap;
@@ -18,11 +18,11 @@ pub use crate::database::models_crud::historical_data::historical_data::Historic
 /// `BTreeMap` for deterministic iteration (parity-risk ledger #1).
 pub type BarFrame = BTreeMap<String, HistoricalDataFullKeys>;
 
-/// Post-`SharesGate` emission entry: symbol, signed quantity, attributed
+/// Post-[`SharesGate`](crate::strategy_wrappers::gates::impls::shares) emission entry: symbol, signed quantity, attributed
 /// owner. `Some(name)` = pooled cross-sleeve attribution (§8) — the intent
 /// carried `strategy: Some(name)` and rides verbatim to `order_ref` at the
 /// sleeve's order assembly. `None` = the owning sleeve (filled with its own
-/// name there — `SharesGate` is name-free by contract).
+/// name there — [`SharesGate`](crate::strategy_wrappers::gates::impls::shares) is name-free by contract).
 ///
 /// The last two fields carry the OrderGate hybrid machinery (§4 rollout —
 /// Section 2 widening, inert until the OrderGate exists):
@@ -72,7 +72,7 @@ pub const OG_PREFIX: &str = "og-";
 pub const OG_CANCEL_PREFIX: &str = "ogcancel-";
 
 /// Mid-chain emission: sizing intents (before the shares tail) or engine
-/// shares (post `SharesGate`). Python duck-types this ("dict of intents" /
+/// shares (post [`SharesGate`](crate::strategy_wrappers::gates::impls::shares)). Python duck-types this ("dict of intents" /
 /// "{sym: qty}"); Rust splits them so the tail conversion is type-checked.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Payload {
@@ -82,7 +82,7 @@ pub enum Payload {
 
 impl Payload {
     /// Borrow the intent list, or `None` when this payload is already shares
-    /// (i.e. it has passed the `SharesGate` tail).
+    /// (i.e. it has passed the [`SharesGate`](crate::strategy_wrappers::gates::impls::shares) tail).
     pub fn intents(&self) -> Option<&IntentMap> {
         match self {
             Payload::Intents(v) => Some(v),

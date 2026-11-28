@@ -71,9 +71,19 @@ const MAX_NO_OF_CONSUMERS: usize = 10;
 /// Hashing uses exactly the same fields as [`PartialEq`].
 #[derive(Debug, Clone)]
 pub struct DataSubscription {
-    /// Instrument to stream.
+    /// Instrument to stream, an [`ibapi::contracts::Contract`].
+    ///
+    /// Subscription identity uses only the trimmed `primary_exchange`, `symbol`,
+    /// `currency`, and `security_type`; for options it also includes the right,
+    /// expiry, strike, and multiplier. `contract_id`, `local_symbol`, and
+    /// `exchange` are ignored, so the same instrument resolves to one ring.
     pub contract: Contract,
-    /// Tick type requested from IBKR.
+    /// Tick type requested from IBKR, an
+    /// [`ibapi::market_data::realtime::WhatToShow`].
+    ///
+    /// The handler normalises the real-time tick types `Bid`, `Ask`, `Trades`,
+    /// and `MidPoint`; that normalised value participates in subscription
+    /// identity alongside the contract fields above.
     pub what_to_show: WhatToShow,
 }
 

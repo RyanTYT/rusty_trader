@@ -2,7 +2,7 @@
 //! - [`LightContext`] — clock + price supplier + consolidator. The pieces
 //!   every method needs. Used by the InMemory path (single + sweep) —
 //!   avoids constructing the broker/order_engine/order_store (which would
-//!   open the `OrderStore` file + contend across parallel sweep backtests).
+//!   open the [`OrderStore`](crate::execution::fx_backed_up_order) file + contend across parallel sweep backtests).
 //! - [`BacktestContext`] — the full execution surface (LightContext + broker,
 //!   order_engine, order_store, strategy). Used by the DB-backed
 //!   `HistoricalReplay` method only.

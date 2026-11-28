@@ -1,12 +1,12 @@
 //! Chain driver (v2 restructure).
 //!
-//! WHY THIS EXISTS: `GateEnum` is a tree of pure transforms — something must
+//! WHY THIS EXISTS: [`GateEnum`](crate::strategy_wrappers::gate) is a tree of pure transforms — something must
 //! enter it at the head and exit it at the tail. This file IS that driver, as
 //! FREE FUNCTIONS (no runner struct: after the `on_fill` redesign there is no
 //! runner-owned state — no memo, no inferred fills).
 //!
 //! - [`run_chain`]: one forward pass, head → tail. The tail MUST be a
-//!   `SharesGate` (`Payload::Shares` out); anything else is a construction
+//!   [`SharesGate`](crate::strategy_wrappers::gates::impls::shares) (`Payload::Shares` out); anything else is a construction
 //!   error (the single battery truncation happens at that tail and nowhere
 //!   else — intent.py docstring contract). Realised fills route head-first
 //!   through every gate via `GateLogic::on_realised` (fund's `on_fill` →

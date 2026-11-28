@@ -1,7 +1,7 @@
 //! Database sessions: the two entry points for running CRUD operations.
 //!
-//! `DbTxn` wraps one transaction; `DbDirect` is pool-backed or holds one
-//! connection. Both expose `DbConn::exec`, and the blanket `DbTables` impl
+//! [`DbTxn`](crate::database::db) wraps one transaction; [`DbDirect`](crate::database::db) is pool-backed or holds one
+//! connection. Both expose `DbConn::exec`, and the blanket [`DbTables`](crate::database::tables) impl
 //! (see `database::tables`) turns any session into a set of model accessors:
 //!
 //! ```no_run
@@ -247,7 +247,7 @@ impl DbConn for DbTxn {
 /// single connection for the session.
 ///
 /// Neither mode provides isolation between statements. Use [`DbTxn`] when
-/// several writes must succeed together; use `DbDirect` for single statements,
+/// several writes must succeed together; use [`DbDirect`](crate::database::db) for single statements,
 /// idempotent read-only work, or sequences of independent writes.
 ///
 /// # Example
@@ -310,7 +310,7 @@ impl DbDirect {
     /// Hold one connection for the lifetime of the session.
     ///
     /// This amortizes acquisition and preserves session state; it does **not**
-    /// provide isolation between statements. Use `DbTxn` for that.
+    /// provide isolation between statements. Use [`DbTxn`](crate::database::db) for that.
     pub async fn hold(pool: &PgPool) -> Result<Self, DbError> {
         Ok(Self {
             pool: pool.clone(),

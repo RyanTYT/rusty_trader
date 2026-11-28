@@ -1,7 +1,7 @@
 //! Small cross-cutting utilities shared by the rest of the crate.
 //!
 //! - [`contract`](crate::helpers::contract) — the local contract vocabulary
-//!   (`LocalContractTypes`) and conversions between DB rows, strategy diffs
+//!   ([`LocalContractTypes`](crate::helpers::contract)) and conversions between DB rows, strategy diffs
 //!   and IBKR contracts;
 //! - [`sync_timeout`](crate::helpers::sync_timeout) — run blocking calls on a
 //!   worker thread, with optional deadline / panic-on-timeout variants;

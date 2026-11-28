@@ -157,7 +157,7 @@ use ibapi::{
 /// Interface over the stock and option working-order tables.
 ///
 /// Each variant owns a concrete table wrapper and therefore the same
-/// `Exec` borrow. Construct one through [`OpenOrdersCRUD::from_exec`] (or
+/// [`Exec`](crate::database::exec) borrow. Construct one through [`OpenOrdersCRUD::from_exec`] (or
 /// the concrete [`OpenOrdersCRUD::stock`] / [`OpenOrdersCRUD::option`]).
 pub enum OpenOrdersCRUD<'a> {
     /// Rows in `trading.open_stock_orders` (also used for futures, CFDs and
@@ -418,7 +418,7 @@ impl OpenOrdersUpdateKeys {
     ///
     /// # Panics
     ///
-    /// Panics for `CASH`/`Unknown`, and for an unrecognised option right.
+    /// Panics for `CASH`/[`Unknown`](crate::strategy::unknown), and for an unrecognised option right.
     fn from(
         asset_type: &AssetType,
         contract: &Contract,
@@ -481,7 +481,7 @@ impl OpenOrdersUpdateKeys {
 #[hotpath::measure_all]
 /// Construction and executor access for the interface.
 impl<'a> OpenOrdersCRUD<'a> {
-    /// Reborrow the inner executor for raw SQL that is not part of `CRUDTrait`.
+    /// Reborrow the inner executor for raw SQL that is not part of [`CRUDTrait`](crate::database::crud).
     /// Reborrow the active table's executor for raw SQL that is not part of
     /// the generic CRUD surface.
     ///

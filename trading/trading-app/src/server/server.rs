@@ -502,7 +502,7 @@ async fn check_health(
 /// (rather than panicking inside a detached thread, which was the old behavior
 /// that cascaded into `Address already in use` across parallel tests).
 ///
-/// Returns a `ServerHandle` that gracefully shuts the server down on drop,
+/// Returns a [`ServerHandle`](crate::server::server) that gracefully shuts the server down on drop,
 /// guaranteeing the port is released before the handle is destroyed.
 pub fn init_server(
     addr: &str,

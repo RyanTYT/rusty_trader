@@ -53,7 +53,7 @@ use crate::database::{
 /// # Panics
 ///
 /// Panics when the primary keys cannot address an open-order table (`CASH` or
-/// `Unknown` asset types).
+/// [`Unknown`](crate::strategy::unknown) asset types).
 pub fn submitted<MarketBroker>(
     consolidator: &Weak<MarketBroker>,
     pool: PgPool,
@@ -110,7 +110,7 @@ where
 ///
 /// # Panics
 ///
-/// Panics when the security type maps to `CASH` or `Unknown`, which cannot
+/// Panics when the security type maps to `CASH` or [`Unknown`](crate::strategy::unknown), which cannot
 /// address an open-order table.
 pub fn cancelled(pool: PgPool, order_id: i32, order_perm_id: i32, security_type: &SecurityType) {
     let asset_type = AssetType::from_str(security_type);

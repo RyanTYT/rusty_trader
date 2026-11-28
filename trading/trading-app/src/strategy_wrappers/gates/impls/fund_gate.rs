@@ -1,8 +1,8 @@
-//! FundGate — the §8 sleeve-autonomy fund layer as a per-sleeve `GateLogic`.
+//! FundGate — the §8 sleeve-autonomy fund layer as a per-sleeve [`GateLogic`](crate::strategy_wrappers::gate).
 //!
 //! PLAN.md §9.3 S2: the legacy `FundBook` (fund.rs) re-weighing is decomposed
 //! into ONE gate instantiated per sleeve, chained AFTER the sleeve's weight
-//! gates and BEFORE its `SharesGate`. The gate ports the legacy fire
+//! gates and BEFORE its [`SharesGate`](crate::strategy_wrappers::gates::impls::shares). The gate ports the legacy fire
 //! classification + scale pass EXACTLY (fund.rs `on_row` steps 4-8 / fund.py
 //! order), operating on a SHARE-SPACE book the POOL owns for it:
 //!
@@ -15,7 +15,7 @@
 //! scales only fresh entries and the held book compounds unbounded (the
 //! first P2 solo run: connors 10k → 737k, cash −3.9M — the cap never touched
 //! held positions). The POOL therefore owns ONE `BTreeMap<sym, i64>` per
-//! participant (inside `PoolState`, keyed by producer idx) with exactly the legacy
+//! participant (inside [`PoolState`](crate::strategy_wrappers::gates::impls::fund_gate), keyed by producer idx) with exactly the legacy
 //! `sub_cur` semantics:
 //!
 //! - fresh intents are converted to shares at the gate boundary with the
@@ -187,12 +187,12 @@ pub const FUND_RING: usize = 128;
 pub const FUND_BUCKET_SPAN: u32 = 5;
 
 /// Ring producer capacity = the fund's sleeve count (const generic on
-/// `MpscRingBuffer` — minting beyond it panics by design; the blended5 fund
+/// [`MpscRingBuffer`](crate::strategy_wrappers::gates::impls::mpsc) — minting beyond it panics by design; the blended5 fund
 /// has exactly four sleeves).
 pub const FUND_PRODUCERS: usize = 4;
 
 /// One participant's slot vintage — the ring's payload (Pass 3b: the push
-/// runs through `MpscRingBuffer`, `FundInput` moves BY VALUE through its
+/// runs through [`MpscRingBuffer`](crate::strategy_wrappers::gates::impls::mpsc), [`FundInput`](crate::strategy_wrappers::gates::impls::fund_gate) moves BY VALUE through its
 /// MaybeUninit cells — no f64 bit-packing anywhere). Frozen snapshot at
 /// push time: owner + sleeve equity + gross components + the FULL absolute
 /// book (self-describing — the trim attributes straight from the vintage).
@@ -993,7 +993,7 @@ fn pooled_intents(
 }
 
 /// The per-sleeve fund cap gate. One instance per sleeve, chained before
-/// `SharesGate` (see `sleeve.rs` `with_fund_gate`).
+/// [`SharesGate`](crate::strategy_wrappers::gates::impls::shares) (see `sleeve.rs` `with_fund_gate`).
 pub struct FundGate {
     /// Owning sleeve's engine strategy name (`"blended5_<key>"`) — excluded
     /// from the peer gross (its own gross comes from its own book).

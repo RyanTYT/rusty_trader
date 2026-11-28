@@ -1,6 +1,6 @@
 //! Generic typed CRUD statements over one model table.
 //!
-//! [`CRUD`](crate::database::crud::CRUD) owns the table name and an `Exec` borrow; [`CRUDTrait`](crate::database::crud::CRUDTrait) defines
+//! [`CRUD`](crate::database::crud::CRUD) owns the table name and an [`Exec`](crate::database::exec) borrow; [`CRUDTrait`](crate::database::crud::CRUDTrait) defines
 //! the operations. Concrete table wrappers get the trait through
 //! [`implement_all_crud_methods!`](macro@crate::implement_all_crud_methods); asset-class enums get it through
 //! [`implement_crud_trait_for_interface!`](macro@crate::implement_crud_trait_for_interface).
@@ -12,7 +12,7 @@
 //!   omitted on insert.
 //!
 //! Every method borrows the session (`&mut self`) and returns [`DbError`](crate::database::db::DbError).
-//! Wrapping the calls in a `DbTxn` makes the sequence atomic.
+//! Wrapping the calls in a [`DbTxn`](crate::database::db) makes the sequence atomic.
 
 // use anyhow::Result;
 use async_trait::async_trait;
@@ -34,7 +34,7 @@ pub(crate) fn map_to_placeholder(key: usize, column_name: &str) -> String {
     }
 }
 
-/// Core CRUD implementation, bound to an `Exec` target.
+/// Core CRUD implementation, bound to an [`Exec`](crate::database::exec) target.
 ///
 /// The executor is either a borrowed pool or a borrowed connection (a
 /// transaction or a held direct session). This is what lets the same model
