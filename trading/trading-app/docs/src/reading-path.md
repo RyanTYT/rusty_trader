@@ -19,7 +19,7 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
 5. **Trading hours** — [`IbkrContractScheduler::new`](reference/trading_app/schedule/contract_scheduler/struct.IbkrContractScheduler.html)
    plus `add_all_schedules`; IBKR contract details become UTC intervals.
 6. **Bar plane** — [`MarketDataHandler::new`](reference/trading_app/market_data/feed/struct.MarketDataHandler.html)
-   then `load_all_subscription_producers`: one producer thread per [`DataSubscription`](reference/trading_app/market_data/handler/struct.DataSubscription.html),
+   then `load_all_subscription_producers`: one producer thread per [`DataSubscription`](reference/trading_app/market_data/feed/struct.DataSubscription.html),
    one SPMC ring per subscription.
 7. **Read facade** — [`Consolidator::new`](reference/trading_app/market_data/consolidator/struct.Consolidator.html)
    wraps the handler with memoised prices, contracts and strategy values.
@@ -32,7 +32,7 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
     takes the IBKR subscription and dispatches status/open-order/execution/commission events.
 11. **Warm-up** — [`StrategyExecutor::warm_up_data`](reference/trading_app/strategy/strategy/trait.StrategyExecutor.html)
     per strategy, on the consolidator.
-12. **Consumers** — [`StrategyDataBundler::hook_strategy`](reference/trading_app/market_data/consumer/strategy_consumer/struct.StrategyDataBundler.html)
+12. **Consumers** — [`StrategyDataBundler::hook_strategy`](reference/trading_app/market_data/feed/consumer/strategy_consumer/struct.StrategyDataBundler.html)
     connects bar consumers and the execution-event consumer to the strategy, engine and store.
 13. **State** — the result is [`ApplicationState::IbkrState`](reference/trading_app/init_app/enum.ApplicationState.html)
     holding [`IbkrState`](reference/trading_app/init_app/struct.IbkrState.html)

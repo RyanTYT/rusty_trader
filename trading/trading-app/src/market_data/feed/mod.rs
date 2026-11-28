@@ -21,6 +21,9 @@
 //! - Prices in `live_prices` are keyed by IBKR request id and expire after
 //!   60 s, so a stale id reads as `None` rather than an old price.
 
+pub mod consumer;
+pub mod producer;
+
 use std::{
     collections::HashMap,
     hash::Hash,
@@ -41,14 +44,14 @@ use sqlx::PgPool;
 
 use crate::{
     market_data::{
-        consumer::{
+        feed::consumer::{
             db_consumer::{
                 MarketDataDbConsumer, begin_db_consumer_thread_grouped,
                 begin_db_consumer_thread_singular,
             },
             strategy_consumer::IbkrBarConsumer,
         },
-        producer::{IbkrBarProducer, MarketDataProducer, begin_producer_thread_grouped},
+        feed::producer::{IbkrBarProducer, MarketDataProducer, begin_producer_thread_grouped},
     },
     schedule::contract_scheduler::IbkrContractScheduler,
 };

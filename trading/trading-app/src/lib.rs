@@ -154,7 +154,7 @@ pub mod test_internals {
     pub use crate::contract::{HashContract, LocalContractTypes};
     pub use crate::helpers::sync_timeout::TimeoutError;
     pub use crate::ibc::IBGateway;
-    pub use crate::market_data::consumer::strategy_consumer::{IbkrBarConsumer, IbkrBarType};
+    pub use crate::market_data::feed::consumer::strategy_consumer::{IbkrBarConsumer, IbkrBarType};
     pub use crate::market_data::feed::DataSubscription;
     pub use crate::helpers::memoise::{AnyMemoized, Memoized};
 
@@ -216,12 +216,12 @@ pub mod test_internals {
     }
 
     // market_data (consumer helper)
-    pub use crate::market_data::consumer::helper::aggregate_bars; // already pub
+    pub use crate::market_data::feed::consumer::helper::aggregate_bars; // already pub
     pub fn next_boundary(
         from: std::time::SystemTime,
         interval: std::time::Duration,
     ) -> std::time::SystemTime {
-        crate::market_data::consumer::helper::next_boundary(from, interval)
+        crate::market_data::feed::consumer::helper::next_boundary(from, interval)
     }
 
     // logger

@@ -41,7 +41,7 @@
 //! 11. [`OrderUpdateStreamController::new`](crate::execution::order_update_stream::controller::OrderUpdateStreamController)
 //!     — the live IBKR event stream.
 //! 12. per strategy: [`StrategyExecutor::warm_up_data`](crate::strategy::strategy::StrategyExecutor::warm_up_data),
-//!     then [`StrategyDataBundler::hook_strategy`](crate::market_data::consumer::strategy_consumer::StrategyDataBundler)
+//!     then [`StrategyDataBundler::hook_strategy`](crate::market_data::feed::consumer::strategy_consumer::StrategyDataBundler)
 //!     wires bar consumers and execution events to the strategy and engine.
 //!
 //! The values produced along the way are [`StrategyParameters`](crate::init_app::StrategyParameters), [`IbkrState`](crate::init_app::IbkrState),
@@ -66,7 +66,7 @@ use crate::{
     helpers::allocator,
     market_data::{
         consolidator::Consolidator,
-        consumer::strategy_consumer::{IbkrBarConsumer, StrategyDataBundler},
+        feed::consumer::strategy_consumer::{IbkrBarConsumer, StrategyDataBundler},
         feed::{DataSubscription, DbSubscriptionMethod, MarketDataHandler},
     },
     schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},

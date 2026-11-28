@@ -46,8 +46,8 @@ use spmc_ring::ring_buffer::spmc_ring_buffer::{
     SpmcRingBuffer, SpmcRingBufferConsumer, SpmcRingBufferProducer,
 };
 use time::OffsetDateTime;
-use trading_app::market_data::consumer::strategy_consumer::IbkrBarConsumer;
-use trading_app::market_data::producer::IbkrBarProducer;
+use trading_app::market_data::feed::consumer::strategy_consumer::IbkrBarConsumer;
+use trading_app::market_data::feed::producer::IbkrBarProducer;
 
 const CAP: usize = 4;
 const NC: usize = 2;

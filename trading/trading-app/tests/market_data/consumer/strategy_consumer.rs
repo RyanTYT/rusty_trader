@@ -36,7 +36,7 @@ use spmc_ring::ring_buffer::spmc_ring_buffer::{
     SpmcRingBuffer, SpmcRingBufferConsumer, SpmcRingBufferProducer,
 };
 use time::OffsetDateTime;
-use trading_app::market_data::consumer::strategy_consumer::{
+use trading_app::market_data::feed::consumer::strategy_consumer::{
     IbkrBarConsumer, IbkrBarType, StrategyDataBundler,
 };
 
