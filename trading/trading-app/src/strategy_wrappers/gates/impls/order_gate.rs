@@ -4,7 +4,7 @@
 //!
 //! Placement: post-FundGate (sees the trimmed per-share BOOK), pre-SharesGate
 //! (`sleeve.rs::with_order_gate`). Every intent arriving here is a per-share
-//! book count or a flat — [`FundGate`](crate::strategy_wrappers::gates::impls::fund_gate)'s completer path (`pooled_intents`)
+//! book count or a flat — `FundGate`'s completer path (`pooled_intents`)
 //! emits nothing else.
 //!
 //! State model (the held-book convention): the gate keeps ONE working
@@ -113,7 +113,7 @@ impl OrderGate {
     }
 
     /// The per-share book target this intent converts to downstream
-    /// ([`SharesGate`](crate::strategy_wrappers::gates::impls::shares) truncation association: (n_base * w) * sc, trunc).
+    /// (`SharesGate` truncation association: (n_base * w) * sc, trunc).
     fn book_target(it: &Intent) -> i64 {
         (it.n_base * it.w * it.sc).trunc() as i64 * it.side as i64
     }

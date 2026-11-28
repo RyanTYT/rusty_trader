@@ -3,7 +3,7 @@
 //! - `helpers`: general weight-derivation PRIMITIVES shared across gate
 //!   implementations (battery-exact: quintile bands + `WQ`, fused
 //!   prod-clip + `PROD_CLIP`, streaming severity, fold-refit machinery).
-//! - `impls`: gate IMPLEMENTATIONS (all [`GateLogic`](crate::strategy_wrappers::gate)-impl files live there —
+//! - `impls`: gate IMPLEMENTATIONS (all `GateLogic`-impl files live there —
 //!   per-bar applications + feature-specific fold layers).
 
 pub mod impls;
