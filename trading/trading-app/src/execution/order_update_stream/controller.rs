@@ -60,7 +60,7 @@ use ibapi::{
 use crate::broker::order_feed::OrderFeed;
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 use sqlx::PgPool;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::{
     execution::{fx_backed_up_order::OrderStore, order_update_stream},
