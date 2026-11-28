@@ -340,7 +340,7 @@ impl SyncOps for SyncerEngine {
             on_full_open_order_received(
                 &self.contract_to_strategy,
                 self.pool.clone(),
-                consolidator,
+                &**consolidator,
                 &data.0.as_ref().unwrap(),
                 &data.1.as_ref().unwrap(),
                 &data.2.as_ref().unwrap(),
@@ -521,7 +521,7 @@ impl SyncOps for SyncerEngine {
         sync_stock_and_option_positions(
             self.account.to_string(),
             client,
-            consolidator,
+            &**consolidator,
             &stock_map,
             &option_map,
             &self.contract_to_strategy,

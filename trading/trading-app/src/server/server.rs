@@ -225,7 +225,7 @@ async fn get_possible_stock_contracts(
         let general_application_state = extract_application_state(state).await?;
         match general_application_state.as_ref() {
             ApplicationState::IbkrState(application_state) => (
-                application_state.consolidator.client.clone(),
+                application_state.consolidator.broker.clone(),
                 application_state.consolidator.clone(),
             ),
         }
@@ -475,7 +475,7 @@ async fn check_health(
     let trading_app_state = application_state_opt.unwrap();
     match trading_app_state.as_ref() {
         ApplicationState::IbkrState(application_state) => {
-            if application_state.consolidator.client.is_connected() {
+            if application_state.consolidator.broker.is_connected() {
                 Ok((
                     StatusCode::OK,
                     axum::Json(serde_json::json!({ "status": "ok" })),

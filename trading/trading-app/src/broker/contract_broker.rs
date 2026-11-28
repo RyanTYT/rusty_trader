@@ -23,112 +23,24 @@ use crate::{helpers::sync_timeout::timeout_panic, market_data::consolidator::Con
 pub trait ContractBroker {
     /// Returns the validated contract, or `None` if it cannot be resolved.
     fn get_validated_contract(&self, contract: Contract) -> Option<Contract>;
+    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails>;
 }
 
-impl<T> ContractBroker for Arc<T>
-where
-    T: ContractBroker,
-{
+impl ContractBroker for Arc<Client> {
     fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
-        (**self).get_validated_contract(contract)
-    }
-}
-
-#[cfg(not(feature = "backtest"))]
-impl ContractBroker for Consolidator {
-    /// Same as [`Consolidator::validate_contract`] with a 10 s timeout.
-    fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
-        self.validate_contract(contract, Duration::from_secs(10))
-    }
-}
-
-impl Consolidator {
-    /// Full contract details (not just the contract) with an explicit timeout.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the IBKR request does not complete within `timeout_duration`;
-    /// the helper used is `timeout_panic`, which is deliberate on this path so a
-    /// hung gateway surfaces loudly rather than silently returning `None`.
-    #[cfg(not(feature = "backtest"))]
-    pub fn get_contract_details(
-        &self,
-        contract: Contract,
-        timeout_duration: Duration,
-    ) -> Option<ContractDetails> {
-        Self::_get_contract_details(
-            self.client.clone(),
-            Some(self.memoised_contract_details.clone()),
-            contract,
-            timeout_duration,
-        )
+        self.get_contract_details(contract).map(|v| v.contract)
     }
 
-    /// Resolves a contract to its canonical form with an explicit timeout.
-    ///
-    /// Thin wrapper over [`Consolidator::get_contract_details`] returning only
-    /// `ContractDetails::contract`.
-    ///
-    /// # Panics
-    ///
-    /// Same as [`Consolidator::get_contract_details`].
-    #[cfg(not(feature = "backtest"))]
-    pub fn validate_contract(
-        &self,
-        contract: Contract,
-        timeout_duration: Duration,
-    ) -> Option<Contract> {
-        Self::_get_contract_details(
-            self.client.clone(),
-            Some(self.memoised_contract_details.clone()),
-            contract,
-            timeout_duration,
-        )
-        .map(|v| v.contract)
-    }
-
-    /// Shared resolution used by both public entry points; memoised by
-    /// `contract_id`.
-    ///
-    /// - A non-zero `contract_id` already present in `memoised_contracts` is
-    ///   returned without a network call.
-    /// - Otherwise IBKR is asked for contract details; an empty response maps to
-    ///   `None`, and the **first** returned detail is cached under its
-    ///   `contract_id` and returned. (An ambiguous symbol therefore resolves to
-    ///   the first match rather than an error.)
-    /// - IBKR errors are logged and mapped to `None`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the request exceeds `timeout_duration` or the worker thread
-    /// panics (see `timeout_panic`).
-    pub(crate) fn _get_contract_details(
-        client: Arc<Client>,
-        memoised_contracts: Option<Arc<Cache<i32, ContractDetails>>>,
-        contract: Contract,
-        timeout_duration: Duration,
-    ) -> Option<ContractDetails> {
-        if contract.contract_id != 0
-            && memoised_contracts
-                .as_ref()
-                .is_some_and(|v| v.contains_key(&contract.contract_id))
-        {
-            return memoised_contracts
-                .unwrap()
-                .get(&contract.contract_id)
-                .map(|v| v.clone());
-        }
-
+    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails> {
+        let timeout_duration = Duration::from_secs(10);
         let symbol = contract.symbol.clone();
+        let client = self.clone();
         match timeout_panic(timeout_duration, move || client.contract_details(&contract)) {
             Ok(validated_contracts) => {
                 if validated_contracts.len() == 0 {
                     return None;
                 }
                 let contract = validated_contracts.into_iter().take(1).next().unwrap();
-                if let Some(v) = memoised_contracts {
-                    v.insert(contract.contract.contract_id, contract.clone());
-                }
                 return Some(contract);
             }
             Err(e) => {
@@ -141,6 +53,78 @@ impl Consolidator {
                 );
                 return None;
             }
+        }
+    }
+}
+
+#[cfg(not(feature = "backtest"))]
+impl<B: crate::broker::data_broker::DataBroker> ContractBroker for Consolidator<B> {
+    /// Same as [`Consolidator::validate_contract`] with a 10 s timeout.
+    fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
+        self.get_contract_details(contract).map(|v| v.contract)
+    }
+    /// Full contract details (not just the contract)
+    ///
+    /// Panics if the IBKR request does not complete within `timeout_duration`;
+    /// the helper used is `timeout_panic`, which is deliberate on this path so a
+    /// hung gateway surfaces loudly rather than silently returning `None`.
+    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails> {
+        Self::_get_contract_details(
+            self.broker.clone(),
+            Some(self.memoised_contract_details.clone()),
+            contract,
+        )
+    }
+}
+
+impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
+    /// Resolves a contract to its canonical form with an explicit timeout.
+    ///
+    /// Thin wrapper over [`Consolidator::get_contract_details`] returning only
+    /// `ContractDetails::contract`.
+    ///
+    /// # Panics
+    ///
+    /// Same as [`Consolidator::get_contract_details`].
+    #[cfg(not(feature = "backtest"))]
+    pub fn validate_contract(&self, contract: Contract) -> Option<Contract> {
+        Self::_get_contract_details(
+            self.broker.clone(),
+            Some(self.memoised_contract_details.clone()),
+            contract,
+        )
+        .map(|v| v.contract)
+    }
+
+    /// Shared contract-details resolution, memoised by `contract_id`.
+    ///
+    /// Returns cached details for a non-zero `contract_id`; otherwise asks
+    /// `client`, caches the first returned detail and returns it. `None` on an
+    /// empty response or a logged broker error.
+    pub(crate) fn _get_contract_details<BK: ContractBroker>(
+        client: BK,
+        memoised_contracts: Option<Arc<Cache<i32, ContractDetails>>>,
+        contract: Contract,
+    ) -> Option<ContractDetails> {
+        if contract.contract_id != 0
+            && memoised_contracts
+                .as_ref()
+                .is_some_and(|v| v.contains_key(&contract.contract_id))
+        {
+            return memoised_contracts
+                .unwrap()
+                .get(&contract.contract_id)
+                .map(|v| v.clone());
+        }
+
+        match client.get_contract_details(contract) {
+            Some(contract) => {
+                if let Some(contracts_mapper) = memoised_contracts {
+                    contracts_mapper.insert(contract.contract.contract_id, contract.clone());
+                }
+                Some(contract)
+            }
+            None => None,
         }
     }
 }

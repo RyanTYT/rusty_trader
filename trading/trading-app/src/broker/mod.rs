@@ -24,6 +24,7 @@
 //! live with the consolidator.
 
 pub mod contract_broker;
+pub mod data_broker;
 pub mod market_data_feed;
 pub mod order_feed;
 pub mod order_router;

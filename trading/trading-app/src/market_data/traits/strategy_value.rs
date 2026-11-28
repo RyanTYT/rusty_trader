@@ -56,7 +56,7 @@ pub trait GetStrategyValue {
     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
 }
 
-impl GetStrategyValue for Consolidator {
+impl<B: crate::broker::data_broker::DataBroker> GetStrategyValue for Consolidator<B> {
     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String> {
         #[cfg(not(feature = "backtest"))]
         {
@@ -74,12 +74,12 @@ impl GetStrategyValue for Consolidator {
         #[cfg(feature = "backtest")]
         {
             // Backtest: bypass the (empty) memoiser + call the supplier directly.
-            Self::_get_strategy_sgd_value_backtest(&self.price_supplier, &self.pool, strategy)
+            Self::_get_strategy_sgd_value_backtest::<B>(&self.broker, &self.pool, strategy)
         }
     }
 }
 
-impl Consolidator {
+impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
     // Ignore Options contracts for this for the time being
     /// Live valuation body: reads the strategy's positions, then prices them.
     ///
@@ -87,7 +87,7 @@ impl Consolidator {
     /// `futures::executor::block_on`, because this function is called from
     /// synchronous strategy/gate code.
     pub(crate) fn _get_strategy_sgd_value(
-        client: &Arc<Client>,
+        broker: &B,
         get_current_price_fn: &Box<dyn AnyMemoized>,
         handle: &tokio::runtime::Handle,
         pool: &PgPool,
@@ -110,7 +110,7 @@ impl Consolidator {
         });
         let positions = futures::executor::block_on(join_handle).map_err(|e| e.to_string())??;
 
-        Self::_get_positions_value(client, get_current_price_fn, positions)
+        Self::_get_positions_value(broker, get_current_price_fn, positions)
     }
 
     /// Prices a list of positions and returns their signed SGD value.
@@ -126,7 +126,7 @@ impl Consolidator {
     /// Propagates price lookup failures. A missing `CASH:<ccy>` conversion pair
     /// surfaces as an error from the price request.
     fn _get_positions_value(
-        client: &Arc<Client>,
+        broker: &B,
         get_current_price_fn: &Box<dyn AnyMemoized>,
         positions: Vec<CurrentPositionsFullKeys>,
     ) -> Result<f64, String> {
@@ -143,7 +143,7 @@ impl Consolidator {
                           is_second_try: bool|
          -> Result<f64, String> {
             let boxed = get_current_price_fn.call_any(Box::new((
-                client.clone(),
+                broker.clone(),
                 contract,
                 vwap,
                 generic_ticks,
@@ -216,18 +216,18 @@ impl Consolidator {
     /// `_get_strategy_sgd_value` (which takes `&Arc<Client>` + the memoiser) is
     /// cfg-gated out.
     #[cfg(feature = "backtest")]
-    pub(crate) fn _get_strategy_sgd_value_backtest(
-        price_supplier: &std::sync::Arc<
-            dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync,
-        >,
+    pub(crate) fn _get_strategy_sgd_value_backtest<
+        P: crate::broker::price_source::PriceSource,
+    >(
+        broker: &B,
         pool: &PgPool,
         strategy: &str,
     ) -> Result<f64, String> {
         // In-memory mode: read positions from the thread-local InMemoryState
         // (set by InMemoryReplay) instead of the DB. Avoids the DB round-trip.
         if let Some(state) = crate::backtester::methods::in_memory::state::current() {
-            return Self::_get_strategy_sgd_value_from_positions(
-                price_supplier,
+            return Self::_get_strategy_sgd_value_from_positions::<P>(
+                broker,
                 state.current_positions_snapshot(),
             );
         }
@@ -252,13 +252,13 @@ impl Consolidator {
         let mut sgd_value = 0.0;
         let mut exchange_rates: HashMap<HashContract<'static>, f64> = HashMap::new();
 
-        // The price supplier's get_current_price takes (Contract, bool, &[&str]).
+        // The broker port takes (Contract, bool); the legacy tick list is gone.
         let call_price = |contract: Contract,
                           _vwap: bool,
                           _generic_ticks: Vec<String>,
                           _is_second_try: bool|
          -> Result<f64, String> {
-            price_supplier.get_current_price(contract, false, &[])
+            crate::broker::price_source::PriceSource::get_current_price(broker, contract, false)
         };
 
         for position in positions {
@@ -331,10 +331,10 @@ impl Consolidator {
     ///
     /// Propagates any price-supplier failure.
     #[cfg(feature = "backtest")]
-    pub(crate) fn _get_strategy_sgd_value_from_positions(
-        price_supplier: &std::sync::Arc<
-            dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync,
-        >,
+    pub(crate) fn _get_strategy_sgd_value_from_positions<
+        P: crate::broker::price_source::PriceSource,
+    >(
+        broker: &B,
         positions: Vec<(
             crate::backtester::methods::in_memory::state::PositionKey,
             crate::backtester::methods::in_memory::state::InMemoryPosition,
@@ -347,7 +347,7 @@ impl Consolidator {
         use std::collections::HashMap;
 
         let call_price = |contract: Contract| -> Result<f64, String> {
-            price_supplier.get_current_price(contract, false, &[])
+            crate::broker::price_source::PriceSource::get_current_price(broker, contract, false)
         };
         let mut sgd_value = 0.0;
         let mut exchange_rates: HashMap<HashContract<'static>, f64> = HashMap::new();
@@ -408,7 +408,7 @@ impl Consolidator {
     }
 }
 
-impl Consolidator {
+impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
     /// Valuates the **whole fund** (all strategies' grouped positions) in SGD.
     ///
     /// Uses `get_all_pos_grouped` and the live `GetPrice` memoiser. Intended for
@@ -424,7 +424,6 @@ impl Consolidator {
     /// [`GetStrategyValue`] instead).
     pub(crate) fn get_fund_value(
         &self,
-        client: &Arc<Client>,
         handle: &tokio::runtime::Handle,
         pool: &PgPool,
     ) -> Result<f64, String> {
@@ -440,7 +439,7 @@ impl Consolidator {
             .map_err(|e| format!("failed to fetch all pos: {e:?}"))?;
 
         Self::_get_positions_value(
-            &client,
+            &self.broker,
             &self
                 .memoisers
                 .get(&MemoisedConsolidatorFns::GetPrice)

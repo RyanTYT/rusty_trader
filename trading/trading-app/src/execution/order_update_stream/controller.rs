@@ -52,10 +52,7 @@ use std::{
     time::Duration,
 };
 
-use ibapi::{
-    Client,
-    orders::{ExecutionData, OrderUpdate},
-};
+use ibapi::orders::{ExecutionData, OrderUpdate};
 
 use crate::broker::order_feed::OrderFeed;
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
@@ -63,8 +60,9 @@ use sqlx::PgPool;
 use tracing::info;
 
 use crate::{
+    broker::{contract_broker::ContractBroker, order_router::OrderRouter},
     execution::{fx_backed_up_order::OrderStore, order_update_stream},
-    market_data::consolidator::Consolidator,
+    market_data::traits::historical_data_supplier::PriceSupplier,
     strategy::strategy::StrategyDetails,
 };
 
@@ -213,17 +211,22 @@ impl OrderUpdateStreamController {
     ///
     /// Panics on the subscription thread if the client id is not `0`, because
     /// only client `0` receives the account-wide order stream.
-    pub fn new<F: OrderFeed + 'static>(
+    pub fn new<F, MarketBroker, OrderBroker>(
         feed: F,
         pool: PgPool,
-        consolidator: Weak<Consolidator>,
-        weak_client: Weak<Client>,
+        consolidator: Weak<MarketBroker>,
+        weak_client: Weak<OrderBroker>,
         strategy_details: Arc<HashMap<String, StrategyDetails>>,
         execution_events_queue: Arc<HashMap<String, SpmcRingBufferProducer<ExecutionData, 64, 1>>>,
         default_strategy: Option<String>,
         handle: tokio::runtime::Handle,
         backed_up_orders: Arc<OrderStore>,
-    ) -> Option<Self> {
+    ) -> Option<Self>
+    where
+        F: OrderFeed + 'static,
+        MarketBroker: PriceSupplier + ContractBroker + Send + Sync + 'static,
+        OrderBroker: OrderRouter + Send + Sync + 'static,
+    {
         // https://ibridgepy.com/ib-api-knowledge-base/#step1-1-17
         // openOrder( ) is triggered twice automatically. When the order is initially accepted and when the order is fully executed. When the order is initially accepted, you would get an openOrder( ) and orderStatus( ) call back. Then if there are partial fills or any other status changes you would receive additional orderStatus( ) call back. Then if you receive additional orderStatus( ) call back, when the order fully executes you would get a final orderStatus( ) followed by an openOrder( ) and then receive the execDetails( ) and commissionReport( ). If you invoke reqOpenOrders( ), it will only relay the last orderStatus( ) of any current working order.
         let is_init = ORDER_UPDATE_STREAM_NO.load(std::sync::atomic::Ordering::Acquire) > 0;
@@ -334,17 +337,21 @@ impl OrderUpdateStreamController {
 ///
 /// Handler failures for `OrderStatus` and `OpenOrder` are logged and reported as
 /// `Ok`; only executions and commissions propagate.
-async fn on_order_update_received(
+async fn on_order_update_received<MarketBroker, OrderBroker>(
     strategy_details: Arc<HashMap<String, StrategyDetails>>,
     execution_events_queue: Arc<HashMap<String, SpmcRingBufferProducer<ExecutionData, 64, 1>>>,
     pool: PgPool,
     order_update: OrderUpdate,
     default_strategy: &str,
     handle: tokio::runtime::Handle,
-    consolidator: &Weak<Consolidator>,
-    weak_client: &Weak<Client>,
+    consolidator: &Weak<MarketBroker>,
+    weak_client: &Weak<OrderBroker>,
     backed_up_orders: Arc<OrderStore>,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    MarketBroker: PriceSupplier + ContractBroker + Send + Sync + 'static,
+    OrderBroker: OrderRouter + Send + Sync + 'static,
+{
     match order_update {
         OrderUpdate::OrderStatus(status) => {
             tracing::info!("Order Status Received: ({})", status.status);

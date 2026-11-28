@@ -58,6 +58,13 @@ impl ContractBroker for FakeMarket {
     fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
         self.validates.then_some(contract)
     }
+
+    fn get_contract_details(
+        &self,
+        _contract: Contract,
+    ) -> Option<ibapi::contracts::ContractDetails> {
+        None
+    }
 }
 
 #[derive(Default)]

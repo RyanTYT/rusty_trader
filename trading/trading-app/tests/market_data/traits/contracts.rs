@@ -42,10 +42,17 @@ impl ContractBroker for FakeBroker {
         self.seen.lock().unwrap().push(contract);
         self.result.clone()
     }
+
+    fn get_contract_details(
+        &self,
+        _contract: Contract,
+    ) -> Option<ibapi::contracts::ContractDetails> {
+        None
+    }
 }
 
 #[test]
-fn arc_contract_broker_forwards_some_result_to_inner() {
+fn contract_broker_forwards_some_result_to_inner() {
     let validated = Contract {
         contract_id: 265598,
         ..stock("AAPL")
@@ -54,7 +61,7 @@ fn arc_contract_broker_forwards_some_result_to_inner() {
     let input = stock("AAPL");
 
     let out =
-        <Arc<FakeBroker> as ContractBroker>::get_validated_contract(&inner, input.clone());
+        <FakeBroker as ContractBroker>::get_validated_contract(&inner, input.clone());
 
     assert_eq!(out, Some(validated));
     assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
@@ -62,12 +69,12 @@ fn arc_contract_broker_forwards_some_result_to_inner() {
 }
 
 #[test]
-fn arc_contract_broker_forwards_none_result_to_inner() {
+fn contract_broker_forwards_none_result_to_inner() {
     let inner = Arc::new(FakeBroker::returning(None));
     let input = stock("NOT_REAL");
 
     let out =
-        <Arc<FakeBroker> as ContractBroker>::get_validated_contract(&inner, input.clone());
+        <FakeBroker as ContractBroker>::get_validated_contract(&inner, input.clone());
 
     assert_eq!(out, None);
     assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
@@ -75,7 +82,7 @@ fn arc_contract_broker_forwards_none_result_to_inner() {
 }
 
 #[test]
-fn arc_contract_broker_forwards_every_call() {
+fn contract_broker_forwards_every_call() {
     let validated = Contract {
         contract_id: 7,
         ..stock("MSFT")
@@ -83,9 +90,9 @@ fn arc_contract_broker_forwards_every_call() {
     let inner = Arc::new(FakeBroker::returning(Some(validated.clone())));
 
     let first =
-        <Arc<FakeBroker> as ContractBroker>::get_validated_contract(&inner, stock("MSFT"));
+        <FakeBroker as ContractBroker>::get_validated_contract(&inner, stock("MSFT"));
     let second =
-        <Arc<FakeBroker> as ContractBroker>::get_validated_contract(&inner, stock("MSFT"));
+        <FakeBroker as ContractBroker>::get_validated_contract(&inner, stock("MSFT"));
 
     assert_eq!(first, Some(validated.clone()));
     assert_eq!(second, Some(validated));

@@ -10,6 +10,7 @@ use ibapi::{Client, prelude::Contract};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 use sqlx::PgPool;
+use crate::broker::data_broker::DefaultDataBroker;
 
 // NOTE: adjust this import path if EwmMean doesn't actually live alongside
 // RollingMean/RollingStd/RollingDayVwap in your crate.
@@ -361,7 +362,7 @@ impl StrategyExecutor for Noise {
             .build();
         #[cfg(not(feature = "backtest"))]
         let res = vec![
-            Consolidator::_get_contract_details(client, None, contract, Duration::from_secs(10))
+            Consolidator::<DefaultDataBroker>::_get_contract_details(client, None, contract)
                 .map(|v| v.contract)
                 .expect("Expected to be able to get_contracts when init_app"),
         ];
@@ -431,7 +432,6 @@ impl StrategyExecutor for Noise {
                     .primary("NASDAQ")
                     .in_currency("USD")
                     .build(),
-                Duration::from_secs(10),
             );
             consolidator
                 .update_at_least_n_days_data(
