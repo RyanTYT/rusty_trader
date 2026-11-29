@@ -103,6 +103,7 @@ impl BacktestMethod for HistoricalReplay {
             .handle
             .block_on(strategy.warm_up_data(
                 &ctx.consolidator,
+                &ctx.pool,
                 #[cfg(feature = "backtest")]
                 bar_time,
             ))
@@ -140,7 +141,7 @@ impl BacktestMethod for HistoricalReplay {
 
                 // --- REAL prod on_bar_update (the strategy signal logic) ---
                 let outcome = strategy
-                    .on_bar_update(&contract, &bar, &ctx.consolidator)
+                    .on_bar_update(&contract, &bar, &ctx.consolidator, &ctx.pool)
                     .unwrap_or_else(|e| {
                         tracing::error!("on_bar_update error: {e:?}");
                         crate::strategy::strategy::BarUpdateOutcome::NoAction
@@ -169,7 +170,7 @@ impl BacktestMethod for HistoricalReplay {
             let sentinel_contract = Contract::sentinel();
             let sentinel_bar = HistoricalDataFullKeys::sentinel();
             let outcome = strategy
-                .on_bar_update(&sentinel_contract, &sentinel_bar, &ctx.consolidator)
+                .on_bar_update(&sentinel_contract, &sentinel_bar, &ctx.consolidator, &ctx.pool)
                 .unwrap_or_else(|e| {
                     tracing::error!("on_bar_update error: {e:?}");
                     crate::strategy::strategy::BarUpdateOutcome::NoAction
@@ -347,7 +348,7 @@ impl HistoricalReplay {
 
                 for i in 0..ctx.strategies.len() {
                     let outcome = ctx.strategies[i]
-                        .on_bar_update(&contract, bar, &ctx.consolidator)
+                        .on_bar_update(&contract, bar, &ctx.consolidator, &ctx.pool)
                         .unwrap_or_else(|e| {
                             tracing::error!("on_bar_update error [{}]: {e:?}", names[i]);
                             crate::strategy::strategy::BarUpdateOutcome::NoAction
@@ -387,7 +388,7 @@ impl HistoricalReplay {
             let sentinel_bar = HistoricalDataFullKeys::sentinel();
             for i in 0..ctx.strategies.len() {
                 let outcome = ctx.strategies[i]
-                    .on_bar_update(&sentinel_contract, &sentinel_bar, &ctx.consolidator)
+                    .on_bar_update(&sentinel_contract, &sentinel_bar, &ctx.consolidator, &ctx.pool)
                     .unwrap_or_else(|e| {
                         tracing::error!("on_bar_update error [{}]: {e:?}", names[i]);
                         crate::strategy::strategy::BarUpdateOutcome::NoAction

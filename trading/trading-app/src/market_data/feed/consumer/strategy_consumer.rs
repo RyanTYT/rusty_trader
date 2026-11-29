@@ -35,6 +35,7 @@ use ibapi::market_data::realtime::Bar;
 use ibapi::orders::ExecutionData;
 use ibapi::{contracts::Contract, market_data::realtime::WhatToShow};
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferConsumer;
+use sqlx::PgPool;
 
 use crate::helpers::sentinel::Sentinel;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
@@ -249,6 +250,7 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
         mut strategy: StrategyEnum,
 
         order_engine: OrderEngine,
+        pool: PgPool,
         consolidator: Weak<Consolidator>,
         client: Weak<Client>,
         order_store: Weak<OrderStore>,
@@ -395,6 +397,7 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
                                             if let Err(e) = Self::dispatch_bar(
                                                 &mut strategy,
                                                 &consolidator,
+                                                &pool,
                                                 &consumers[idx].contract,
                                                 &consumers[idx].what_to_show,
                                                 &mut small_bars,
@@ -464,6 +467,7 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
                             &consolidator
                                 .upgrade()
                                 .expect("Expected Consolidator to still be alive on_bar_update"),
+                            &pool,
                         ) {
                             Ok(bar_update_outcome) => 
                                 handle_bar_update_outcome(bar_update_outcome),
@@ -503,6 +507,7 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
         // strategy: &str,
         strategy: &mut StrategyEnum,
         consolidator: &Weak<Consolidator>,
+        pool: &PgPool,
         contract: &Contract,
         what_to_show: &WhatToShow,
         small_bars: &mut Vec<VecDeque<Bar>>,
@@ -567,6 +572,7 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
                             &consolidator
                                 .upgrade()
                                 .expect("Expected Consolidator to still be alive on_bar_update"),
+                            &pool,
                         )?;
                         handle_bar_update_outcome(bar_update_outcome);
                     });
@@ -583,6 +589,7 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
                         &consolidator
                             .upgrade()
                             .expect("Expected Consolidator to still be alive on_bar_update"),
+                        &pool,
                     )?;
                     handle_bar_update_outcome(bar_update_outcome);
                 }

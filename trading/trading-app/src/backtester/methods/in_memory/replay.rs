@@ -125,6 +125,7 @@ impl InMemoryReplay {
         let warmup_end = handle
             .block_on(strategy.warm_up_data(
                 &light.consolidator,
+                &light.consolidator.pool,
                 #[cfg(feature = "backtest")]
                 bar_time,
             ))
@@ -228,7 +229,7 @@ impl InMemoryReplay {
                 // --- REAL prod on_bar_update (cfg-gated branches write to
                 //     InMemoryState instead of the DB) ---
                 let outcome = strategy
-                    .on_bar_update(&contract, bar, ctx.consolidator)
+                    .on_bar_update(&contract, bar, ctx.consolidator, &ctx.consolidator.pool)
                     .unwrap_or_else(|e| {
                         tracing::error!("on_bar_update error: {e:?}");
                         crate::strategy::strategy::BarUpdateOutcome::NoAction
@@ -261,7 +262,7 @@ impl InMemoryReplay {
             let sentinel_contract = Contract::sentinel();
             let sentinel_bar = HistoricalDataFullKeys::sentinel();
             let outcome = strategy
-                .on_bar_update(&sentinel_contract, &sentinel_bar, ctx.consolidator)
+                .on_bar_update(&sentinel_contract, &sentinel_bar, ctx.consolidator, &ctx.consolidator.pool)
                 .unwrap_or_else(|e| {
                     tracing::error!("on_bar_update error: {e:?}");
                     crate::strategy::strategy::BarUpdateOutcome::NoAction
@@ -409,11 +410,11 @@ impl InMemoryReplay {
         for (i, s) in strategies.iter_mut().enumerate() {
             #[cfg(feature = "backtest")]
             let end = handle
-                .block_on(s.warm_up_data(&light.consolidator, bar_times[i]))
+                .block_on(s.warm_up_data(&light.consolidator, &light.consolidator.pool, bar_times[i]))
                 .map_err(|e| format!("warm_up_data: {e}"))?;
             #[cfg(not(feature = "backtest"))]
             let end = handle
-                .block_on(s.warm_up_data(&light.consolidator))
+                .block_on(s.warm_up_data(&light.consolidator, &light.consolidator.pool))
                 .map_err(|e| format!("warm_up_data: {e}"))?;
             let _ = end;
         }
@@ -550,7 +551,7 @@ impl InMemoryReplay {
                 for i in 0..ctx.strategies.len() {
                     state::set(states[i].clone());
                     let outcome = ctx.strategies[i]
-                        .on_bar_update(&contract, bar, ctx.consolidator)
+                        .on_bar_update(&contract, bar, ctx.consolidator, &ctx.consolidator.pool)
                         .unwrap_or_else(|e| {
                             tracing::error!("on_bar_update error [{}]: {e:?}", names[i]);
                             crate::strategy::strategy::BarUpdateOutcome::NoAction
@@ -578,7 +579,7 @@ impl InMemoryReplay {
                 for i in 0..ctx.strategies.len() {
                     state::set(states[i].clone());
                     let outcome = ctx.strategies[i]
-                        .on_bar_update(&sentinel_contract, &sentinel_bar, ctx.consolidator)
+                        .on_bar_update(&sentinel_contract, &sentinel_bar, ctx.consolidator, &ctx.consolidator.pool)
                         .unwrap_or_else(|e| {
                             tracing::error!("on_bar_update error [{}]: {e:?}", names[i]);
                             crate::strategy::strategy::BarUpdateOutcome::NoAction
