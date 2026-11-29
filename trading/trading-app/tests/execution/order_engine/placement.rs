@@ -65,6 +65,23 @@ async fn optimistic_row_exists(pool: &PgPool, asset: &AssetType, order_id: i32) 
     matches!(crud.read(&pk).await, Ok(Some(_)))
 }
 
+/// Stocks with an optimistic (`order_perm_id = -1`) row, once `expected` have landed.
+async fn wait_for_optimistic_symbols(pool: &PgPool, expected: usize) -> Vec<String> {
+    for _ in 0..50 {
+        let symbols: Vec<String> = sqlx::query_scalar(
+            "SELECT stock FROM trading.open_stock_orders WHERE order_perm_id = -1 ORDER BY stock",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("read optimistic rows");
+        if symbols.len() >= expected {
+            return symbols;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Vec::new()
+}
+
 /// The optimistic row is written by a spawned task, so poll briefly instead of
 /// sleeping a fixed amount.
 async fn wait_for_row(pool: &PgPool, asset: &AssetType, order_id: i32) -> bool {
@@ -246,7 +263,9 @@ async fn place_orders_writes_rows_only_for_accepted_orders() {
         orders,
     );
 
-    assert!(wait_for_row(&db.pool, &AssetType::Stock, 1000).await);
-    assert!(!optimistic_row_exists(&db.pool, &AssetType::Stock, 1001).await);
-    assert!(wait_for_row(&db.pool, &AssetType::Stock, 1002).await);
+    // Only accepted orders get an id, so the rejected MSFT order must leave no row.
+    assert_eq!(
+        wait_for_optimistic_symbols(&db.pool, 2).await,
+        vec!["AAPL".to_string(), "NVDA".to_string()]
+    );
 }

@@ -329,10 +329,13 @@ impl OrderRouter for FakeClient {
         let mut placed = self.state.placed.lock().unwrap();
         let index = placed.len();
         placed.push(order_ibkr.clone());
+        // The wire id is allocated before the broker answers, so a rejection
+        // still burns one — the next accepted order gets the following id.
+        let id = self.state.next_id.fetch_add(1, Ordering::AcqRel);
         if self.state.failures.lock().unwrap().contains(&index) {
             return -1;
         }
-        self.state.next_id.fetch_add(1, Ordering::AcqRel)
+        id
     }
 
     fn cancel_local_order(&self, order_id: i32) {
@@ -371,8 +374,24 @@ impl PositionsTracker for FakeClient {
 impl DataBroker for FakeClient {}
 
 impl OrderFeed for FakeClient {
+    /// A live stream: it yields whatever is queued and then `None`, so the
+    /// controller keeps polling and sees updates pushed after it subscribed.
     fn order_updates(&self) -> impl Iterator<Item = Result<OrderUpdate, Error>> + Send {
-        std::mem::take(&mut *self.state.order_updates.lock().unwrap()).into_iter()
+        OrderUpdateStream {
+            state: self.state.clone(),
+        }
+    }
+}
+
+struct OrderUpdateStream {
+    state: Arc<State>,
+}
+
+impl Iterator for OrderUpdateStream {
+    type Item = Result<OrderUpdate, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.state.order_updates.lock().unwrap().pop_front()
     }
 }
 
