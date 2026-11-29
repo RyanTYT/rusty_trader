@@ -27,13 +27,10 @@ use ibapi::accounts::{
     types::{AccountId, ModelCode},
 };
 use ibapi::contracts::{Contract, ContractDetails, SecurityType};
-use ibapi::market_data::{
-    historical::Bar as HistoricalBar,
-    realtime::Bar,
-};
+use ibapi::market_data::{historical::Bar as HistoricalBar, realtime::Bar};
 use ibapi::orders::{
-    Action, ExecutionData, ExecutionFilter, Executions, OrderData, OrderStatus, OrderUpdate, Orders,
-    order_builder::market_order,
+    Action, ExecutionData, ExecutionFilter, Executions, OrderData, OrderStatus, OrderUpdate,
+    Orders, order_builder::market_order,
 };
 use serde_json::Value;
 use trading_app::broker::contract_broker::ContractBroker;
@@ -76,6 +73,10 @@ struct State {
     bars: Mutex<HashMap<String, VecDeque<Result<Bar, Error>>>>,
     historical_bars: Mutex<Vec<HistoricalBar>>,
     historical_requests: Mutex<Vec<HistoricalBarsRequest>>,
+    /// Canned contract details, keyed by `contract_id`.
+    contract_details: Mutex<HashMap<i32, ContractDetails>>,
+    /// Contracts passed to [`ContractBroker::get_contract_details`].
+    details_calls: Mutex<Vec<Contract>>,
     executions: Mutex<Vec<Result<Executions, Error>>>,
     open_orders: Mutex<Vec<Result<Orders, Error>>>,
     account_updates: Mutex<Vec<Result<AccountUpdate, Error>>>,
@@ -137,6 +138,21 @@ impl FakeClient {
     /// The historical-bar requests this client received, in order.
     pub fn historical_requests(&self) -> Vec<HistoricalBarsRequest> {
         self.state.historical_requests.lock().unwrap().clone()
+    }
+
+    /// Serves these details for a contract id, bypassing validation.
+    pub fn with_contract_details(self, contract_id: i32, details: ContractDetails) -> Self {
+        self.state
+            .contract_details
+            .lock()
+            .unwrap()
+            .insert(contract_id, details);
+        self
+    }
+
+    /// The contracts this client was asked for details about, in order.
+    pub fn contract_details_calls(&self) -> Vec<Contract> {
+        self.state.details_calls.lock().unwrap().clone()
     }
 
     /// Sets the prices returned for many symbols at once.
@@ -301,7 +317,10 @@ impl PriceSource for FakeClient {
             .ok_or_else(|| format!("FakeClient: no price for {symbol}"))
     }
 
-    fn historical_bars(&self, request: &HistoricalBarsRequest) -> Result<Vec<HistoricalBar>, String> {
+    fn historical_bars(
+        &self,
+        request: &HistoricalBarsRequest,
+    ) -> Result<Vec<HistoricalBar>, String> {
         self.state
             .historical_requests
             .lock()
@@ -337,12 +356,25 @@ impl ContractBroker for FakeClient {
         self.validate(contract)
     }
 
-    fn get_contract_details(&self, contract: Contract) -> Option<ibapi::contracts::ContractDetails> {
-        self.validate(contract)
-            .map(|contract| ibapi::contracts::ContractDetails {
-                contract,
-                ..Default::default()
-            })
+    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails> {
+        self.state
+            .details_calls
+            .lock()
+            .unwrap()
+            .push(contract.clone());
+        if let Some(details) = self
+            .state
+            .contract_details
+            .lock()
+            .unwrap()
+            .get(&contract.contract_id)
+        {
+            return Some(details.clone());
+        }
+        self.validate(contract).map(|contract| ContractDetails {
+            contract,
+            ..Default::default()
+        })
     }
 }
 
@@ -502,8 +534,8 @@ impl FromJson for FakeClient {
                     events.push(Err(error));
                     continue;
                 }
-                let contract =
-                    Contract::from_json(o).map_err(|e| e.prefix(format!("open_orders[{index}]")))?;
+                let contract = Contract::from_json(o)
+                    .map_err(|e| e.prefix(format!("open_orders[{index}]")))?;
                 let mut order = market_order(Action::Buy, f(o, "qty"));
                 order.perm_id = i(o, "perm_id") as i32;
                 order.order_id = i(o, "order_id") as i32;
