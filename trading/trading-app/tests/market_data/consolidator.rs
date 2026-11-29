@@ -15,10 +15,10 @@
 //!   - `Memoized` / `AnyMemoized` (src/market_data/memoise.rs:17/:60)
 //!
 //! NOT covered — require a live `ibapi::Client` and/or Postgres:
-//!   - `Consolidator::new` (src/market_data/consolidator.rs:88) — needs
-//!     `Arc<Client>`; `new_for_backtest` (:170) is `backtest`-feature only.
-//!   - `Consolidator::refresh_if_stale` (:190) and
-//!     `update_at_least_n_days_data` (:260) — Client + DB.
+//!   - `Consolidator::new` (src/market_data/consolidator.rs:88) — DB collector;
+//!     `new_for_backtest` (:170) is `backtest`-feature only.
+//!   - `Consolidator::refresh_if_stale` (:190) — DB (the history fetch itself is
+//!     covered in `tests/market_data/history.rs`).
 //!   - `validate_contract` (src/market_data/traits/contracts.rs:45) /
 //!     `_get_contract_details` (:59) — contract-details round trip; the
 //!     `memoised_contract_details` cache is only reachable through them.

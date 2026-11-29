@@ -74,6 +74,8 @@ struct State {
     cancelled: Mutex<Vec<i32>>,
     order_updates: Mutex<VecDeque<Result<OrderUpdate, Error>>>,
     bars: Mutex<HashMap<String, VecDeque<Result<Bar, Error>>>>,
+    historical_bars: Mutex<Vec<HistoricalBar>>,
+    historical_requests: Mutex<Vec<HistoricalBarsRequest>>,
     executions: Mutex<Vec<Result<Executions, Error>>>,
     open_orders: Mutex<Vec<Result<Orders, Error>>>,
     account_updates: Mutex<Vec<Result<AccountUpdate, Error>>>,
@@ -124,6 +126,17 @@ impl FakeClient {
             .unwrap()
             .insert((base.to_string(), quote.to_string()), rate);
         self
+    }
+
+    /// Sets the bars returned for every `historical_bars` request.
+    pub fn with_historical_bars(self, bars: Vec<HistoricalBar>) -> Self {
+        *self.state.historical_bars.lock().unwrap() = bars;
+        self
+    }
+
+    /// The historical-bar requests this client received, in order.
+    pub fn historical_requests(&self) -> Vec<HistoricalBarsRequest> {
+        self.state.historical_requests.lock().unwrap().clone()
     }
 
     /// Sets the prices returned for many symbols at once.
@@ -289,10 +302,19 @@ impl PriceSource for FakeClient {
     }
 
     fn historical_bars(&self, request: &HistoricalBarsRequest) -> Result<Vec<HistoricalBar>, String> {
-        Err(format!(
-            "FakeClient: historical bars are not seeded for {}",
-            request.contract.symbol
-        ))
+        self.state
+            .historical_requests
+            .lock()
+            .unwrap()
+            .push(request.clone());
+        let bars = self.state.historical_bars.lock().unwrap();
+        if bars.is_empty() {
+            return Err(format!(
+                "FakeClient: historical bars are not seeded for {}",
+                request.contract.symbol
+            ));
+        }
+        Ok(bars.clone())
     }
 }
 

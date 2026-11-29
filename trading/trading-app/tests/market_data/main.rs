@@ -14,5 +14,6 @@ mod common;
 mod consolidator;
 mod consumer;
 mod handler;
+mod history;
 mod producer;
 mod traits;
