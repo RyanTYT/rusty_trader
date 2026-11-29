@@ -54,9 +54,8 @@ pub mod output;
 pub mod setup;
 pub mod sweep;
 
-pub use execution::{BacktestBroker, CommissionModel, OrderSubmitter};
+pub use execution::{BacktestBroker, BacktestClient, CommissionModel, OrderSubmitter};
 pub use methods::{BacktestMethod, HistoricalReplay, InMemoryReplay};
-pub use oracle::BacktestPriceSupplier;
 pub use output::equity::EquityCurve;
 pub use output::results::BacktestResults;
 pub use setup::clock::BacktestClock;
@@ -550,7 +549,7 @@ async fn run_multi_route_db(pool: PgPool, config: BacktestConfig) -> Result<(), 
                 pool: pool_clone,
                 handle: handle_clone,
                 clock: light.clock,
-                prices: light.prices,
+                client: light.client,
                 consolidator: light.consolidator,
                 strategies,
             },

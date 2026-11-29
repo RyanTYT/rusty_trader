@@ -34,61 +34,12 @@ impl DataBroker for Arc<Client> {
     }
 }
 
-/// Replay broker used by the backtest lane: prices come from the supplied
-/// [`PriceSupplier`], validation is a pass-through and historical bars are not
-/// available (the replay loader seeds them).
-#[cfg(feature = "backtest")]
-#[derive(Clone)]
-pub struct BacktestDataBroker(
-    pub Arc<dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync>,
-);
-
-#[cfg(feature = "backtest")]
-impl PriceSource for BacktestDataBroker {
-    fn get_current_price(
-        &self,
-        contract: ibapi::prelude::Contract,
-        vwap: bool,
-    ) -> Result<f64, String> {
-        self.0.get_current_price(contract, vwap, &[])
-    }
-
-    fn historical_bars(
-        &self,
-        _request: &crate::broker::price_source::HistoricalBarsRequest,
-    ) -> Result<
-        Vec<ibapi::market_data::historical::Bar>,
-        String,
-    > {
-        Err("historical bars are not available from the replay broker".to_string())
-    }
-}
-
-#[cfg(feature = "backtest")]
-impl ContractBroker for BacktestDataBroker {
-    fn get_validated_contract(
-        &self,
-        contract: ibapi::prelude::Contract,
-    ) -> Option<ibapi::prelude::Contract> {
-        Some(contract)
-    }
-
-    fn get_contract_details(
-        &self,
-        _contract: ibapi::prelude::Contract,
-    ) -> Option<ibapi::contracts::ContractDetails> {
-        None
-    }
-}
-
-#[cfg(feature = "backtest")]
-impl DataBroker for BacktestDataBroker {}
-
 /// Broker type a plain `Consolidator` uses: the live client, or the replay
 /// broker in a backtest build.
 #[cfg(not(feature = "backtest"))]
 pub type DefaultDataBroker = Arc<Client>;
 
-/// Broker type a plain `Consolidator` uses in a backtest build.
+/// Broker type a plain `Consolidator` uses in a backtest build: the replay
+/// client, which implements the same broker-side ports as `Arc<Client>`.
 #[cfg(feature = "backtest")]
-pub type DefaultDataBroker = BacktestDataBroker;
+pub type DefaultDataBroker = Arc<crate::backtester::execution::client::BacktestClient>;

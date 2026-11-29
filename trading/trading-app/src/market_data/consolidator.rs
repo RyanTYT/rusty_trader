@@ -12,9 +12,9 @@
 //! freshness is maintained by [`Consolidator::update_at_least_n_days_data`],
 //! which checks bar counts in TimescaleDB before asking IBKR for more.
 //!
-//! Under `feature = "backtest"` the client is replaced by a
-//! [`PriceSupplier`] and `Consolidator::new_for_backtest` is used; the rest of
-//! the API is unchanged.
+//! Under `feature = "backtest"` the broker is the replay
+//! [`BacktestClient`](crate::backtester::execution::client::BacktestClient) and
+//! `Consolidator::new_for_backtest` is used; the rest of the API is unchanged.
 //!
 //! # Calendar rules
 //!
@@ -44,8 +44,6 @@ use nyse_holiday_cal::HolidayCal;
 use sqlx::PgPool;
 
 use crate::broker::data_broker::{DataBroker, DefaultDataBroker};
-#[cfg(feature = "backtest")]
-use crate::broker::data_broker::BacktestDataBroker;
 
 use crate::{
     database::{
@@ -224,15 +222,15 @@ impl Consolidator<Arc<Client>> {
 }
 
 #[cfg(feature = "backtest")]
-impl Consolidator<BacktestDataBroker> {
-    /// Builds a replay consolidator whose prices come from `price_supplier`.
+impl Consolidator<Arc<crate::backtester::execution::client::BacktestClient>> {
+    /// Builds a replay consolidator whose reads go to `broker`.
     ///
     /// Unlike [`Consolidator::new`], this installs **no** memoised price or
-    /// strategy-value functions (`memoisers` is empty); every read goes to the
-    /// supplier. That keeps backtests deterministic and replayable.
+    /// strategy-value functions (`memoisers` is empty); every read reaches the
+    /// replay client. That keeps backtests deterministic and replayable.
     pub fn new_for_backtest(
         pool: PgPool,
-        price_supplier: Arc<dyn PriceSupplier + Send + Sync>,
+        broker: Arc<crate::backtester::execution::client::BacktestClient>,
         market_data_handler: MarketDataHandler,
     ) -> Self {
         Self {
@@ -245,7 +243,7 @@ impl Consolidator<BacktestDataBroker> {
                     .max_capacity(100)
                     .build(),
             ),
-            broker: BacktestDataBroker(price_supplier),
+            broker,
         }
     }
 }

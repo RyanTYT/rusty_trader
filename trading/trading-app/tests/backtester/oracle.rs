@@ -1,6 +1,6 @@
 //! `src/backtester/oracle` tests — the point-in-time price cache + FX fallback.
 //!
-//! All tests build `BacktestPriceSupplier` with a **lazy** `PgPool` pointing at
+//! All tests build `BacktestClient` with a **lazy** `PgPool` pointing at
 //! the documented test database URL; no connection is opened and no query is
 //! issued (only the branch that needs a live DB is the unimplemented slow path).
 //!
@@ -11,14 +11,14 @@
 //!   `HistoricalDataCRUD`, so its gap arithmetic cannot be reached directly.
 //! - `oracle/data_loader.rs:508` `refresh_continuous_aggregate` — executes a
 //!   TimescaleDB `CALL`.
-//! - `oracle/price_supplier.rs:161` slow path — permanently returns Err
+//! - `execution/client.rs` slow path — permanently returns Err
 //!   ("slow path not yet implemented") and needs a point-in-time DB query.
 
 use std::sync::Arc;
 
-use trading_app::backtester::oracle::price_supplier::BacktestPriceSupplier;
+use trading_app::backtester::execution::client::BacktestClient;
 use trading_app::backtester::setup::clock::BacktestClock;
-use trading_app::market_data::traits::historical_data_supplier::PriceSupplier;
+use trading_app::broker::price_source::PriceSource;
 
 use crate::support::{assert_close, forex, stock, stock_full};
 
@@ -41,12 +41,16 @@ fn lazy_pool() -> sqlx::PgPool {
     })
 }
 
-fn supplier(contracts: &[ibapi::contracts::Contract]) -> BacktestPriceSupplier {
-    BacktestPriceSupplier::new(Arc::new(BacktestClock::new()), lazy_pool(), contracts)
+fn supplier(contracts: &[ibapi::contracts::Contract]) -> Arc<BacktestClient> {
+    Arc::new(BacktestClient::new(
+        Arc::new(BacktestClock::new()),
+        lazy_pool(),
+        contracts,
+    ))
 }
 
-fn price(s: &BacktestPriceSupplier, contract: ibapi::contracts::Contract) -> Result<f64, String> {
-    s.get_current_price(contract, false, &[])
+fn price(s: &Arc<BacktestClient>, contract: ibapi::contracts::Contract) -> Result<f64, String> {
+    s.get_current_price(contract, false)
 }
 
 #[test]
@@ -165,7 +169,7 @@ fn unpublished_contract_returns_a_descriptive_error() {
     let err = price(&s, stock("QQQ")).unwrap_err();
     assert_eq!(
         err,
-        "BacktestPriceSupplier: no published close for QQQ (slow path not yet implemented)"
+        "BacktestClient: no published close for QQQ (slow path not yet implemented)"
     );
 }
 
@@ -181,7 +185,7 @@ fn published_close_is_exact_for_fractional_and_negative_prices() {
 }
 
 #[test]
-#[ignore = "known bug: a published close of 0.0 stores bits 0, which is also the 'unpublished' sentinel, so the oracle returns an error instead of 0.0 (oracle/price_supplier.rs:79-91,128-130)"]
+#[ignore = "known bug: a published close of 0.0 stores bits 0, which is also the 'unpublished' sentinel, so the oracle returns an error instead of 0.0 (execution/client.rs cache sentinel)"]
 fn published_zero_close_is_a_valid_price() {
     let qqq = stock("QQQ");
     let s = supplier(std::slice::from_ref(&qqq));
@@ -191,7 +195,7 @@ fn published_zero_close_is_a_valid_price() {
 }
 
 #[test]
-#[ignore = "known bug: with an empty contract set, the error path unwraps slot_map.keys().next() and panics instead of returning Err (oracle/price_supplier.rs:144-165)"]
+#[ignore = "known bug: with an empty contract set, the error path unwraps slot_map.keys().next() and panics instead of returning Err (execution/client.rs slow path)"]
 fn empty_contract_set_returns_error_not_panic() {
     let s = supplier(&[]);
     // Intended: a normal Err. Observed: panic on `unwrap()` of an empty map.

@@ -19,13 +19,12 @@ use ibapi::contracts::Contract;
 use sqlx::PgPool;
 
 use crate::backtester::execution::broker::BacktestBroker;
-use crate::backtester::oracle::price_supplier::BacktestPriceSupplier;
+use crate::backtester::execution::client::BacktestClient;
 use crate::backtester::setup::clock::BacktestClock;
 use crate::backtester::setup::config::BacktestConfig;
 use crate::execution::fx_backed_up_order::OrderStore;
 use crate::execution::order_engine::OrderEngine;
 use crate::market_data::consolidator::Consolidator;
-use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum};
 
 use crate::backtester::methods::load_bars;
@@ -136,7 +135,7 @@ impl BacktestMethod for HistoricalReplay {
                 this_time = Some(time);
                 ctx.clock.set(time);
                 let close = bar.get_price();
-                ctx.prices.publish_close(&contract, close);
+                ctx.client.publish_close(&contract, close);
                 ctx.broker.publish_slot_bar(&contract, bar.clone());
                 ctx.broker.drain_parked_orders();
 
@@ -150,8 +149,8 @@ impl BacktestMethod for HistoricalReplay {
 
                 // --- REAL prod handle_bar_update_outcome (the reconciliation) ---
                 ctx.order_engine.handle_bar_update_outcome(
-                    &*ctx.broker,
-                    &*ctx.prices,
+                    &Arc::downgrade(&ctx.broker),
+                    &Arc::downgrade(&ctx.consolidator),
                     outcome,
                     &ctx.strategy_details,
                     &ctx.order_store,
@@ -177,8 +176,8 @@ impl BacktestMethod for HistoricalReplay {
                     crate::strategy::strategy::BarUpdateOutcome::NoAction
                 });
             ctx.order_engine.handle_bar_update_outcome(
-                &*ctx.broker,
-                &*ctx.prices,
+                &Arc::downgrade(&ctx.broker),
+                &Arc::downgrade(&ctx.consolidator),
                 outcome,
                 &ctx.strategy_details,
                 &ctx.order_store,
@@ -198,7 +197,7 @@ impl BacktestMethod for HistoricalReplay {
                 .handle
                 .block_on(crate::backtester::output::equity::compute_snapshot(
                     &ctx.pool,
-                    &*ctx.prices,
+                    ctx.consolidator.as_ref(),
                     &strat_name,
                     this_time.unwrap(),
                     0.0,
@@ -227,7 +226,7 @@ pub struct DbMultiContext {
     /// Clock read by the strategies and brokers.
     pub clock: Arc<BacktestClock>,
     /// Per-contract close cache shared by all strategies.
-    pub prices: Arc<BacktestPriceSupplier>,
+    pub client: Arc<BacktestClient>,
     /// Read facade used by the strategies.
     pub consolidator: Arc<Consolidator>,
     /// Warmed strategies, one broker and one curve each.
@@ -257,7 +256,7 @@ impl HistoricalReplay {
     ///
     /// 1. every broker begins a slot and receives every available bar; parked
     ///    limit intents are drained immediately;
-    /// 2. each bar is published to the clock/prices once, then every strategy
+    /// 2. each bar is published to the clock/client once, then every strategy
     ///    sees it in turn and its outcome goes through [`OrderEngine`](crate::execution::order_engine);
     /// 3. a bucket-end sentinel bar runs the same path, so pending
     ///    reconciliation work flushes at the close;
@@ -298,7 +297,7 @@ impl HistoricalReplay {
                     ctx.pool.clone(),
                     ctx.handle.clone(),
                     ctx.config.clone(),
-                    ctx.prices.clone() as Arc<dyn PriceSupplier + Send + Sync>,
+                    ctx.client.clone(),
                 ))
             })
             .collect();
@@ -364,7 +363,7 @@ impl HistoricalReplay {
                     None => continue,
                 };
                 ctx.clock.set(bar.get_time());
-                ctx.prices.publish_close(&contract, bar.get_price());
+                ctx.client.publish_close(&contract, bar.get_price());
 
                 for i in 0..ctx.strategies.len() {
                     let outcome = ctx.strategies[i]
@@ -374,8 +373,8 @@ impl HistoricalReplay {
                             crate::strategy::strategy::BarUpdateOutcome::NoAction
                         });
                     order_engine.handle_bar_update_outcome(
-                        &*brokers[i],
-                        &*ctx.prices,
+                        &Arc::downgrade(&brokers[i]),
+                        &Arc::downgrade(&ctx.consolidator),
                         outcome,
                         &details[i],
                         &order_store,
@@ -414,8 +413,8 @@ impl HistoricalReplay {
                         crate::strategy::strategy::BarUpdateOutcome::NoAction
                     });
                 order_engine.handle_bar_update_outcome(
-                    &*brokers[i],
-                    &*ctx.prices,
+                    &Arc::downgrade(&brokers[i]),
+                    &Arc::downgrade(&ctx.consolidator),
                     outcome,
                     &details[i],
                     &order_store,
@@ -452,7 +451,7 @@ impl HistoricalReplay {
                     snaps.push(
                         crate::backtester::output::equity::compute_snapshot(
                             &ctx.pool,
-                            &*ctx.prices,
+                            ctx.consolidator.as_ref(),
                             name,
                             t,
                             0.0,
