@@ -27,7 +27,7 @@ use trading_app::database::tables::DbTables;
 use trading_app::execution::order_engine::{OrderEngine, OrderIBKR};
 
 use crate::common::TestDb;
-use crate::support::fakes::FakeOrderRouter;
+use crate::common::fake_client::FakeClient;
 
 fn lazy_pool() -> PgPool {
     PgPoolOptions::new()
@@ -80,7 +80,7 @@ async fn wait_for_row(pool: &PgPool, asset: &AssetType, order_id: i32) -> bool {
 #[tokio::test]
 async fn place_order_returns_the_router_id() {
     let pool = lazy_pool();
-    let router = Arc::new(FakeOrderRouter::new(&[]));
+    let router = Arc::new(FakeClient::new().failing_at(&[]));
     let id = OrderEngine::place_order(
         tokio::runtime::Handle::current(),
         pool,
@@ -95,7 +95,7 @@ async fn place_order_returns_the_router_id() {
 #[tokio::test]
 async fn place_order_returns_minus_one_when_the_router_rejects() {
     let pool = lazy_pool();
-    let router = Arc::new(FakeOrderRouter::new(&[0]));
+    let router = Arc::new(FakeClient::new().failing_at(&[0]));
     let id = OrderEngine::place_order(
         tokio::runtime::Handle::current(),
         pool,
@@ -109,7 +109,7 @@ async fn place_order_returns_minus_one_when_the_router_rejects() {
 #[tokio::test]
 async fn place_order_checked_surfaces_router_rejection() {
     let pool = lazy_pool();
-    let router = Arc::new(FakeOrderRouter::new(&[0]));
+    let router = Arc::new(FakeClient::new().failing_at(&[0]));
     let result = OrderEngine::place_order_checked(
         tokio::runtime::Handle::current(),
         pool,
@@ -123,7 +123,7 @@ async fn place_order_checked_surfaces_router_rejection() {
 #[tokio::test]
 async fn place_orders_links_a_child_to_its_parent() {
     let pool = lazy_pool();
-    let router = Arc::new(FakeOrderRouter::new(&[]));
+    let router = Arc::new(FakeClient::new().failing_at(&[]));
     let orders = vec![
         stock_order("AAPL", 10.0, "strat", -1),
         stock_order("AAPL", 10.0, "strat", 0),
@@ -143,7 +143,7 @@ async fn place_orders_links_a_child_to_its_parent() {
 #[tokio::test]
 async fn place_orders_stops_after_the_head_fails() {
     let pool = lazy_pool();
-    let router = Arc::new(FakeOrderRouter::new(&[0]));
+    let router = Arc::new(FakeClient::new().failing_at(&[0]));
     let orders = vec![
         stock_order("AAPL", 10.0, "strat", -1),
         stock_order("AAPL", 10.0, "strat", -1),
@@ -165,7 +165,7 @@ async fn place_orders_stops_after_the_head_fails() {
 async fn place_order_persists_an_optimistic_open_order() {
     let db = TestDb::setup().await;
     seed_strategy(&db.pool).await;
-    let router = Arc::new(FakeOrderRouter::new(&[]));
+    let router = Arc::new(FakeClient::new().failing_at(&[]));
 
     let id = OrderEngine::place_order(
         tokio::runtime::Handle::current(),
@@ -185,7 +185,7 @@ async fn place_order_persists_an_optimistic_open_order() {
 #[ignore = "requires a live database"]
 async fn a_rejected_order_leaves_no_optimistic_row() {
     let db = TestDb::setup().await;
-    let router = Arc::new(FakeOrderRouter::new(&[0]));
+    let router = Arc::new(FakeClient::new().failing_at(&[0]));
 
     let id = OrderEngine::place_order(
         tokio::runtime::Handle::current(),
@@ -204,7 +204,7 @@ async fn a_rejected_order_leaves_no_optimistic_row() {
 async fn place_orders_persists_every_accepted_order() {
     let db = TestDb::setup().await;
     seed_strategy(&db.pool).await;
-    let router = Arc::new(FakeOrderRouter::new(&[]));
+    let router = Arc::new(FakeClient::new().failing_at(&[]));
 
     let orders = vec![
         stock_order("AAPL", 10.0, "strat", -1),
@@ -232,7 +232,7 @@ async fn place_orders_writes_rows_only_for_accepted_orders() {
     let db = TestDb::setup().await;
     seed_strategy(&db.pool).await;
     // The second order is rejected; the first and third are accepted.
-    let router = Arc::new(FakeOrderRouter::new(&[1]));
+    let router = Arc::new(FakeClient::new().failing_at(&[1]));
 
     let orders = vec![
         stock_order("AAPL", 10.0, "strat", -1),

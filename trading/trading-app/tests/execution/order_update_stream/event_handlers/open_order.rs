@@ -21,7 +21,7 @@ use trading_app::execution::order_update_stream::event_handlers::open_order;
 
 use crate::common::TestDb;
 use crate::common::scenario::{self, FromJson, arr, assert_exact, read};
-use crate::support::fakes::FakeMarket;
+use crate::common::fake_client::{FakeClient, FakeConsolidator};
 
 // ---------------------------------------------------------------------------
 // JSON scenario runner (`tests/execution/order_update_stream/event_handlers/open_order.json`)
@@ -74,8 +74,14 @@ async fn run_scenario(case: &Value) -> Result<(), String> {
                     .map_err(|e| e.prefix(&prefix).to_string())?;
                 let order =
                     Order::from_json(event).map_err(|e| e.prefix(&prefix).to_string())?;
-                let market = Arc::new(FakeMarket::new(price, validates));
-                let consolidator: Weak<FakeMarket> = if dead {
+                let client = FakeClient::new().with_default_price(price);
+                let client = if validates {
+                    client
+                } else {
+                    client.without_validation()
+                };
+                let market = Arc::new(FakeConsolidator::new(client));
+                let consolidator: Weak<FakeConsolidator> = if dead {
                     Weak::new()
                 } else {
                     Arc::downgrade(&market)

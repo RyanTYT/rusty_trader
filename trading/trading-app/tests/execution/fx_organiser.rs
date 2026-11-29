@@ -4,66 +4,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ibapi::prelude::Contract;
 use serde_json::Value;
 use trading_app::database::models_crud::target_positions::target_positions::TargetPositionsQtyDiff;
 use trading_app::execution::fx_backed_up_order::OrderStore;
 use trading_app::execution::fx_organiser::FxFundingPlan;
 use trading_app::execution::order_engine::{OrderEngine, OrderIBKR};
-use trading_app::broker::contract_broker::ContractBroker;
-use trading_app::market_data::traits::historical_data_supplier::{HistoricalDataConfig, PriceSupplier};
 
 use crate::common::TestDb;
+use crate::common::fake_client::{FakeClient, FakeConsolidator};
 use crate::common::scenario::{self, FromJson, ToJson, arr, assert_exact};
 use crate::support::open_store;
 
 // ---------------------------------------------------------------------------
 // JSON scenario runner (`tests/execution/fx_organiser.json`)
 // ---------------------------------------------------------------------------
-
-/// Price per symbol, 1.0 when the case does not name the symbol. Validation is
-/// always on so the market also satisfies `ContractBroker`.
-struct ScenarioMarket {
-    prices: HashMap<String, f64>,
-    validates: bool,
-}
-
-#[async_trait::async_trait]
-impl PriceSupplier for ScenarioMarket {
-    fn get_current_price(
-        &self,
-        contract: Contract,
-        _vwap: bool,
-        _generic_ticks: &[&str],
-    ) -> Result<f64, String> {
-        Ok(self
-            .prices
-            .get(contract.symbol.as_str())
-            .copied()
-            .unwrap_or(1.0))
-    }
-
-    async fn populate_historical_data(
-        &self,
-        _contract: &Contract,
-        _config: &HistoricalDataConfig,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-impl ContractBroker for ScenarioMarket {
-    fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
-        self.validates.then_some(contract)
-    }
-
-    fn get_contract_details(
-        &self,
-        _contract: Contract,
-    ) -> Option<ibapi::contracts::ContractDetails> {
-        None
-    }
-}
 
 fn scenario_prices(case: &Value) -> HashMap<String, f64> {
     case.get("prices")
@@ -139,10 +93,11 @@ async fn scenarios() {
                     .unwrap_or_else(|e| panic!("{name}: targets[{index}]: {e}"))
             })
             .collect::<Vec<_>>();
-        let market = Arc::new(ScenarioMarket {
-            prices: scenario_prices(&case),
-            validates: true,
-        });
+        let market = Arc::new(FakeConsolidator::new(
+            FakeClient::new()
+                .with_default_price(1.0)
+                .with_prices(scenario_prices(&case)),
+        ));
 
         let plan =
             OrderEngine::get_fx_attachments(&targets, "strat", &store, &Arc::downgrade(&market))
