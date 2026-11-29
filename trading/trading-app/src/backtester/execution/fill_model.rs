@@ -9,78 +9,6 @@ use ibapi::orders::{Action, Order};
 
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 
-/// The result of one fill decision.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FillOutcome {
-    /// Whether the order fills on this bar at all.
-    pub filled: bool,
-    /// Price the fill would print at (meaningless when `filled` is false).
-    pub fill_price: f64,
-    /// Signed quantity: +ve for buys, -ve for sells (matches `Action`).
-    pub fill_qty: f64,
-}
-
-impl FillOutcome {
-    /// The canonical "did not fill on this bar" result.
-    pub const NO_FILL: FillOutcome = FillOutcome {
-        filled: false,
-        fill_price: 0.0,
-        fill_qty: 0.0,
-    };
-}
-
-/// Extract (low, high, close) from a stock/option/daily bar. Forex bars have
-/// bid/ask OHLC, not a single OHLC, so they return None (FX fill modelling is
-/// deferred).
-fn bar_ohlc(bar: &HistoricalDataFullKeys) -> Option<(f64, f64, f64)> {
-    match bar {
-        HistoricalDataFullKeys::Stock(v) => Some((v.low, v.high, v.close)),
-        HistoricalDataFullKeys::Options(v) => Some((v.low, v.high, v.close)),
-        HistoricalDataFullKeys::Forex(_) => None,
-    }
-}
-
-/// Decide a fill for `order` given the current `bar` and `slippage_bps`.
-///
-/// A limit order is detected by a positive `limit_price` (the `market_order`
-/// builder leaves it zero); this avoids depending on ibapi's `OrderType` enum
-/// representation, which varies across versions.
-pub fn decide_fill(order: &Order, bar: &HistoricalDataFullKeys, slippage_bps: f64) -> FillOutcome {
-    let is_buy = matches!(order.action, ibapi::orders::Action::Buy);
-    let qty = order.total_quantity;
-    let (low, high, close) = match bar_ohlc(bar) {
-        Some(v) => v,
-        None => return FillOutcome::NO_FILL,
-    };
-    let signed_qty = if is_buy { qty } else { -qty };
-
-    // `limit_price` is `Option<f64>`: Some(p > 0) => limit order; None/0 => market.
-    match order.limit_price {
-        Some(limit) if limit > 0.0 => {
-            // Buy limit fills if low <= limit; sell limit fills if high >= limit.
-            let crosses = if is_buy { low <= limit } else { high >= limit };
-            if crosses {
-                FillOutcome {
-                    filled: true,
-                    fill_price: limit,
-                    fill_qty: signed_qty,
-                }
-            } else {
-                FillOutcome::NO_FILL
-            }
-        }
-        _ => {
-            let slip = close * (slippage_bps / 10_000.0);
-            let fill_price = if is_buy { close + slip } else { close - slip };
-            FillOutcome {
-                filled: true,
-                fill_price,
-                fill_qty: signed_qty,
-            }
-        }
-    }
-}
-
 /// IBKR Pro commission model (US stocks), mirroring the rates cited on IBKR's
 /// commissions-stocks page (commissions.html).
 ///
@@ -129,53 +57,68 @@ impl CommissionModel {
             )),
         }
     }
+
+    /// IBKR Pro commission for a single fill.
+    ///
+    /// `qty` is signed (+buy, −sell); `price` is the fill price. Returns the
+    /// total commission in the contract's currency (e.g., USD for a US stock)
+    /// — the caller converts to SGD via the FX rate when settling CASH:SGD.
+    ///
+    /// Rates are from IBKR's commissions-stocks page (FY2025; the SEC fee
+    /// changes annually each Oct — adjust `SEC_FEE_RATE` when it does).
+    pub fn get_commission(&self, qty: f64, price: f64) -> f64 {
+        // Regulatory fees (both Fixed + Tiered).
+        const SEC_FEE_RATE: f64 = 0.0000206; // $/USD of aggregate sales (sells only).
+        const FINRA_TAF_PER_SHARE: f64 = 0.000195; // sells only.
+        const FINRA_TAF_CAP: f64 = 9.79; // max per trade.
+        const FINRA_CAT_PER_SHARE: f64 = 0.000003; // both buys + sells.
+        // Tiered-only: clearing + pass-through.
+        const NSCC_DTC_PER_SHARE: f64 = 0.00020; // clearing.
+        const NYSE_PASS_THROUGH: f64 = 0.000175; // × commission.
+        const FINRA_PASS_THROUGH: f64 = 0.00056; // × commission.
+        const TRADE_VALUE_CAP: f64 = 0.01; // 1% of trade value (sub-dollar stocks).
+
+        let trade_value = qty.abs() * price;
+        // Base: max(per_share × |qty|, min_per_order), capped at 1% of trade value.
+        let base = (qty.abs() * self.per_share())
+            .max(self.min_per_order())
+            .min(TRADE_VALUE_CAP * trade_value);
+
+        // FINRA Consolidated Audit Trail fee — both buys + sells.
+        let mut total = base + FINRA_CAT_PER_SHARE * qty.abs();
+
+        // SEC fee + FINRA TAF — sells only.
+        if qty < 0.0 {
+            let sec_fee = SEC_FEE_RATE * trade_value;
+            let finra_taf = (FINRA_TAF_PER_SHARE * qty.abs()).min(FINRA_TAF_CAP);
+            total += sec_fee + finra_taf;
+        }
+
+        // Tiered-only: clearing + pass-through (Fixed includes these in the base).
+        if matches!(self, CommissionModel::Tiered) {
+            let nscc_dtc = NSCC_DTC_PER_SHARE * qty.abs();
+            let nyse_pass = NYSE_PASS_THROUGH * base;
+            let finra_pass = FINRA_PASS_THROUGH * base;
+            total += nscc_dtc + nyse_pass + finra_pass;
+        }
+
+        total
+    }
 }
 
-/// IBKR Pro commission for a single fill, per the chosen `CommissionModel`.
+/// IBKR spot-currency (IDEALPRO) commission, in USD.
 ///
-/// `qty` is signed (+buy, −sell); `price` is the fill price. Returns the total
-/// commission in the contract's currency (e.g., USD for a US stock) — the
-/// caller converts to SGD via the FX rate when settling CASH:SGD.
+/// IBKR charges 0.20 basis points of trade value with a USD 2.00 minimum per
+/// order for monthly FX volume up to USD 1 billion; every backtest run sits in
+/// that tier. The schedule converts and charges the result to the account's
+/// base currency, so the client converts with the same FX rate it filled at.
 ///
-/// Rates are from IBKR's commissions-stocks page (FY2025; the SEC fee changes
-/// annually each Oct — adjust `SEC_FEE_RATE` when it does).
-pub fn commission(qty: f64, price: f64, model: CommissionModel) -> f64 {
-    // Regulatory fees (both Fixed + Tiered).
-    const SEC_FEE_RATE: f64 = 0.0000206; // $/USD of aggregate sales (sells only).
-    const FINRA_TAF_PER_SHARE: f64 = 0.000195; // sells only.
-    const FINRA_TAF_CAP: f64 = 9.79; // max per trade.
-    const FINRA_CAT_PER_SHARE: f64 = 0.000003; // both buys + sells.
-    // Tiered-only: clearing + pass-through.
-    const NSCC_DTC_PER_SHARE: f64 = 0.00020; // clearing.
-    const NYSE_PASS_THROUGH: f64 = 0.000175; // × commission.
-    const FINRA_PASS_THROUGH: f64 = 0.00056; // × commission.
-    const TRADE_VALUE_CAP: f64 = 0.01; // 1% of trade value (sub-dollar stocks).
-
-    let trade_value = qty.abs() * price;
-    // Base: max(per_share × |qty|, min_per_order), capped at 1% of trade value.
-    let base = (qty.abs() * model.per_share())
-        .max(model.min_per_order())
-        .min(TRADE_VALUE_CAP * trade_value);
-
-    // FINRA Consolidated Audit Trail fee — both buys + sells.
-    let mut total = base + FINRA_CAT_PER_SHARE * qty.abs();
-
-    // SEC fee + FINRA TAF — sells only.
-    if qty < 0.0 {
-        let sec_fee = SEC_FEE_RATE * trade_value;
-        let finra_taf = (FINRA_TAF_PER_SHARE * qty.abs()).min(FINRA_TAF_CAP);
-        total += sec_fee + finra_taf;
-    }
-
-    // Tiered-only: clearing + pass-through (Fixed includes these in the base).
-    if matches!(model, CommissionModel::Tiered) {
-        let nscc_dtc = NSCC_DTC_PER_SHARE * qty.abs();
-        let nyse_pass = NYSE_PASS_THROUGH * base;
-        let finra_pass = FINRA_PASS_THROUGH * base;
-        total += nscc_dtc + nyse_pass + finra_pass;
-    }
-
-    total
+/// Source: <https://www.interactivebrokers.com/en/pricing/commissions-spot-currencies.php>
+/// (Tier I: 0.20 basis point × trade value, USD 2.00 minimum per order).
+pub fn forex_commission(notional_usd: f64) -> f64 {
+    const FX_COMMISSION_BPS: f64 = 0.20; // 0.20 bp = 0.00002 of trade value.
+    const FX_COMMISSION_MIN_USD: f64 = 2.00;
+    (notional_usd * FX_COMMISSION_BPS / 10_000.0).max(FX_COMMISSION_MIN_USD)
 }
 
 // ── Order-driven fill models (the limit-order family) ───────────────────────
@@ -294,6 +237,42 @@ impl FillModel for MidPriceFillModel {
     }
 }
 
+/// Currency conversion — fills immediately at the rate the client resolved.
+///
+/// The replay has no FX bars (see [`evaluate`]), so the caller supplies the
+/// rate from [`PriceSource::get_current_price`] and the model has nothing left
+/// to decide. It exists so a conversion is an ordinary [`FillModel`] in the
+/// client's book rather than a separate branch: same lifecycle, same
+/// settlement, one difference — it never rests.
+///
+/// [`PriceSource::get_current_price`]: crate::broker::price_source::PriceSource::get_current_price
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForexFillModel {
+    /// Units of the quote currency per unit of the base currency.
+    pub rate: f64,
+}
+impl ForexFillModel {
+    /// Build a model that fills at `rate`.
+    pub fn new(rate: f64) -> Self {
+        Self { rate }
+    }
+    /// The conversion's fill price; a forex order never rests.
+    pub fn fill(&self) -> f64 {
+        self.rate
+    }
+}
+impl FillModel for ForexFillModel {
+    fn clone_box(&self) -> Box<dyn FillModel> {
+        Box::new((*self).clone())
+    }
+    fn evaluate(&mut self, _bar: &HistoricalDataFullKeys) -> FillEval {
+        FillEval::Fill { price: self.rate }
+    }
+    fn is_immediate(&self) -> bool {
+        true
+    }
+}
+
 /// Limit order — rests until the bar's range crosses the limit, then fills at
 /// the limit price (no slippage).
 #[derive(Clone)]
@@ -364,7 +343,7 @@ impl FillModel for OptimisticLimitFillModel {
 }
 
 /// Engine-level LMT fill semantics, chosen ONCE at initialisation (first
-/// `fill_model_for` use reads the seam and caches it). Default = classic
+/// `fill_model_for_order` reads the seam and caches it). Default = classic
 /// at-limit cap (`LimitFillModel`). `LIMIT_FILL=optimistic` selects
 /// [`OptimisticLimitFillModel`] for ALL LMT orders run-wide — the
 /// tape-set pricing form (an open that gaps through the limit fills at
@@ -372,7 +351,7 @@ impl FillModel for OptimisticLimitFillModel {
 /// are untouched: they always emit LMT as normal; only the fill model
 /// that decides how the order is filled changes.
 /// Engine-level LMT fill semantics, chosen ONCE at initialisation (first
-/// `fill_model_for` use reads the seam and caches it). Default = classic
+/// `fill_model_for_order` reads the seam and caches it). Default = classic
 /// at-limit cap (`LimitFillModel`). `LIMIT_FILL=optimistic` selects
 /// [`OptimisticLimitFillModel`] for ALL LMT orders run-wide — the
 /// tape-set pricing form (an open that gaps through the limit fills at
@@ -483,52 +462,66 @@ impl FillModel for StopLimitFillModel {
     }
 }
 
-/// Build a price-gated fill model from an emitted order's fields. Returns None
-/// for orders that are NOT price-gated (the time-gated close), handled by the
-/// caller via `good_after_time`/order_type.
+/// Build a fill model from an emitted order's fields.
 ///
-/// `order_type` is matched as `"LMT"` or `"STP"`; an `LMT` without a positive
-/// limit price and anything else (market, MIDPRICE, MIDCLOSE) yields `None`.
-/// A `STP` with a positive limit is a stop-limit; without one it is a market
-/// stop using `stop_pct_of_bar` as adverse slippage.
-pub fn fill_model_for(
-    order: &Order,
-    slippage_bps: f64,
-    stop_pct_of_bar: f64,
-) -> Option<Box<dyn FillModel>> {
+/// `order_type` is matched as `"LMT"` or `"STP"`. An `STP` with a positive
+/// limit is a stop-limit; without one it is a market stop. Everything else
+/// (market, `"MIDPRICE"`, `"MIDCLOSE"`, and an `LMT` without a positive limit)
+/// fills as a market order at the bar close ± `slippage_bps`.
+pub fn fill_model_for_order(order: &Order, slippage_bps: f64) -> Box<dyn FillModel> {
     let is_buy = matches!(order.action, Action::Buy);
     match order.order_type.as_str() {
-        "LMT" => order.limit_price.filter(|&p| p > 0.0).map(|limit| {
-            // Semantics of plain LMT fills are an ENGINE-LEVEL setting,
-            // chosen once at initialisation (LIMIT_FILL env; default =
-            // touch = the classic at-limit cap). Strategies always emit
-            // LMT as normal; the fill model decides how it fills.
-            if optimistic_limits() {
-                Box::new(OptimisticLimitFillModel { limit, is_buy }) as Box<dyn FillModel>
-            } else {
-                Box::new(LimitFillModel { limit, is_buy }) as Box<dyn FillModel>
+        "LMT" => match order.limit_price.filter(|&p| p > 0.0) {
+            Some(limit) => {
+                // Semantics of plain LMT fills are an ENGINE-LEVEL setting,
+                // chosen once at initialisation (LIMIT_FILL env; default =
+                // touch = the classic at-limit cap). Strategies always emit
+                // LMT as normal; the fill model decides how it fills.
+                if optimistic_limits() {
+                    Box::new(OptimisticLimitFillModel { limit, is_buy })
+                } else {
+                    Box::new(LimitFillModel { limit, is_buy })
+                }
             }
-        }),
+            None => Box::new(MarketFillModel {
+                slippage_bps,
+                is_buy,
+            }),
+        },
         "STP" => {
             let stop = order.aux_price.unwrap_or(0.0);
             match order.limit_price.filter(|&p| p > 0.0) {
                 // STP with a limit price = stop-limit (vp_touch).
-                Some(limit) => Some(Box::new(StopLimitFillModel {
+                Some(limit) => Box::new(StopLimitFillModel {
                     stop,
                     limit,
                     is_buy,
                     triggered: false,
                     rest_bars: 0,
-                }) as Box<dyn FillModel>),
+                }),
                 // Plain STP = market stop (orb_general — preserved).
-                None => Some(Box::new(StopMarketFillModel {
+                None => Box::new(StopMarketFillModel {
                     stop,
-                    pct_of_bar: stop_pct_of_bar,
+                    pct_of_bar: 0.0,
                     is_buy,
-                }) as Box<dyn FillModel>),
+                }),
             }
         }
-        // MIDPRICE / MIDCLOSE / market → time-gated or immediate, handled by caller.
-        _ => None,
+        _ => Box::new(MarketFillModel {
+            slippage_bps,
+            is_buy,
+        }),
     }
+}
+
+/// Advance `model` one bar, treating Forex bars as no-fill.
+///
+/// Forex bars carry bid/ask OHLC rather than a single OHLC, so the replay
+/// lanes never fill FX orders through a [`FillModel`]; FX conversions are
+/// settled separately by the caller.
+pub fn evaluate(model: &mut dyn FillModel, bar: &HistoricalDataFullKeys) -> FillEval {
+    if matches!(bar, HistoricalDataFullKeys::Forex(_)) {
+        return FillEval::Rest;
+    }
+    model.evaluate(bar)
 }

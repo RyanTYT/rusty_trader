@@ -3,21 +3,19 @@
 //! simulated broker; no DB or tokio handle is involved.
 //!
 //! BLOCKED (documented, not tested):
-//! - `execution/broker.rs:58` `BacktestBroker` — construction needs a `PgPool`
+//! - `execution/client.rs` `BacktestClient` — construction needs a `PgPool`
 //!   + `tokio::runtime::Handle`, and every submission/fill path writes
 //!   transactions / positions / open-orders. Its pure decisions delegate to
-//!   `decide_fill` + `commission`, covered here.
-//! - `OrderSubmitter` itself is trivially exercised only through the broker
-//!   (above); the trait has no standalone logic.
+//!   `fill_model_for_order` + `CommissionModel::get_commission`, covered here.
 
 use chrono::{TimeZone, Utc};
 use ibapi::orders::{Action, Order};
 use rust_decimal::Decimal;
 use trading_app::backtester::execution::execution_report::synthetic_execution;
 use trading_app::backtester::execution::fill_model::{
-    CommissionModel, FillEval, FillModel, FillOutcome, LimitFillModel, MarketFillModel,
-    MidPriceFillModel, OptimisticLimitFillModel, StopLimitFillModel, StopMarketFillModel,
-    commission, decide_fill, fill_model_for,
+    CommissionModel, FillEval, FillModel, ForexFillModel, LimitFillModel, MarketFillModel,
+    MidPriceFillModel, OptimisticLimitFillModel, StopLimitFillModel, StopMarketFillModel, evaluate,
+    fill_model_for_order, forex_commission,
 };
 use trading_app::database::models::HistoricalOptionsDataFullKeys;
 use trading_app::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
@@ -51,40 +49,40 @@ fn eval_price(ev: FillEval) -> Option<f64> {
     }
 }
 
-// ── decide_fill ───────────────────────────────────────────────────────────
+// ── fill_model_for_order + evaluate ──────────────────────────────────────
+
+/// Fill price the client would use for `o` on bar `b`, or `None` when the
+/// order rests.
+fn fill_price(o: &Order, b: &HistoricalDataFullKeys, bps: f64) -> Option<f64> {
+    let mut model = fill_model_for_order(o, bps);
+    eval_price(evaluate(&mut *model, b))
+}
 
 #[test]
 fn market_buy_fills_at_close_plus_slippage() {
     let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 105.0, 95.0, 102.0);
-    let out = decide_fill(&order(Action::Buy, 10.0), &b, 10.0);
-    assert!(out.filled);
-    assert_eq!(out.fill_qty, 10.0);
-    assert_close(out.fill_price, 102.0 * 1.001, 1e-12);
+    let price = fill_price(&order(Action::Buy, 10.0), &b, 10.0);
+    assert_close(price.unwrap(), 102.0 * 1.001, 1e-12);
 }
 
 #[test]
 fn market_sell_fills_at_close_minus_slippage() {
     let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 105.0, 95.0, 102.0);
-    let out = decide_fill(&order(Action::Sell, 10.0), &b, 10.0);
-    assert!(out.filled);
-    assert_eq!(out.fill_qty, -10.0);
-    assert_close(out.fill_price, 102.0 * 0.999, 1e-12);
+    let price = fill_price(&order(Action::Sell, 10.0), &b, 10.0);
+    assert_close(price.unwrap(), 102.0 * 0.999, 1e-12);
 }
 
 #[test]
 fn sell_short_is_treated_as_a_sell() {
     let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 105.0, 95.0, 100.0);
-    let out = decide_fill(&order(Action::SellShort, 3.0), &b, 0.0);
-    assert_eq!(out.fill_qty, -3.0);
-    assert_eq!(out.fill_price, 100.0);
+    assert_eq!(fill_price(&order(Action::SellShort, 3.0), &b, 0.0), Some(100.0));
 }
 
 #[test]
 fn zero_slippage_fills_exactly_at_close() {
     let b = bar(utc(2024, 6, 14, 14, 30, 0), 10.0, 11.0, 9.0, 10.25);
     for action in [Action::Buy, Action::Sell] {
-        let out = decide_fill(&order(action, 5.0), &b, 0.0);
-        assert_eq!(out.fill_price, 10.25);
+        assert_eq!(fill_price(&order(action, 5.0), &b, 0.0), Some(10.25));
     }
 }
 
@@ -97,14 +95,11 @@ fn buy_limit_crosses_when_low_touches_or_under_cuts_and_fills_at_limit() {
     ];
     for (low, limit, expect_fill) in cases {
         let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 105.0, low, 102.0);
-        let out = decide_fill(&limit_order(Action::Buy, 2.0, limit), &b, 50.0);
-        assert_eq!(out.filled, expect_fill, "low={low} limit={limit}");
+        let price = fill_price(&limit_order(Action::Buy, 2.0, limit), &b, 50.0);
+        assert_eq!(price.is_some(), expect_fill, "low={low} limit={limit}");
         if expect_fill {
             // Limit fills ignore slippage entirely.
-            assert_eq!(out.fill_price, limit);
-            assert_eq!(out.fill_qty, 2.0);
-        } else {
-            assert_eq!(out, FillOutcome::NO_FILL);
+            assert_eq!(price, Some(limit));
         }
     }
 }
@@ -118,14 +113,10 @@ fn sell_limit_crosses_when_high_touches_or_exceeds_and_fills_at_limit() {
     ];
     for (high, limit, expect_fill) in cases {
         let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, high, 95.0, 102.0);
-        let out = decide_fill(&limit_order(Action::Sell, 2.0, limit), &b, 50.0);
-        assert_eq!(out.filled, expect_fill, "high={high} limit={limit}");
+        let price = fill_price(&limit_order(Action::Sell, 2.0, limit), &b, 50.0);
+        assert_eq!(price.is_some(), expect_fill, "high={high} limit={limit}");
         if expect_fill {
-            assert_eq!(out.fill_price, limit);
-            assert_eq!(out.fill_qty, -2.0);
-        } else {
-            assert_eq!(out.fill_qty, 0.0);
-            assert_eq!(out.fill_price, 0.0);
+            assert_eq!(price, Some(limit));
         }
     }
 }
@@ -137,22 +128,19 @@ fn non_positive_limit_price_means_market_order() {
         let mut o = order(Action::Buy, 1.0);
         o.order_type = "LMT".to_string();
         o.limit_price = lp;
-        let out = decide_fill(&o, &b, 10.0);
-        assert!(out.filled, "lp={lp:?}");
-        assert_close(out.fill_price, 102.0 * 1.001, 1e-12);
+        let price = fill_price(&o, &b, 10.0);
+        assert_close(price.unwrap(), 102.0 * 1.001, 1e-12);
     }
 }
 
 #[test]
 fn forex_bars_never_fill() {
-    let out = decide_fill(
+    let price = fill_price(
         &order(Action::Buy, 1000.0),
         &fx_bar(utc(2024, 6, 14, 14, 30, 0)),
         0.0,
     );
-    assert!(!out.filled);
-    assert_eq!(out.fill_price, 0.0);
-    assert_eq!(out.fill_qty, 0.0);
+    assert_eq!(price, None);
 }
 
 #[test]
@@ -173,17 +161,7 @@ fn options_bars_use_their_ohlc() {
         close: 5.5,
         volume: Decimal::new(10, 0),
     });
-    let out = decide_fill(&order(Action::Buy, 1.0), &b, 0.0);
-    assert!(out.filled);
-    assert_eq!(out.fill_price, 5.5);
-}
-
-#[test]
-fn zero_quantity_is_a_zero_quantity_fill() {
-    let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 105.0, 95.0, 102.0);
-    let out = decide_fill(&order(Action::Buy, 0.0), &b, 10.0);
-    assert!(out.filled);
-    assert_eq!(out.fill_qty, 0.0);
+    assert_eq!(fill_price(&order(Action::Buy, 1.0), &b, 0.0), Some(5.5));
 }
 
 // ── CommissionModel / commission ─────────────────────────────────────────
@@ -237,15 +215,15 @@ fn commission_matches_ibkr_fixed_and_tiered_tables() {
         (0.0, 100.0, CommissionModel::Fixed, 0.0),
     ];
     for (qty, px, model, expected) in cases {
-        let got = commission(*qty, *px, *model);
+        let got = model.get_commission(*qty, *px);
         assert_close(got, *expected, 1e-12);
     }
 }
 
 #[test]
 fn commission_is_symmetric_in_sign_except_for_sell_only_fees() {
-    let buy = commission(100.0, 50.0, CommissionModel::Tiered);
-    let sell = commission(-100.0, 50.0, CommissionModel::Tiered);
+    let buy = CommissionModel::Tiered.get_commission(100.0, 50.0);
+    let sell = CommissionModel::Tiered.get_commission(-100.0, 50.0);
     assert!(sell > buy, "sell={sell} buy={buy}");
     // The difference is exactly SEC + TAF at $50.
     let expected_delta = 0.0000206 * 100.0 * 50.0 + 0.000195 * 100.0;
@@ -255,7 +233,7 @@ fn commission_is_symmetric_in_sign_except_for_sell_only_fees() {
 #[test]
 fn commission_cap_uses_absolute_notional() {
     // 10 shares at $0.10 -> 1% of $1 = $0.01 beats the $0.35 minimum.
-    let got = commission(10.0, 0.10, CommissionModel::Tiered);
+    let got = CommissionModel::Tiered.get_commission(10.0, 0.10);
     let expected = 0.01 + 0.000003 * 10.0 + 0.00020 * 10.0 + (0.000175 + 0.00056) * 0.01;
     assert_close(got, expected, 1e-12);
 }
@@ -457,67 +435,85 @@ fn clone_box_preserves_fill_model_behaviour() {
     assert_close(eval_price(cloned.evaluate(&b)).unwrap(), 100.0, 0.0);
 }
 
-// ── fill_model_for dispatch ───────────────────────────────────────────────
+// ── fill_model_for_order dispatch ─────────────────────────────────────────
 
 #[test]
-fn fill_model_for_dispatches_by_order_type_and_limit() {
-    // LMT with a positive limit -> resting limit model.
-    let m = fill_model_for(&limit_order(Action::Buy, 1.0, 100.0), 5.0, 0.5).expect("LMT model");
+fn fill_model_for_order_dispatches_by_order_type_and_limit() {
+    // LMT with a positive limit -> resting limit model, fills at the limit.
+    let mut m = fill_model_for_order(&limit_order(Action::Buy, 1.0, 100.0), 5.0);
     assert!(!m.is_immediate());
+    let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 105.0, 95.0, 102.0);
+    assert_close(eval_price(m.evaluate(&b)).unwrap(), 100.0, 0.0);
 
-    // LMT without a limit -> not price-gated.
+    // LMT without a limit -> market fill at the close.
     let mut o = order(Action::Buy, 1.0);
     o.order_type = "LMT".to_string();
-    assert!(fill_model_for(&o, 5.0, 0.5).is_none());
+    let mut m = fill_model_for_order(&o, 0.0);
+    assert!(m.is_immediate());
+    assert_close(eval_price(m.evaluate(&b)).unwrap(), 102.0, 0.0);
 
-    // STP with aux only -> market stop (0.5 pct-of-bar), rests.
+    // STP with aux only -> market stop, fills at the stop on a breach.
     let mut o = order(Action::Sell, 1.0);
     o.order_type = "STP".to_string();
     o.aux_price = Some(95.0);
-    let mut m = fill_model_for(&o, 5.0, 0.5).expect("STP model");
-    let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 106.0, 94.0, 104.0);
-    assert_close(eval_price(m.evaluate(&b)).unwrap(), 95.0 - 0.5 * 12.0, 0.0);
+    let mut m = fill_model_for_order(&o, 5.0);
+    let breach = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 106.0, 94.0, 104.0);
+    assert_close(eval_price(m.evaluate(&breach)).unwrap(), 95.0, 0.0);
 
     // STP + limit -> stop-limit (left alone until triggered).
     let mut o = order(Action::Sell, 1.0);
     o.order_type = "STP".to_string();
     o.aux_price = Some(95.0);
     o.limit_price = Some(94.0);
-    let mut m = fill_model_for(&o, 5.0, 0.5).expect("STP LMT model");
+    let mut m = fill_model_for_order(&o, 5.0);
     assert_eq!(
         m.evaluate(&bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 100.0, 99.0, 99.5)),
         FillEval::Rest
     );
 
-    // Market / midprice / midclose orders are caller-handled.
+    // Market / midprice / midclose orders fill at the close.
     for ty in ["MKT", "MIDPRICE", "MIDCLOSE", ""] {
         let o = Order {
             order_type: ty.to_string(),
             ..order(Action::Buy, 1.0)
         };
-        assert!(fill_model_for(&o, 5.0, 0.5).is_none(), "order_type {ty}");
+        let mut m = fill_model_for_order(&o, 0.0);
+        assert!(m.is_immediate(), "order_type {ty}");
+        assert_close(eval_price(m.evaluate(&b)).unwrap(), 102.0, 0.0);
     }
 }
 
 #[test]
-fn fill_model_for_uses_aux_price_default_zero_when_missing() {
+fn stop_market_fill_model_applies_pct_of_bar_slippage() {
+    // The bracket builder passes a pct of the breach bar (0.5) directly.
+    let mut m = StopMarketFillModel {
+        stop: 95.0,
+        pct_of_bar: 0.5,
+        is_buy: false,
+    };
+    let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 106.0, 94.0, 104.0);
+    assert_close(eval_price(m.evaluate(&b)).unwrap(), 95.0 - 0.5 * 12.0, 0.0);
+}
+
+#[test]
+fn fill_model_for_order_uses_aux_price_default_zero_when_missing() {
     let mut o = order(Action::Buy, 1.0);
     o.order_type = "STP".to_string();
     // aux_price None -> stop 0.0. A buy stop breaches whenever high >= 0, so
     // every bar fills at 0 in the market-stop model (documented fallback, not
     // a live-order shape; a sell stop at 0 would never breach).
-    let mut m = fill_model_for(&o, 0.0, 0.0).expect("STP model");
+    let mut m = fill_model_for_order(&o, 0.0);
     let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 101.0, 99.0, 100.0);
     assert_close(eval_price(m.evaluate(&b)).unwrap(), 0.0, 0.0);
 }
 
 #[test]
-fn fill_model_for_stop_limit_ignores_zero_or_negative_limit() {
+fn fill_model_for_order_stop_limit_ignores_zero_or_negative_limit() {
     let mut o = order(Action::Sell, 1.0);
     o.order_type = "STP".to_string();
     o.aux_price = Some(95.0);
     o.limit_price = Some(0.0);
-    let mut m = fill_model_for(&o, 0.0, 0.0).expect("market stop");
+    let mut m = fill_model_for_order(&o, 0.0);
     // Market-stop semantics: breach at the low, fill at the stop itself.
     assert_close(
         eval_price(m.evaluate(&bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 101.0, 94.0, 95.0)))
@@ -665,6 +661,31 @@ fn synthetic_execution_accepts_forex_contract_identity() {
     assert_eq!(data.execution.exchange, "IDEALPRO");
     assert_eq!(data.contract.symbol.to_string(), "USD");
     assert_eq!(data.contract.currency.to_string(), "SGD");
+}
+
+// ── ForexFillModel + forex_commission ───────────────────────────────────
+
+#[test]
+fn forex_fill_model_fills_immediately_at_the_resolved_rate() {
+    let mut m = ForexFillModel::new(0.7865963973884998);
+    let b = fx_bar(utc(2024, 6, 14, 14, 30, 0));
+    assert!(m.is_immediate());
+    assert_close(eval_price(m.evaluate(&b)).unwrap(), 0.7865963973884998, 0.0);
+}
+
+/// IBKR IDEALPRO Tier I: 0.20 bp of trade value, USD 2.00 minimum.
+#[test]
+fn forex_commission_uses_the_two_dollar_minimum_below_ten_thousand_usd() {
+    for notional in [100.0, 1_000.0, 9_999.0] {
+        assert_close(forex_commission(notional), 2.0, 0.0);
+    }
+}
+
+#[test]
+fn forex_commission_is_twenty_basis_points_above_the_minimum() {
+    for notional in [100_000.0, 1_000_000.0] {
+        assert_close(forex_commission(notional), notional * 0.00002, 0.0);
+    }
 }
 
 /// Keep `DateTime`/`Decimal` imports honest for the fixtures above.

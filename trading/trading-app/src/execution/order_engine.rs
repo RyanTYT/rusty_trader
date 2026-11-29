@@ -78,6 +78,7 @@
 use crate::backtester::setup::config::BacktestMode;
 use crate::broker::order_router::OrderRouter;
 use crate::{database::tables::DbTables, market_data::traits::historical_data_supplier::PriceSupplier};
+#[cfg(not(feature = "backtest"))]
 use ibapi::Client;
 use ibapi::{
     orders::{Action, Order, order_builder::market_order},
@@ -88,13 +89,16 @@ use sqlx::PgPool;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Weak;
 
+#[cfg(not(feature = "backtest"))]
+use crate::database::models_crud::open_orders::open_orders::OpenOrdersUpdateKeys;
+
 use crate::{
     database::{
         crud::CRUDTrait,
         models::{AssetType, OpenOptionOrdersFullKeys, OpenStockOrdersFullKeys},
         models_crud::{
             open_orders::open_orders::{
-                OpenOrdersFullKeys, OpenOrdersOps, OpenOrdersPrimaryKeys, OpenOrdersUpdateKeys,
+                OpenOrdersFullKeys, OpenOrdersOps, OpenOrdersPrimaryKeys,
             },
             target_positions::target_positions::{TargetPositionsOps, TargetPositionsQtyDiff},
         },

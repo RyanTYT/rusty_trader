@@ -23,7 +23,7 @@ use std::sync::Arc;
 use chrono::{Duration, TimeZone, Utc};
 use ibapi::orders::{Action, Order};
 use trading_app::backtester::execution::fill_model::{
-    CommissionModel, FillModel, LimitFillModel, MarketFillModel, commission,
+    CommissionModel, FillModel, LimitFillModel, MarketFillModel,
 };
 use trading_app::backtester::methods::in_memory::bar_cache::BarCache;
 use trading_app::backtester::methods::in_memory::bracket::{
@@ -826,7 +826,7 @@ fn pending_db_query_fills_the_target_delta_at_the_close_plus_fees() {
         state.current_positions.read().unwrap()[&trade_key()].avg_price,
         100.0
     );
-    let fees = commission(10.0, 100.0, CommissionModel::Tiered);
+    let fees = CommissionModel::Tiered.get_commission(10.0, 100.0);
     let expected_cash = 10_000.0 - (10.0 * 100.0 + fees) * 1.35;
     assert_close(state.current_qty(&cash_key()), expected_cash, 1e-9);
 
@@ -888,7 +888,7 @@ fn pending_db_query_sells_a_negative_target_and_credits_cash() {
     .unwrap();
 
     assert_eq!(state.current_qty(&trade_key()), -5.0);
-    let fees = commission(-5.0, 100.0, CommissionModel::Tiered);
+    let fees = CommissionModel::Tiered.get_commission(-5.0, 100.0);
     let expected_cash = 10_000.0 - (-5.0 * 100.0 + fees) * 1.35;
     assert_close(state.current_qty(&cash_key()), expected_cash, 1e-9);
     let txns = state.transactions.read().unwrap();
@@ -1092,8 +1092,8 @@ fn limit_entry_rests_then_fills_and_arms_the_oca_exits() {
     assert_eq!(txns[1].price, 77.0, "stop market: 80 - 0.5*(85-79)");
     assert_eq!(oid, 2);
 
-    let buy_fees = commission(10.0, 90.0, CommissionModel::Tiered);
-    let sell_fees = commission(-10.0, 77.0, CommissionModel::Tiered);
+    let buy_fees = CommissionModel::Tiered.get_commission(10.0, 90.0);
+    let sell_fees = CommissionModel::Tiered.get_commission(-10.0, 77.0);
     let expected_cash =
         10_000.0 - (10.0 * 90.0 + buy_fees) * 1.35 + (10.0 * 77.0 - sell_fees) * 1.35;
     assert_close(state.current_qty(&cash_key()), expected_cash, 1e-9);
@@ -1210,7 +1210,7 @@ fn pooled_order_fills_settle_into_the_owning_account_and_mailbox() {
         currency: "USD".to_string(),
     };
     assert_eq!(owner.current_qty(&owner_key), 3.0);
-    let fees = commission(3.0, 100.0, CommissionModel::Tiered);
+    let fees = CommissionModel::Tiered.get_commission(3.0, 100.0);
     let expected_owner_cash = 5_000.0 - (3.0 * 100.0 + fees) * 1.35;
     let owner_cash = PositionKey {
         strategy: "owner".to_string(),

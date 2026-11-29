@@ -18,23 +18,27 @@ use std::sync::Arc;
 
 use trading_app::backtester::execution::client::BacktestClient;
 use trading_app::backtester::setup::clock::BacktestClock;
+use trading_app::backtester::setup::config::BacktestConfig;
 use trading_app::broker::price_source::PriceSource;
 
 use crate::support::{assert_close, forex, stock, stock_full};
 
-fn lazy_pool() -> sqlx::PgPool {
+fn rt() -> &'static tokio::runtime::Runtime {
     // sqlx requires a Tokio context even for a lazy pool (it registers pool
     // housekeeping). Keep one runtime alive for the whole test binary; no
     // connection is ever opened because nothing awaits a query.
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-    let rt = RT.get_or_init(|| {
+    RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .expect("test tokio runtime")
-    });
-    rt.block_on(async {
+    })
+}
+
+fn lazy_pool() -> sqlx::PgPool {
+    rt().block_on(async {
         sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://ryantan@127.0.0.1:5432/test_trading_system")
             .expect("lazy pool config should parse")
@@ -42,10 +46,12 @@ fn lazy_pool() -> sqlx::PgPool {
 }
 
 fn supplier(contracts: &[ibapi::contracts::Contract]) -> Arc<BacktestClient> {
+    let config = BacktestConfig::new(100_000.0).contracts(contracts.to_vec());
     Arc::new(BacktestClient::new(
         Arc::new(BacktestClock::new()),
+        rt().handle().clone(),
         lazy_pool(),
-        contracts,
+        &config,
     ))
 }
 

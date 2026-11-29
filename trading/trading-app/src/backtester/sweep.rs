@@ -94,7 +94,7 @@ pub fn run_one_backtest(
         .ok_or_else(|| format!("Unknown strategy '{name}'"))?;
     // Build the light execution surface (clock/prices/consolidator) — shared
     // with BacktestContext::build, avoids the OrderStore::open() file contention.
-    let light = crate::backtester::setup::context::build_light_context(pool, config);
+    let light = crate::backtester::setup::context::build_light_context(pool, config, handle.clone());
     // Set the bar cache, warm up, trim to post-warm-up, run_with_bars, clear
     // — all in one helper (shared with the single route).
     let (equity, state) =

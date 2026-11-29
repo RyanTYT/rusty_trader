@@ -40,7 +40,7 @@
 //! # Layout
 //! - `setup/` — config, contexts, clock, seed (constructed once per run).
 //! - `output/` — the equity curve and results.
-//! - `execution/` — broker, fill model, `OrderSubmitter`.
+//! - `execution/` — replay client, fill model, execution reports.
 //! - `oracle/` — price supplier and data loader.
 //! - `methods/` — `HistoricalReplay` and `InMemoryReplay`.
 //! - `sweep.rs` — `run_one_backtest`, shared with the optimizer crate.
@@ -54,7 +54,7 @@ pub mod output;
 pub mod setup;
 pub mod sweep;
 
-pub use execution::{BacktestBroker, BacktestClient, CommissionModel, OrderSubmitter};
+pub use execution::{BacktestClient, CommissionModel};
 pub use methods::{BacktestMethod, HistoricalReplay, InMemoryReplay};
 pub use output::equity::EquityCurve;
 pub use output::results::BacktestResults;
@@ -176,7 +176,7 @@ async fn run_single_route(
                 let pool_clone = pool.clone();
                 let handle_clone = handle.clone();
                 let (equity, state) = tokio::task::spawn_blocking(move || {
-                    let light = build_light_context(&pool_clone, &config_clone);
+                    let light = build_light_context(&pool_clone, &config_clone, handle_clone.clone());
                     InMemoryReplay.run_with_warm_up(
                         strategy,
                         bars_arc,
@@ -310,7 +310,7 @@ pub async fn run_multi_route(pool: PgPool, config: BacktestConfig) -> Result<(),
     let handle_clone = handle.clone();
     let seeds_clone = seeds.clone();
     let out = tokio::task::spawn_blocking(move || {
-        let light = build_light_context(&pool_clone, &config_clone);
+        let light = build_light_context(&pool_clone, &config_clone, handle_clone.clone());
         crate::backtester::methods::InMemoryReplay.run_multi_with_warm_up(
             strategies,
             seeds_clone,
@@ -380,8 +380,8 @@ pub async fn run_multi_route(pool: PgPool, config: BacktestConfig) -> Result<(),
 /// bar up to that instant, so the replay then starts at the first bar at or
 /// after it. The replay slice is trimmed at the deepest warm-up end.
 ///
-/// This lane is **not** pin-comparable with InMemory: `BacktestBroker` fills
-/// materialize at the current bar's close.
+/// This lane is **not** pin-comparable with InMemory: fills materialize at
+/// the current bar's close.
 ///
 /// # Errors
 /// Returns an error when there are no active strategies, when the period is
@@ -479,7 +479,7 @@ async fn run_multi_route_db(pool: PgPool, config: BacktestConfig) -> Result<(), 
         };
     let bar_times = bar_times?;
 
-    let light = build_light_context(&pool, &config);
+    let light = build_light_context(&pool, &config, handle.clone());
     let mut warm_ends = Vec::with_capacity(strategies.len());
     for (i, s) in strategies.iter_mut().enumerate() {
         #[cfg(feature = "backtest")]

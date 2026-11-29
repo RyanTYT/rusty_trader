@@ -39,7 +39,7 @@ use super::state::{
 };
 use crate::backtester::execution::{
     execution_report::synthetic_execution,
-    fill_model::{FillEval, MarketFillModel, commission, decide_fill},
+    fill_model::{FillEval, MarketFillModel, evaluate, fill_model_for_order},
 };
 use crate::backtester::setup::config::BacktestConfig;
 use crate::database::models::OpenStockOrdersFullKeys;
@@ -512,10 +512,12 @@ pub fn handle_bar_update_outcome_in_memory(
     }
 }
 
-/// Fill a single order in-memory: decide the fill (via `decide_fill`, the same
-/// pure logic the broker uses), compute the commission, + update
-/// `InMemoryState` (current positions, transactions, CASH:SGD with FX). No DB,
-/// no broker. Shared by both the `EmitOrders` + `PendingDbQuery` arms.
+/// Fill a single order in-memory: decide the fill with the same [`FillModel`]
+/// policy the client uses, compute the commission, and update `InMemoryState`
+/// (current positions, transactions, CASH:SGD with FX). No DB, no broker.
+/// Shared by both the `EmitOrders` + `PendingDbQuery` arms.
+///
+/// [`FillModel`]: crate::backtester::execution::fill_model::FillModel
 fn fill_order_in_memory<'a>(
     config: &BacktestConfig,
     strategy: Option<&'a mut StrategyEnum>,
@@ -543,16 +545,21 @@ fn fill_order_in_memory<'a>(
             .unwrap_or(1.0)
     };
 
-    // Decide the fill (same pure logic as the broker).
-    let fill = decide_fill(order, bar, config.slippage_bps);
-    if !fill.filled {
+    // Decide the fill with the same policy the client uses.
+    let mut model = fill_model_for_order(order, config.slippage_bps);
+    let FillEval::Fill { price: fill_price } = evaluate(&mut *model, bar) else {
         tracing::debug!(
             "InMemory fill_order: no fill for {} (limit not crossed or unsupported asset)",
             contract.symbol
         );
         return Ok(strategy);
-    }
-    let fees = commission(fill.fill_qty, fill.fill_price, config.commission_model);
+    };
+    let fill_qty = if matches!(order.action, ibapi::orders::Action::Buy) {
+        order.total_quantity
+    } else {
+        -order.total_quantity
+    };
+    let fees = config.commission_model.get_commission(fill_qty, fill_price);
 
     // ── §8 ROUTED SETTLEMENT (same seam as `fill_order_at_price`): a
     // routed order_ref ≠ the passing reconciler's state settles into the
@@ -565,15 +572,15 @@ fn fill_order_in_memory<'a>(
             primary_exchange: contract.primary_exchange.to_string(),
             currency: contract.currency.to_string(),
         };
-        tgt.update_current_additive(key.clone(), fill.fill_qty, fill.fill_price);
+        tgt.update_current_additive(key.clone(), fill_qty, fill_price);
         tgt.record_transaction(InMemoryTransaction {
             strategy: key.strategy.clone(),
             stock: key.stock.clone(),
             primary_exchange: key.primary_exchange.clone(),
             currency: key.currency.clone(),
             time: bar.get_time(),
-            price: fill.fill_price,
-            quantity: fill.fill_qty,
+            price: fill_price,
+            quantity: fill_qty,
             fees,
             action: format!("{:?}", order.action),
         });
@@ -584,14 +591,14 @@ fn fill_order_in_memory<'a>(
             &tgt.strategy_name,
             MailFill {
                 sym: key.stock.clone(),
-                qty: fill.fill_qty as i64,
-                px: fill.fill_price,
+                qty: fill_qty as i64,
+                px: fill_price,
                 date: bar.get_time().with_timezone(&New_York).date_naive(),
                 order_id: *order_id as i64,
                 oca_group: order.oca_group.clone(),
             },
         );
-        let cash_sgd_delta = -(fill.fill_qty * fill.fill_price + fees) * fx_rate;
+        let cash_sgd_delta = -(fill_qty * fill_price + fees) * fx_rate;
         let cash_key = PositionKey {
             strategy: tgt.strategy_name.clone(),
             stock: "CASH:SGD".to_string(),
@@ -607,8 +614,8 @@ fn fill_order_in_memory<'a>(
             Some(&tgt.strategy_name),
             &key.stock,
             &format!("{:?}", order.action),
-            fill.fill_qty,
-            fill.fill_price,
+            fill_qty,
+            fill_price,
             fees,
             fx_rate,
         );
@@ -623,7 +630,7 @@ fn fill_order_in_memory<'a>(
         primary_exchange: contract.primary_exchange.to_string(),
         currency: contract.currency.to_string(),
     };
-    state.update_current_additive(key.clone(), fill.fill_qty, fill.fill_price);
+    state.update_current_additive(key.clone(), fill_qty, fill_price);
 
     // Record the transaction.
     *order_id += 1;
@@ -633,8 +640,8 @@ fn fill_order_in_memory<'a>(
         primary_exchange: key.primary_exchange.clone(),
         currency: key.currency.clone(),
         time: bar.get_time(),
-        price: fill.fill_price,
-        quantity: fill.fill_qty,
+        price: fill_price,
+        quantity: fill_qty,
         fees,
         action: format!("{:?}", order.action),
     });
@@ -643,8 +650,8 @@ fn fill_order_in_memory<'a>(
             *order_id,
             contract,
             &order.action,
-            fill.fill_qty, // +buy / -sell, as decided by decide_fill
-            fill.fill_price,
+            fill_qty, // +buy / -sell, as decided by decide_fill
+            fill_price,
             bar.get_time(),
             &key.strategy,
         );
@@ -657,7 +664,7 @@ fn fill_order_in_memory<'a>(
     };
 
     // Settle CASH:SGD (with FX, same as the broker).
-    let cash_sgd_delta = -(fill.fill_qty * fill.fill_price + fees) * fx_rate;
+    let cash_sgd_delta = -(fill_qty * fill_price + fees) * fx_rate;
     let cash_key = PositionKey {
         strategy: state.strategy_name.clone(),
         stock: "CASH:SGD".to_string(),
@@ -670,8 +677,8 @@ fn fill_order_in_memory<'a>(
     //     "InMemory FILL bt-{order_id}: {} {:?} {} @ {} (fees {fees}), strat {}",
     //     contract.symbol,
     //     order.action,
-    //     fill.fill_qty,
-    //     fill.fill_price,
+    //     fill_qty,
+    //     fill_price,
     //     state.strategy_name,
     // );
     Ok(new_strategy)
@@ -1086,7 +1093,7 @@ fn fill_order_at_price<'a>(
     // Signed qty: the model's regulatory fees (SEC + FINRA TAF) are
     // sells-only and keyed off the sign — matching fill_order_in_memory,
     // the Db broker's settle_fill, and the python engine (thorough.py).
-    let fees = commission(signed_qty, fill_price, config.commission_model);
+    let fees = config.commission_model.get_commission(signed_qty, fill_price);
 
     // ── §8 ROUTED SETTLEMENT: when the fill router resolves `order_ref` to
     // a DIFFERENT strategy's account than the passing reconciler's, the
