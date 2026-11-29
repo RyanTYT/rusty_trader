@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod fake_client;
+pub mod fake_scheduler;
 pub mod scenario;
 
 use std::sync::OnceLock;
