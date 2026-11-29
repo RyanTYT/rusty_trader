@@ -14,8 +14,7 @@ use ibapi::{Client, contracts::Contract};
 use moka::sync::Cache;
 
 use crate::{
-    helpers::sync_timeout::timeout_panic,
-    market_data::consolidator::Consolidator,
+    helpers::sync_timeout::timeout_panic, market_data::consolidator::Consolidator,
     schedule::contract_scheduler::ContractScheduler,
 };
 
@@ -44,7 +43,16 @@ impl ContractBroker for Arc<Client> {
                 if validated_contracts.len() == 0 {
                     return None;
                 }
-                let contract = validated_contracts.into_iter().take(1).next().unwrap();
+                let contract = {
+                    let has_multiple_contract_matches = validated_contracts.len() > 1;
+                    let contract = validated_contracts.into_iter().take(1).next().unwrap();
+                    if has_multiple_contract_matches {
+                        tracing::warn!(
+                            "Got multiple contract definition when getting contract details for: {contract:?}"
+                        );
+                    }
+                    contract
+                };
                 return Some(contract);
             }
             Err(e) => {
@@ -61,7 +69,9 @@ impl ContractBroker for Arc<Client> {
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> ContractBroker for Consolidator<B, S> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> ContractBroker
+    for Consolidator<B, S>
+{
     /// Same as [`Consolidator::validate_contract`] with a 10 s timeout.
     fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
         #[cfg(feature = "backtest")]
@@ -87,7 +97,9 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync>
+    Consolidator<B, S>
+{
     /// Resolves a contract to its canonical form with an explicit timeout.
     ///
     /// Thin wrapper over [`Consolidator::get_contract_details`] returning only
