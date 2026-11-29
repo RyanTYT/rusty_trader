@@ -1,9 +1,9 @@
 //! Per-contract trading-hours schedules, answered from IBKR contract details.
 //!
-//! [`IbkrContractScheduler`] lazily fetches a contract's schedule on first use
-//! (one IBKR request, 10 s timeout) and keeps a queue of `[open, close]`
-//! intervals in UTC. Callers ask "is this contract trading now?" or "when do
-//! these contracts next become available/unavailable?".
+//! [`IbkrContractScheduler`] lazily asks a [`ContractBroker`] for a contract's
+//! schedule on first use and keeps a queue of `[open, close]` intervals in UTC.
+//! Callers ask "is this contract trading now?" or "when do these contracts next
+//! become available/unavailable?".
 //!
 //! The IBKR gateway must have "Expose whole trading schedule to API" enabled;
 //! otherwise only today's hours are returned and the queue drains rapidly.
@@ -13,13 +13,12 @@ use std::{
     collections::{HashMap, VecDeque},
     str::FromStr,
     sync::{Arc, atomic::AtomicBool},
-    time::Duration,
 };
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use ibapi::{Client, prelude::Contract};
 
-use crate::helpers::sync_timeout::timeout;
+use crate::broker::contract_broker::ContractBroker;
 
 // #[derive(Debug, Clone)]
 // pub struct TradingHours {
@@ -76,8 +75,8 @@ pub struct Interval {
 /// spin lock; the queue lives behind `UnsafeCell` and is only touched by the
 /// lock holder.
 #[derive(Debug)]
-pub struct IbkrContractScheduler {
-    client: Arc<Client>,
+pub struct IbkrContractScheduler<C: ContractBroker + Send + Sync = Arc<Client>> {
+    client: C,
     is_under_editing: Arc<HashMap<i32, AtomicBool>>,
     // Contract id -> Schedule
     schedules: Arc<HashMap<i32, UnsafeCell<VecDeque<Interval>>>>,
@@ -87,12 +86,12 @@ pub struct IbkrContractScheduler {
 // `is_under_editing` flag (acquired with a CAS spin loop, released by an RAII
 // guard). The maps themselves are only mutated while `&mut self` is held and
 // no clones exist (`Arc::get_mut` asserts that).
-unsafe impl Send for IbkrContractScheduler {}
-unsafe impl Sync for IbkrContractScheduler {}
+unsafe impl<C: ContractBroker + Send + Sync> Send for IbkrContractScheduler<C> {}
+unsafe impl<C: ContractBroker + Send + Sync> Sync for IbkrContractScheduler<C> {}
 
-impl IbkrContractScheduler {
-    /// Empty scheduler bound to an IBKR client; schedules are added explicitly.
-    pub fn new(client: Arc<Client>) -> Self {
+impl<C: ContractBroker + Send + Sync> IbkrContractScheduler<C> {
+    /// Empty scheduler bound to a broker; schedules are added explicitly.
+    pub fn new(client: C) -> Self {
         Self {
             client,
             is_under_editing: Arc::new(HashMap::new()),
@@ -105,111 +104,89 @@ impl IbkrContractScheduler {
         self.schedules.contains_key(&contract.contract_id)
     }
 
-    /// Ask IBKR for the contract's hours and convert them to UTC intervals.
+    /// Asks the broker for the contract's details and converts its hours to UTC
+    /// intervals.
     ///
     /// Prefers `liquid_hours` when present, else `trading_hours`; skips empty
-    /// entries and `:CLOSED` days; parses `YYYYMMDD:HHMM` in the contract's
-    /// timezone.
+    /// entries and `:CLOSED` days; parses `YYYYMMDD:HHMM` in the contract's timezone.
     ///
     /// # Errors
     ///
-    /// The 10 s details request times out, the timezone id is unknown, or a day
+    /// The broker returns no details, the timezone id is unknown, or a day
     /// string cannot be parsed.
-    ///
-    /// # Panics
-    ///
-    /// IBKR returned no contract details (`.first().unwrap()`).
     fn fetch_schedule(&self, contract: &Contract) -> Result<VecDeque<Interval>, String> {
-        let client = self.client.clone();
-        let cloned_contract = contract.clone();
-        match timeout(Duration::from_secs(10), move || {
-            client.contract_details(&cloned_contract)
-        }) {
-            Ok(all_contract_details) => {
-                let contract_details = {
-                    if all_contract_details.is_empty() {
-                        tracing::error!("No contracts found matching contract: {contract:?}");
-                    }
-                    if all_contract_details.len() > 1 {
-                        tracing::warn!(
-                            "Multiple contract definitions found! Defaulting to first definition received"
-                        );
-                    }
-                    all_contract_details.first().unwrap()
-                };
-                let tz = {
-                    let tz_res = chrono_tz::Tz::from_str(&contract_details.time_zone_id);
-                    if let Err(e) = tz_res {
-                        return Err(format!("Counldn't convert time_zone_id to string: {e:?}"));
-                    }
-                    tz_res.unwrap()
-                };
+        let contract_details = self
+            .client
+            .get_contract_details(contract.clone())
+            .ok_or_else(|| format!("No contract details returned for {contract:?}"))?;
+        let tz = {
+            let tz_res = chrono_tz::Tz::from_str(&contract_details.time_zone_id);
+            if let Err(e) = tz_res {
+                return Err(format!("Counldn't convert time_zone_id to string: {e:?}"));
+            }
+            tz_res.unwrap()
+        };
 
-                let mut schedule = VecDeque::new();
-                let trading_hours = {
-                    if contract_details.liquid_hours.is_empty() {
-                        &contract_details.trading_hours
-                    } else {
-                        &contract_details.liquid_hours
-                    }
-                };
-                tracing::info!("Received: {trading_hours:?}");
-                for day in trading_hours {
-                    // there are empty strings at beginning sometimes for some reason, wtf ibkr
-                    if day.is_empty() {
-                        continue;
-                    }
+        let mut schedule = VecDeque::new();
+        let trading_hours = {
+            if contract_details.liquid_hours.is_empty() {
+                &contract_details.trading_hours
+            } else {
+                &contract_details.liquid_hours
+            }
+        };
+        tracing::info!("Received: {trading_hours:?}");
+        for day in trading_hours {
+            // there are empty strings at beginning sometimes for some reason, wtf ibkr
+            if day.is_empty() {
+                continue;
+            }
 
-                    if day.contains("-") {
-                        let split_dt = day.split_once("-");
-                        if let None = split_dt {
+            if day.contains("-") {
+                let split_dt = day.split_once("-");
+                if let None = split_dt {
+                    return Err(format!(
+                        "Couldn't split dt string in schedule by -: {day:?}"
+                    ));
+                }
+                let (open_dt, close_dt) = split_dt.unwrap();
+                let open_formatted = {
+                    let dt = NaiveDateTime::parse_from_str(&open_dt, "%Y%m%d:%H%M");
+                    match dt {
+                        Ok(dt) => dt,
+                        Err(e) => {
                             return Err(format!(
-                                "Couldn't split dt string in schedule by -: {day:?}"
+                                "Failed to parse opening datetime {open_dt:?}: {e:?}"
                             ));
                         }
-                        let (open_dt, close_dt) = split_dt.unwrap();
-                        let open_formatted = {
-                            let dt = NaiveDateTime::parse_from_str(&open_dt, "%Y%m%d:%H%M");
-                            match dt {
-                                Ok(dt) => dt,
-                                Err(e) => {
-                                    return Err(format!(
-                                        "Failed to parse opening datetime {open_dt:?}: {e:?}"
-                                    ));
-                                }
-                            }
-                        };
-                        let close_formatted = {
-                            let dt = NaiveDateTime::parse_from_str(&close_dt, "%Y%m%d:%H%M");
-                            match dt {
-                                Ok(dt) => dt,
-                                Err(e) => {
-                                    return Err(format!(
-                                        "Failed to parse opening datetime {open_dt:?}: {e:?}"
-                                    ));
-                                }
-                            }
-                        };
-                        let (open, close) = (
-                            open_formatted.and_local_timezone(tz).unwrap(),
-                            close_formatted.and_local_timezone(tz).unwrap(),
-                        );
-                        schedule.push_back(Interval {
-                            open: open.timestamp(),
-                            close: close.timestamp(),
-                        });
-                    } else if day.contains(":CLOSED") {
-                    } else {
-                        tracing::warn!(
-                            "Pattern for days returned in contract details not found: {day:?}"
-                        )
                     }
-                }
-
-                Ok(schedule)
+                };
+                let close_formatted = {
+                    let dt = NaiveDateTime::parse_from_str(&close_dt, "%Y%m%d:%H%M");
+                    match dt {
+                        Ok(dt) => dt,
+                        Err(e) => {
+                            return Err(format!(
+                                "Failed to parse closing datetime {close_dt:?}: {e:?}"
+                            ));
+                        }
+                    }
+                };
+                let (open, close) = (
+                    open_formatted.and_local_timezone(tz).unwrap(),
+                    close_formatted.and_local_timezone(tz).unwrap(),
+                );
+                schedule.push_back(Interval {
+                    open: open.timestamp(),
+                    close: close.timestamp(),
+                });
+            } else if day.contains(":CLOSED") {
+            } else {
+                tracing::warn!("Pattern for days returned in contract details not found: {day:?}")
             }
-            Err(_) => return Err("Request for contract details to IBKR timed out!".to_string()),
         }
+
+        Ok(schedule)
     }
 
     /// Fetch and store the schedule when it is still empty.
@@ -369,7 +346,7 @@ impl IbkrContractScheduler {
 
 /// must set option in global config api settings to return 1 month of trading hours
 /// option: 'Expose whole trading schedule to api ...'
-impl ContractScheduler for IbkrContractScheduler {
+impl<C: ContractBroker + Send + Sync> ContractScheduler for IbkrContractScheduler<C> {
     fn add_schedule(&mut self, contract: &Contract) -> Result<(), String> {
         if self.schedules.contains_key(&contract.contract_id) {
             return Ok(());
@@ -441,7 +418,7 @@ impl ContractScheduler for IbkrContractScheduler {
     /// returns current time if no contracts being traded currently
     fn get_next_latest_unavailable_data<'a>(
         &self,
-        contracts: impl IntoIterator<Item = &'a Contract>
+        contracts: impl IntoIterator<Item = &'a Contract>,
     ) -> Result<DateTime<Utc>, String> {
         let mut latest_time = Utc::now().timestamp();
         for contract in contracts {
@@ -459,7 +436,7 @@ impl ContractScheduler for IbkrContractScheduler {
 
     fn get_next_earliest_available_data<'a>(
         &self,
-        contracts: impl IntoIterator<Item = &'a Contract>
+        contracts: impl IntoIterator<Item = &'a Contract>,
     ) -> Result<DateTime<Utc>, String> {
         let mut earliest_time = i64::MAX;
         for contract in contracts {
@@ -471,7 +448,7 @@ impl ContractScheduler for IbkrContractScheduler {
             earliest_time = earliest_time.min(interval.open);
         }
         Ok(DateTime::from_timestamp(earliest_time, 0).expect(
-            "Expected Datetime utc to be constructible from get_next_latest_unavailable_data",
+            "Expected Datetime utc to be constructible from get_next_earliest_available_data",
         ))
     }
 }
