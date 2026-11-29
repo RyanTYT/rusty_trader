@@ -92,6 +92,13 @@ struct PendingFill {
     model: Box<dyn FillModel>,
 }
 
+/// The replay lane's [`Consolidator`]: the core facade bound to the replay
+/// client instead of the live `ibapi::Client`.
+///
+/// [`Consolidator`]: crate::market_data::consolidator::Consolidator
+pub type BacktestConsolidator =
+    crate::market_data::consolidator::Consolidator<Arc<BacktestClient>>;
+
 /// Point-in-time broker used by every backtest method.
 ///
 /// Resolution order in [`BacktestClient::get_current_price`]:

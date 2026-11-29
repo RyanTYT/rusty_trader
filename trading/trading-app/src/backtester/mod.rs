@@ -54,7 +54,7 @@ pub mod output;
 pub mod setup;
 pub mod sweep;
 
-pub use execution::{BacktestClient, CommissionModel};
+pub use execution::{BacktestClient, BacktestConsolidator, CommissionModel};
 pub use methods::{BacktestMethod, HistoricalReplay, InMemoryReplay};
 pub use output::equity::EquityCurve;
 pub use output::results::BacktestResults;

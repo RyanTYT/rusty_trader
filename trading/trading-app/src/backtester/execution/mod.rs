@@ -13,5 +13,5 @@ pub mod client;
 pub mod execution_report;
 pub mod fill_model;
 
-pub use client::BacktestClient;
+pub use client::{BacktestClient, BacktestConsolidator};
 pub use fill_model::CommissionModel;
