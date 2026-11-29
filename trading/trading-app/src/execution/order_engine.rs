@@ -734,7 +734,15 @@ impl OrderEngine {
                         }
                     );
 
-                    for batch in fx_plan.order_batches {
+                    // The backtest FX router settles on submit, so a flip reaches the
+                    // executor as a separate close and open in the same bar; net them so
+                    // one bar books one fill per contract, as the in-memory lane does.
+                    #[cfg(feature = "backtest")]
+                    let order_batches = merge_flip_batches(fx_plan.order_batches);
+                    #[cfg(not(feature = "backtest"))]
+                    let order_batches = fx_plan.order_batches;
+
+                    for batch in order_batches {
                         let pool = self.pool.clone();
                         let weak_client_cloned = weak_client.clone();
                         let orders: VecDeque<OrderIBKR> = batch.into();
@@ -753,6 +761,18 @@ impl OrderEngine {
                         };
                     }
 
+                    // Park before submitting: a fill can be synchronous (the
+                    // backtest FX router settles on submit and releases).
+                    if !fx_plan.parked_orders.is_empty() {
+                        if let Err(e) = order_store
+                            .insert_or_update_orders(&strategy_name_orig, &fx_plan.parked_orders)
+                        {
+                            tracing::error!(
+                                "Failed to park orders in order_store in handle_bar_update_outcome: {e:?}"
+                            );
+                        };
+                    }
+
                     // Standalone FX conversions: submitted directly, never as a
                     // strategy head, so they cannot trigger the book-wide
                     // cancel/resize logic.
@@ -763,16 +783,6 @@ impl OrderEngine {
                             weak_client,
                             std::iter::once(order),
                         );
-                    }
-
-                    if !fx_plan.parked_orders.is_empty() {
-                        if let Err(e) = order_store
-                            .insert_or_update_orders(&strategy_name_orig, &fx_plan.parked_orders)
-                        {
-                            tracing::error!(
-                                "Failed to park orders in order_store in handle_bar_update_outcome: {e:?}"
-                            );
-                        };
                     }
                 }
             }
@@ -1029,4 +1039,27 @@ pub fn requires_reconciliation(
 
         if diff == 0.0 { false } else { true }
     })
+}
+
+/// Nets a same-bar close and open of one contract into a single order.
+///
+/// Only single-order batches with identical contract and action are merged; bracket
+/// batches (head plus FX legs) are left untouched.
+#[cfg(feature = "backtest")]
+fn merge_flip_batches(batches: Vec<Vec<OrderIBKR>>) -> Vec<Vec<OrderIBKR>> {
+    let mut merged: Vec<Vec<OrderIBKR>> = Vec::with_capacity(batches.len());
+    for batch in batches {
+        if batch.len() == 1 {
+            if let Some(existing) = merged.iter_mut().find(|entry| {
+                entry.len() == 1
+                    && entry[0].contract == batch[0].contract
+                    && entry[0].order.action == batch[0].order.action
+            }) {
+                existing[0].order.total_quantity += batch[0].order.total_quantity;
+                continue;
+            }
+        }
+        merged.push(batch);
+    }
+    merged
 }

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use chrono::{Duration, TimeZone, Utc};
 use ibapi::orders::{Action, Order};
 use trading_app::backtester::execution::fill_model::{
-    CommissionModel, FillModel, LimitFillModel, MarketFillModel,
+    CommissionModel, FillModel, LimitFillModel, MarketFillModel, forex_commission,
 };
 use trading_app::backtester::methods::in_memory::bar_cache::BarCache;
 use trading_app::backtester::methods::in_memory::bracket::{
@@ -827,7 +827,9 @@ fn pending_db_query_fills_the_target_delta_at_the_close_plus_fees() {
         100.0
     );
     let fees = CommissionModel::Tiered.get_commission(10.0, 100.0);
-    let expected_cash = 10_000.0 - (10.0 * 100.0 + fees) * 1.35;
+    // The first USD purchase also pays IBKR's spot-currency commission.
+    let fx_fee = forex_commission(10.0 * 100.0) * 1.35;
+    let expected_cash = 10_000.0 - (10.0 * 100.0 + fees) * 1.35 - fx_fee;
     assert_close(state.current_qty(&cash_key()), expected_cash, 1e-9);
 
     let txns = state.transactions.read().unwrap();
@@ -1094,8 +1096,10 @@ fn limit_entry_rests_then_fills_and_arms_the_oca_exits() {
 
     let buy_fees = CommissionModel::Tiered.get_commission(10.0, 90.0);
     let sell_fees = CommissionModel::Tiered.get_commission(-10.0, 77.0);
+    // The first USD purchase also pays IBKR's spot-currency commission.
+    let fx_fee = forex_commission(10.0 * 90.0) * 1.35;
     let expected_cash =
-        10_000.0 - (10.0 * 90.0 + buy_fees) * 1.35 + (10.0 * 77.0 - sell_fees) * 1.35;
+        10_000.0 - (10.0 * 90.0 + buy_fees) * 1.35 + (10.0 * 77.0 - sell_fees) * 1.35 - fx_fee;
     assert_close(state.current_qty(&cash_key()), expected_cash, 1e-9);
 }
 
@@ -1211,7 +1215,9 @@ fn pooled_order_fills_settle_into_the_owning_account_and_mailbox() {
     };
     assert_eq!(owner.current_qty(&owner_key), 3.0);
     let fees = CommissionModel::Tiered.get_commission(3.0, 100.0);
-    let expected_owner_cash = 5_000.0 - (3.0 * 100.0 + fees) * 1.35;
+    // The first USD purchase also pays IBKR's spot-currency commission.
+    let fx_fee = forex_commission(3.0 * 100.0) * 1.35;
+    let expected_owner_cash = 5_000.0 - (3.0 * 100.0 + fees) * 1.35 - fx_fee;
     let owner_cash = PositionKey {
         strategy: "owner".to_string(),
         stock: "CASH:SGD".to_string(),

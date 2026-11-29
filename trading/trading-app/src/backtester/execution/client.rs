@@ -681,9 +681,13 @@ impl BacktestClient {
         let quote = contract.currency.to_string();
         let fees = forex_commission((fill_qty * fill_price).abs());
         let fees_decimal = Decimal::from_f64(fees).unwrap_or(Decimal::ZERO);
+        // IBKR bills the conversion in the account's base currency (SGD); the
+        // rate quotes SGD per unit of `quote`, so invert it for USD.
+        let fees_sgd = if quote == "SGD" { fees } else { fees / fill_price };
         let counter_qty = -(fill_qty * fill_price);
+        let base_delta = fill_qty - fees_sgd;
         if base == "SGD" {
-            self.cash.fetch_add(fill_qty, Ordering::Release);
+            self.cash.fetch_add(base_delta, Ordering::Release);
         }
         tracing::info!(
             "BacktestClient FX FILL bt-{order_id}: {} {} {} @ {} (fees {}), strat {}",
@@ -720,7 +724,7 @@ impl BacktestClient {
             {
                 tracing::error!("BacktestClient: write FX transaction failed: {e:?}");
             }
-            for (cash, delta) in [(base, fill_qty), (quote, counter_qty)] {
+            for (cash, delta) in [(base, base_delta), (quote, counter_qty)] {
                 let mut db = crate::database::db::DbDirect::connect(&pool);
                 let mut cp_crud = db.current_positions(&AssetType::Stock);
                 let pk = CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {

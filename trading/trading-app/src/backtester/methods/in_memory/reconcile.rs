@@ -39,7 +39,7 @@ use super::state::{
 };
 use crate::backtester::execution::{
     execution_report::synthetic_execution,
-    fill_model::{FillEval, MarketFillModel, evaluate, fill_model_for_order},
+    fill_model::{FillEval, MarketFillModel, evaluate, fill_model_for_order, forex_commission},
 };
 use crate::backtester::setup::config::BacktestConfig;
 use crate::database::models::OpenStockOrdersFullKeys;
@@ -512,6 +512,54 @@ pub fn handle_bar_update_outcome_in_memory(
     }
 }
 
+/// IBKR's spot-currency commission for the funding conversion behind a
+/// foreign-currency buy, in SGD, charged once per instrument.
+///
+/// The DB lane converts by selling SGD (an `FX:` order) and pays
+/// [`forex_commission`] on it. The in-memory lane converts inside each fill and
+/// books no FX row, so this charges the same commission on the first purchase
+/// of each foreign contract — one charge per funded batch, matching the DB
+/// lane's one conversion per batch.
+fn fx_funding_fee_sgd(
+    state: &InMemoryState,
+    contract: &Contract,
+    fill_qty: f64,
+    fill_price: f64,
+    fx_rate: f64,
+) -> f64 {
+    if fill_qty <= 0.0 || contract.currency.to_string() == "SGD" {
+        return 0.0;
+    }
+    let mut funded = state
+        .fx_funded
+        .lock()
+        .expect("InMemoryState fx_funded poisoned");
+    // The DB lane funds every parked buy of the first rebalance in one go; the
+    // in-memory lane converts per fill, so it charges the whole target set on
+    // the first foreign purchase to keep the two cash paths equal.
+    let targets = state
+        .target_positions
+        .read()
+        .expect("InMemoryState target_positions poisoned");
+    let mut fee_usd = 0.0;
+    let mut charged = false;
+    for (key, pos) in targets.iter() {
+        if key.currency == "SGD" || pos.quantity == 0.0 {
+            continue;
+        }
+        if funded.insert(key.stock.clone()) {
+            fee_usd += forex_commission(pos.quantity.abs() * fill_price);
+            charged = true;
+        }
+    }
+    // No target (a deferred fill after the target moved, or a pooled fill on
+    // behalf of another sleeve): fund the instrument itself.
+    if !charged && funded.insert(get_local_symbol(contract)) {
+        fee_usd = forex_commission(fill_qty * fill_price);
+    }
+    fee_usd * fx_rate
+}
+
 /// Fill a single order in-memory: decide the fill with the same [`FillModel`]
 /// policy the client uses, compute the commission, and update `InMemoryState`
 /// (current positions, transactions, CASH:SGD with FX). No DB, no broker.
@@ -598,7 +646,8 @@ fn fill_order_in_memory<'a>(
                 oca_group: order.oca_group.clone(),
             },
         );
-        let cash_sgd_delta = -(fill_qty * fill_price + fees) * fx_rate;
+        let fx_fee_sgd = fx_funding_fee_sgd(&tgt, contract, fill_qty, fill_price, fx_rate);
+        let cash_sgd_delta = -(fill_qty * fill_price + fees) * fx_rate - fx_fee_sgd;
         let cash_key = PositionKey {
             strategy: tgt.strategy_name.clone(),
             stock: "CASH:SGD".to_string(),
@@ -664,7 +713,8 @@ fn fill_order_in_memory<'a>(
     };
 
     // Settle CASH:SGD (with FX, same as the broker).
-    let cash_sgd_delta = -(fill_qty * fill_price + fees) * fx_rate;
+    let fx_fee_sgd = fx_funding_fee_sgd(state, contract, fill_qty, fill_price, fx_rate);
+    let cash_sgd_delta = -(fill_qty * fill_price + fees) * fx_rate - fx_fee_sgd;
     let cash_key = PositionKey {
         strategy: state.strategy_name.clone(),
         stock: "CASH:SGD".to_string(),
@@ -1094,6 +1144,7 @@ fn fill_order_at_price<'a>(
     // sells-only and keyed off the sign — matching fill_order_in_memory,
     // the Db broker's settle_fill, and the python engine (thorough.py).
     let fees = config.commission_model.get_commission(signed_qty, fill_price);
+    let fx_fee_sgd = fx_funding_fee_sgd(state, contract, signed_qty, fill_price, fx_rate);
 
     // ── §8 ROUTED SETTLEMENT: when the fill router resolves `order_ref` to
     // a DIFFERENT strategy's account than the passing reconciler's, the
@@ -1154,7 +1205,7 @@ fn fill_order_at_price<'a>(
             });
             // Fees are booked in the contract's currency — convert to SGD like the
             // notional (fee×fx; matches fill_order_in_memory + the Db broker settle).
-            cash.quantity -= sgd_value + fees * fx_rate;
+            cash.quantity -= sgd_value + fees * fx_rate + fx_fee_sgd;
         }
         super::diag::diag_fill(
             bar_time.timestamp_millis(),
@@ -1240,7 +1291,7 @@ fn fill_order_at_price<'a>(
         });
         // Fees are booked in the contract's currency — convert to SGD like the
         // notional (fee×fx; matches fill_order_in_memory + the Db broker settle).
-        cash.quantity -= sgd_value + fees * fx_rate;
+        cash.quantity -= sgd_value + fees * fx_rate + fx_fee_sgd;
     }
 
     *order_id += 1;

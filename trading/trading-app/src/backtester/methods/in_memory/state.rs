@@ -8,8 +8,8 @@
 //! cross into `spawn_blocking` — hence `RwLock` (uncontended, like the broker).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
 
@@ -78,6 +78,9 @@ pub struct InMemoryState {
     pub strategy_name: String,
     /// Limit/stop intents waiting for a bar (see [`RestingOrder`]).
     pub resting_orders: RwLock<Vec<RestingOrder>>,
+    /// Foreign-currency instruments whose funding conversion has been charged
+    /// (see `fx_funding_fee_sgd` in the reconcile module).
+    pub fx_funded: Mutex<HashSet<String>>,
 }
 
 impl InMemoryState {
@@ -105,6 +108,7 @@ impl InMemoryState {
             transactions: RwLock::new(Vec::new()),
             strategy_name,
             resting_orders: RwLock::new(Vec::new()),
+            fx_funded: Mutex::new(HashSet::new()),
         }
     }
 
