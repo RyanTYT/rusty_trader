@@ -38,6 +38,16 @@ use crate::schedule::contract_scheduler::ContractScheduler;
 /// bars in a row.
 const STALE_AFTER: Duration = Duration::from_secs(60);
 
+/// Whether a silent subscription should be recreated.
+///
+/// Only an in-session subscription can be stale: outside trading hours silence
+/// is expected, so the existing subscription is kept instead of being dropped
+/// and recreated on every poll. The comparison is strict, so a bar exactly
+/// [`STALE_AFTER`] old is still considered live.
+fn should_resubscribe(now: i64, last_seen: i64, trading: bool) -> bool {
+    trading && now - last_seen > STALE_AFTER.as_secs() as i64
+}
+
 /// Streams realtime bars for one contract.
 ///
 /// The returned iterator is non-blocking and is meant to be polled in a loop by
@@ -95,7 +105,7 @@ impl MarketDataFeed for Arc<Client> {
 
             let now = chrono::Utc::now().timestamp();
             let trading = schedule.is_trading(&contract).unwrap_or(true);
-            if trading && now - last_seen > STALE_AFTER.as_secs() as i64 {
+            if should_resubscribe(now, last_seen, trading) {
                 // Drop first: Subscription::drop cancels the IBKR request.
                 subscription = None;
                 last_seen = now;
@@ -135,5 +145,34 @@ impl MarketDataFeed for Arc<Client> {
             }
             None
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STALE_AFTER, should_resubscribe};
+
+    #[test]
+    fn a_fresh_subscription_is_left_alone() {
+        assert!(!should_resubscribe(1_000, 1_000, true));
+        assert!(!should_resubscribe(1_059, 1_000, true));
+    }
+
+    #[test]
+    fn the_boundary_is_strict() {
+        let stale_after = STALE_AFTER.as_secs() as i64;
+        assert!(!should_resubscribe(1_000 + stale_after, 1_000, true));
+        assert!(should_resubscribe(1_000 + stale_after + 1, 1_000, true));
+    }
+
+    #[test]
+    fn a_stale_subscription_is_recreated_only_during_a_session() {
+        assert!(should_resubscribe(100_000, 1_000, true));
+        assert!(!should_resubscribe(100_000, 1_000, false));
+    }
+
+    #[test]
+    fn a_clock_that_moves_backwards_is_not_stale() {
+        assert!(!should_resubscribe(900, 1_000, true));
     }
 }
