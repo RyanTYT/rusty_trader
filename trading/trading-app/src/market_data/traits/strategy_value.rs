@@ -41,6 +41,7 @@ use crate::{
     },
     helpers::memoise::AnyMemoized,
 };
+use crate::schedule::contract_scheduler::ContractScheduler;
 
 /// Reads a strategy's signed market value in SGD.
 pub trait GetStrategyValue {
@@ -56,7 +57,7 @@ pub trait GetStrategyValue {
     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
 }
 
-impl<B: crate::broker::data_broker::DataBroker> GetStrategyValue for Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> GetStrategyValue for Consolidator<B, S> {
     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String> {
         #[cfg(not(feature = "backtest"))]
         {
@@ -79,7 +80,7 @@ impl<B: crate::broker::data_broker::DataBroker> GetStrategyValue for Consolidato
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
     // Ignore Options contracts for this for the time being
     /// Live valuation body: reads the strategy's positions, then prices them.
     ///
@@ -408,7 +409,7 @@ impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
     /// Valuates the **whole fund** (all strategies' grouped positions) in SGD.
     ///
     /// Uses `get_all_pos_grouped` and the live `GetPrice` memoiser. Intended for
