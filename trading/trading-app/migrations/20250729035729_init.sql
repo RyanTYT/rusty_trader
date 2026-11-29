@@ -429,14 +429,24 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- Staged commissions: serialise fills and reports for the same execution id.
+CREATE OR REPLACE FUNCTION trading.lock_execution_commission()
+RETURNS TRIGGER AS $$
+BEGIN
+    -- One key per execution, held until this transaction commits or rolls back.
+    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.execution_id, 0));
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
 CREATE OR REPLACE FUNCTION trading.try_apply_commission_to_transaction()
 RETURNS TRIGGER AS $$
 BEGIN
-    -- Take the transaction row lock before deciding. If a fill for this execution
-    -- is being inserted concurrently, this waits for it to commit (the row is
-    -- locked by the uncommitted insert), then applies the fee to the committed row
-    -- instead of staging a commission that nobody will ever merge. A later
-    -- commission overwrites the earlier fee (last wins).
+    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.execution_id, 0));
+
+    -- The fill either already committed (a plain read would find it) or has not
+    -- started yet (it will find this row once it runs). A later commission
+    -- overwrites the earlier fee (last wins).
     PERFORM 1 FROM trading.stock_transactions
     WHERE execution_id = NEW.execution_id
     FOR UPDATE;
@@ -464,6 +474,14 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_apply_staged_commission_stocks
 AFTER INSERT ON trading.stock_transactions
 FOR EACH ROW EXECUTE FUNCTION trading.apply_staged_commission_stocks();
+
+CREATE TRIGGER trg_lock_execution_commission_stocks
+BEFORE INSERT ON trading.stock_transactions
+FOR EACH ROW EXECUTE FUNCTION trading.lock_execution_commission();
+
+CREATE TRIGGER trg_lock_execution_commission_options
+BEFORE INSERT ON trading.option_transactions
+FOR EACH ROW EXECUTE FUNCTION trading.lock_execution_commission();
 
 CREATE TRIGGER trg_apply_staged_commission_options
 AFTER INSERT ON trading.option_transactions
