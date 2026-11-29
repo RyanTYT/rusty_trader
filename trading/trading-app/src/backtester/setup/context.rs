@@ -1,9 +1,9 @@
 //! Shared execution surface for all backtest methods. Two shapes:
 //! - [`LightContext`] — clock + price supplier + consolidator. The pieces
 //!   every method needs. Used by the InMemory path (single + sweep) —
-//!   avoids constructing the broker/order_engine/order_store (which would
+//!   avoids constructing the order_engine/order_store (which would
 //!   open the [`OrderStore`](crate::execution::fx_backed_up_order) file + contend across parallel sweep backtests).
-//! - [`BacktestContext`] — the full execution surface (LightContext + broker,
+//! - [`BacktestContext`] — the full execution surface (LightContext +
 //!   order_engine, order_store, strategy). Used by the DB-backed
 //!   `HistoricalReplay` method only.
 //!
@@ -20,19 +20,18 @@ use crate::market_data::consolidator::Consolidator;
 use crate::market_data::feed::MarketDataHandler;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum, StrategyExecutor};
 
-use crate::backtester::execution::broker::BacktestBroker;
 use crate::backtester::execution::client::BacktestClient;
 use crate::backtester::setup::clock::BacktestClock;
 use crate::backtester::setup::config::BacktestConfig;
 
 /// The light execution surface — clock + replay client + consolidator. The
-/// pieces every backtest method needs; constructed without the broker /
-/// order_engine / order_store (so no `OrderStore::open()` file contention).
+/// pieces every backtest method needs; constructed without the order_engine /
+/// order_store (so no `OrderStore::open()` file contention).
 /// Used by the InMemory path (single route + sweep).
 pub struct LightContext {
     /// The replay clock; advanced to the current bar before each tick.
     pub clock: Arc<BacktestClock>,
-    /// Replay broker the consolidator reads through.
+    /// Replay client the consolidator reads through.
     pub client: Arc<BacktestClient>,
     /// Read facade wired to the oracle, with memoisation disabled.
     pub consolidator: Arc<Consolidator>,
@@ -46,12 +45,29 @@ pub struct LightContext {
 /// The consolidator is built with `new_for_backtest`, so no lookup is
 /// memoised: every price/value read reaches the oracle (and therefore the
 /// replayed history) instead of a cache that could hold a stale bar.
-pub fn build_light_context(pool: &PgPool, config: &BacktestConfig) -> LightContext {
+pub fn build_light_context(
+    pool: &PgPool,
+    config: &BacktestConfig,
+    handle: tokio::runtime::Handle,
+) -> LightContext {
+    build_light_context_with_store(pool, config, handle, None)
+}
+
+/// [`build_light_context`] plus an optional parked-order store for the client
+/// to release after an FX funding fill.
+fn build_light_context_with_store(
+    pool: &PgPool,
+    config: &BacktestConfig,
+    handle: tokio::runtime::Handle,
+    order_store: Option<Arc<OrderStore>>,
+) -> LightContext {
     let clock = Arc::new(BacktestClock::new());
-    let client = Arc::new(BacktestClient::new(
+    let client = Arc::new(BacktestClient::new_with_store(
         clock.clone(),
+        handle,
         pool.clone(),
-        &config.subscribed_contracts,
+        config,
+        order_store,
     ));
     let market_data_handler = MarketDataHandler::new(pool.clone());
     let consolidator = Arc::new(Consolidator::new_for_backtest(
@@ -66,11 +82,11 @@ pub fn build_light_context(pool: &PgPool, config: &BacktestConfig) -> LightConte
     }
 }
 
-/// The full execution surface — `LightContext` + broker + order_engine +
+/// The full execution surface — `LightContext` + order_engine +
 /// order_store + strategy. Used by the DB-backed `HistoricalReplay` method
-/// (which needs the broker/order_engine/order_store for real reconciliation).
+/// (which needs the order_engine/order_store for real reconciliation).
 pub struct BacktestContext {
-    /// Database pool used by the broker, engine and handlers.
+    /// Database pool used by the client, engine and handlers.
     pub pool: PgPool,
     /// Handle of the owning runtime; used for `block_on` and spawned writes.
     pub handle: tokio::runtime::Handle,
@@ -78,10 +94,8 @@ pub struct BacktestContext {
     pub config: BacktestConfig,
     /// The replay clock shared with the oracle.
     pub clock: Arc<BacktestClock>,
-    /// Replay broker.
+    /// Replay client; it also owns the simulated book and fill settlement.
     pub client: Arc<BacktestClient>,
-    /// The simulated broker that materializes fills.
-    pub broker: Arc<BacktestBroker>,
     /// Read facade over the oracle.
     pub consolidator: Arc<Consolidator>,
     /// Order engine used for placement/cancellation.
@@ -96,7 +110,7 @@ pub struct BacktestContext {
 
 impl BacktestContext {
     /// Construct the full execution surface. Reuses `build_light_context` for
-    /// the clock/client/consolidator, then adds the broker/order_engine/order_store.
+    /// the clock/client/consolidator, then adds the order_engine/order_store.
     ///
     /// # Panics
     /// Panics when the parked-order store cannot be opened — either
@@ -108,16 +122,15 @@ impl BacktestContext {
         handle: tokio::runtime::Handle,
         strategy: StrategyEnum,
     ) -> Self {
-        let light = build_light_context(&pool, &config);
-        let broker = Arc::new(BacktestBroker::new(
-            pool.clone(),
-            handle.clone(),
-            config.clone(),
-            light.client.clone(),
-        ));
-        let order_engine = OrderEngine::new(pool.clone(), handle.clone());
         let order_store =
             Arc::new(OrderStore::open().expect("Expected to open OrderStore for backtest"));
+        let light = build_light_context_with_store(
+            &pool,
+            &config,
+            handle.clone(),
+            Some(order_store.clone()),
+        );
+        let order_engine = OrderEngine::new(pool.clone(), handle.clone());
         let strategy_details = strategy.get_strategy_details();
         Self {
             pool,
@@ -125,7 +138,6 @@ impl BacktestContext {
             config,
             clock: light.clock,
             client: light.client,
-            broker,
             consolidator: light.consolidator,
             order_engine,
             order_store,

@@ -18,7 +18,6 @@ use std::sync::Arc;
 use ibapi::contracts::Contract;
 use sqlx::PgPool;
 
-use crate::backtester::execution::broker::BacktestBroker;
 use crate::backtester::execution::client::BacktestClient;
 use crate::backtester::setup::clock::BacktestClock;
 use crate::backtester::setup::config::BacktestConfig;
@@ -42,7 +41,7 @@ pub struct HistoricalReplay;
 impl BacktestMethod for HistoricalReplay {
     /// Replay the DB lane end to end: ensure the strategy row, load bars,
     /// warm up, trim to the post-warm-up window, then for each timestamp feed
-    /// the brokers and run every subscribed contract's bar through the real
+    /// the replayed bars and run every subscribed contract's bar through the real
     /// strategy + order engine before snapshotting equity.
     ///
     /// # Errors
@@ -120,7 +119,7 @@ impl BacktestMethod for HistoricalReplay {
         let trimmed = bars.split_off(split);
         let mut equity = EquityCurve::new();
         for bars_in_time in trimmed {
-            ctx.broker.begin_slot();
+            ctx.client.begin_slot();
             let mut this_time = None;
             for (opt_bar, contract) in bars_in_time
                 .iter()
@@ -136,8 +135,8 @@ impl BacktestMethod for HistoricalReplay {
                 ctx.clock.set(time);
                 let close = bar.get_price();
                 ctx.client.publish_close(&contract, close);
-                ctx.broker.publish_slot_bar(&contract, bar.clone());
-                ctx.broker.drain_parked_orders();
+                ctx.client.publish_slot_bar(&contract, bar.clone());
+                ctx.client.drain_parked_orders();
 
                 // --- REAL prod on_bar_update (the strategy signal logic) ---
                 let outcome = strategy
@@ -149,7 +148,7 @@ impl BacktestMethod for HistoricalReplay {
 
                 // --- REAL prod handle_bar_update_outcome (the reconciliation) ---
                 ctx.order_engine.handle_bar_update_outcome(
-                    &Arc::downgrade(&ctx.broker),
+                    &Arc::downgrade(&ctx.client),
                     &Arc::downgrade(&ctx.consolidator),
                     outcome,
                     &ctx.strategy_details,
@@ -157,14 +156,14 @@ impl BacktestMethod for HistoricalReplay {
                 );
                 // --- Strategy fill hooks ---
                 if ctx.strategy_details.hooks_execution {
-                    for execution_data in ctx.broker.take_execution_backlog() {
+                    for execution_data in ctx.client.take_execution_backlog() {
                         if let Err(e) = strategy.on_fill(execution_data) {
                             tracing::error!("on_fill error: {e:?}");
                         }
                     }
                 } else {
                     // drain - since push is ungated
-                    ctx.broker.take_execution_backlog();
+                    ctx.client.take_execution_backlog();
                 }
             }
             let sentinel_contract = Contract::sentinel();
@@ -176,20 +175,20 @@ impl BacktestMethod for HistoricalReplay {
                     crate::strategy::strategy::BarUpdateOutcome::NoAction
                 });
             ctx.order_engine.handle_bar_update_outcome(
-                &Arc::downgrade(&ctx.broker),
+                &Arc::downgrade(&ctx.client),
                 &Arc::downgrade(&ctx.consolidator),
                 outcome,
                 &ctx.strategy_details,
                 &ctx.order_store,
             );
             if ctx.strategy_details.hooks_execution {
-                for execution_data in ctx.broker.take_execution_backlog() {
+                for execution_data in ctx.client.take_execution_backlog() {
                     if let Err(e) = strategy.on_fill(execution_data) {
                         tracing::error!("on_fill error: {e:?}");
                     }
                 }
             } else {
-                ctx.broker.take_execution_backlog();
+                ctx.client.take_execution_backlog();
             }
 
             // 4. Equity snapshot.
@@ -215,7 +214,7 @@ impl BacktestMethod for HistoricalReplay {
 /// `run_multi` owns the sync replay loop. NO `InMemoryState` is installed
 /// anywhere — equity snapshots read the DB (`BacktestMode::Db` reads) and
 /// fills attribute to the owning strategy by construction (`order_ref` =
-/// strategy name keys every broker write).
+/// strategy name keys every client write).
 pub struct DbMultiContext {
     /// Shared configuration (capital, contracts, period).
     pub config: BacktestConfig,
@@ -223,13 +222,13 @@ pub struct DbMultiContext {
     pub pool: PgPool,
     /// Runtime used for the blocking DB calls in the replay loop.
     pub handle: tokio::runtime::Handle,
-    /// Clock read by the strategies and brokers.
+    /// Clock read by the strategies and the replay client.
     pub clock: Arc<BacktestClock>,
     /// Per-contract close cache shared by all strategies.
     pub client: Arc<BacktestClient>,
     /// Read facade used by the strategies.
     pub consolidator: Arc<Consolidator>,
-    /// Warmed strategies, one broker and one curve each.
+    /// Warmed strategies, one curve each.
     pub strategies: Vec<StrategyEnum>,
 }
 
@@ -250,11 +249,11 @@ impl HistoricalReplay {
     /// Run all strategies in ONE pass over the shared bar matrix, mirroring
     /// `run_multi_with_bars`' slot semantics (clock + close publish happen
     /// ONCE per bar before any strategy sees it) with the single-route
-    /// execution machinery (real `BacktestBroker` fills + fill hooks).
+    /// execution machinery (real simulated fills + fill hooks).
     ///
     /// Per timestamp:
     ///
-    /// 1. every broker begins a slot and receives every available bar; parked
+    /// 1. the client begins a slot and receives every available bar; parked
     ///    limit intents are drained immediately;
     /// 2. each bar is published to the clock/client once, then every strategy
     ///    sees it in turn and its outcome goes through [`OrderEngine`](crate::execution::order_engine);
@@ -288,19 +287,6 @@ impl HistoricalReplay {
             .map(|s| s.get_strategy_details())
             .collect();
 
-        // Per-strategy brokers (own cash / order-id / execution-backlog);
-        // ONE shared OrderStore + OrderEngine (matches live semantics).
-        let brokers: Vec<Arc<BacktestBroker>> = names
-            .iter()
-            .map(|_| {
-                Arc::new(BacktestBroker::new(
-                    ctx.pool.clone(),
-                    ctx.handle.clone(),
-                    ctx.config.clone(),
-                    ctx.client.clone(),
-                ))
-            })
-            .collect();
         let order_engine = OrderEngine::new(ctx.pool.clone(), ctx.handle.clone());
         let order_store =
             Arc::new(OrderStore::open().expect("Expected to open OrderStore for backtest"));
@@ -326,10 +312,8 @@ impl HistoricalReplay {
 
         for bars_in_time in bars {
             let mut this_time = None;
-            // Phase 1: feed every bar to the brokers
-            for broker in &brokers {
-                broker.begin_slot();
-            }
+            // Phase 1: feed every bar to the client
+            ctx.client.begin_slot();
             for (contract, opt_bar) in ctx
                 .config
                 .subscribed_contracts
@@ -341,15 +325,11 @@ impl HistoricalReplay {
                     None => continue,
                 };
                 this_time = Some(bar.get_time());
-                for broker in &brokers {
-                    broker.publish_slot_bar(&contract, bar.clone());
-                }
+                ctx.client.publish_slot_bar(&contract, bar.clone());
             }
 
             // Drain parked fill intents
-            for broker in &brokers {
-                broker.drain_parked_orders();
-            }
+            ctx.client.drain_parked_orders();
 
             // Phase 2 — interleaved, mirroring the in-memory runner
             for (contract, opt_bar) in ctx
@@ -373,14 +353,14 @@ impl HistoricalReplay {
                             crate::strategy::strategy::BarUpdateOutcome::NoAction
                         });
                     order_engine.handle_bar_update_outcome(
-                        &Arc::downgrade(&brokers[i]),
+                        &Arc::downgrade(&ctx.client),
                         &Arc::downgrade(&ctx.consolidator),
                         outcome,
                         &details[i],
                         &order_store,
                     );
                     if details[i].hooks_execution {
-                        for execution_data in brokers[i].take_execution_backlog() {
+                        for execution_data in ctx.client.take_execution_backlog() {
                             let owner = execution_data.execution.order_reference.as_str();
                             let owner_idx = match names.iter().position(|n| n.as_str() == owner) {
                                 Some(idx) => idx,
@@ -397,7 +377,7 @@ impl HistoricalReplay {
                             }
                         }
                     } else {
-                        brokers[i].take_execution_backlog();
+                        ctx.client.take_execution_backlog();
                     }
                 }
             }
@@ -413,14 +393,14 @@ impl HistoricalReplay {
                         crate::strategy::strategy::BarUpdateOutcome::NoAction
                     });
                 order_engine.handle_bar_update_outcome(
-                    &Arc::downgrade(&brokers[i]),
+                    &Arc::downgrade(&ctx.client),
                     &Arc::downgrade(&ctx.consolidator),
                     outcome,
                     &details[i],
                     &order_store,
                 );
                 if details[i].hooks_execution {
-                    for execution_data in brokers[i].take_execution_backlog() {
+                    for execution_data in ctx.client.take_execution_backlog() {
                         // Same fill-attribution rule as the per-pair block
                         // above: route by order_reference, not positionally.
                         let owner = execution_data.execution.order_reference.as_str();
@@ -439,7 +419,7 @@ impl HistoricalReplay {
                         }
                     }
                 } else {
-                    brokers[i].take_execution_backlog();
+                    ctx.client.take_execution_backlog();
                 }
             }
 
