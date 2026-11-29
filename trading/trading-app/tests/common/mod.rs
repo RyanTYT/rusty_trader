@@ -19,6 +19,13 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use trading_app::database::db::{DbConn, DbDirect, DbTxn, Exec};
 
+/// Serializes tests that build the process-wide order-update controller.
+///
+/// [`OrderUpdateStreamController`](trading_app::execution::order_update_stream::controller::OrderUpdateStreamController)
+/// refuses a second instance, so at most one test in a binary may drive it at a
+/// time, even though each test constructs and drops its own.
+pub static CONTROLLER: Mutex<()> = Mutex::const_new(());
+
 static TEST_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
