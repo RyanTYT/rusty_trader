@@ -134,7 +134,7 @@ pub trait PriceSupplier {
 }
 
 #[async_trait::async_trait]
-impl<B: crate::broker::data_broker::DataBroker> PriceSupplier for Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> PriceSupplier for Consolidator<B, S> {
     /// Live: cache → self-priced currency → memoised snapshot; backtest: delegate
     /// to the replay supplier.
     ///
@@ -336,7 +336,7 @@ pub enum PriceExtraction {
 // Price helpers
 // ---------------------------------------------------------------------------
 
-impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
     /// Derives the Yahoo Finance ticker symbol from an IBKR Contract.
     ///
     /// Yahoo Finance uses suffixed tickers to identify non-US exchanges:
@@ -659,7 +659,7 @@ where
 }
 
 #[cfg(not(feature = "backtest"))]
-impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
 
     /// Assumes that each day has 78 5-min bars
     /// - today exclusive: 1 refers to yesterday/most recent trading days
@@ -811,7 +811,7 @@ impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
 }
 
 #[cfg(not(feature = "backtest"))]
-impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
     /// Refreshes the contract's bars only if its newest bucket is behind the
     /// calendar's last available bar.
     ///

@@ -85,7 +85,7 @@ pub enum MemoisedConsolidatorFns {
 }
 
 /// Shared read facade over live market data, caches and the database.
-pub struct Consolidator<B: DataBroker = DefaultDataBroker> {
+pub struct Consolidator<B: DataBroker = DefaultDataBroker, S: ContractScheduler + Send + Sync = IbkrContractScheduler> {
     /// Pool used for bar reads and strategy-value computation.
     pub pool: PgPool,
     /// Owns the live subscription threads; shut down via [`Consolidator::async_drop`].
@@ -97,14 +97,18 @@ pub struct Consolidator<B: DataBroker = DefaultDataBroker> {
 
     /// Decides whether a contract is currently trading (live only).
     #[cfg(not(feature = "backtest"))]
-    pub(super) contract_scheduler: Arc<IbkrContractScheduler>,
+    pub(super) contract_scheduler: Arc<S>,
+
+    /// Keeps `S` in the type where no scheduler is stored.
+    #[cfg(feature = "backtest")]
+    _scheduler: std::marker::PhantomData<S>,
 
     /// Broker-side data capabilities: prices, historical bars, contract details.
     pub(crate) broker: B,
 }
 
 #[cfg(not(feature = "backtest"))]
-impl Consolidator<Arc<Client>> {
+impl<S: ContractScheduler + Send + Sync> Consolidator<Arc<Client>, S> {
     /// Stops market-data threads and disconnects the IBKR client.
     ///
     /// Prefer this over dropping: `Drop` disconnects but cannot await the
@@ -119,16 +123,16 @@ impl Consolidator<Arc<Client>> {
     }
 }
 
-impl<B: DataBroker> Drop for Consolidator<B> {
+impl<B: DataBroker, S: ContractScheduler + Send + Sync> Drop for Consolidator<B, S> {
     /// Best-effort disconnect when the consolidator is dropped outside
-    /// [`Consolidator::async_drop`]. Thread shutdown is not awaited here.
+    /// `Consolidator::async_drop`. Thread shutdown is not awaited here.
     fn drop(&mut self) {
         self.broker.disconnect();
     }
 }
 
 #[cfg(not(feature = "backtest"))]
-impl Consolidator<Arc<Client>> {
+impl<B: DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
     /// Builds the live consolidator and installs the memoised lookups.
     ///
     /// Memoiser keys:
@@ -142,9 +146,9 @@ impl Consolidator<Arc<Client>> {
     pub fn new(
         handle: tokio::runtime::Handle,
         pool: PgPool,
-        client: Arc<Client>,
+        broker: B,
         market_data_handler: MarketDataHandler,
-        contract_scheduler: Arc<IbkrContractScheduler>,
+        contract_scheduler: Arc<S>,
     ) -> Self {
         let price_ttl = Duration::from_mins(15);
         let ttl = Duration::from_secs(60);
@@ -154,7 +158,7 @@ impl Consolidator<Arc<Client>> {
             price_ttl,
             // I = (Contract, bool, Vec<String>, bool) — everything owned,
             // so it's Send + 'static and can go through the type-erased map.
-            |input: &(Arc<Client>, Contract, bool, Vec<String>, bool)| {
+            |input: &(B, Contract, bool, Vec<String>, bool)| {
                 let (_, contract, vwap, generic_ticks, is_second_try) = input;
                 (
                     HashContract::new(contract.clone()),
@@ -165,12 +169,12 @@ impl Consolidator<Arc<Client>> {
             },
             {
                 let handle = handle.clone();
-                move |input: &(Arc<Client>, Contract, bool, Vec<String>, bool)| {
-                    let (client, contract, vwap, generic_ticks, is_second_try) = input;
-                    let client_for_price = client.clone();
+                move |input: &(B, Contract, bool, Vec<String>, bool)| {
+                    let (broker, contract, vwap, generic_ticks, is_second_try) = input;
+                    let broker_for_price = broker.clone();
                     let ticks_refs: Vec<&str> = generic_ticks.iter().map(String::as_str).collect();
                     Self::_get_current_price(
-                        client_for_price,
+                        broker_for_price,
                         contract,
                         &handle,
                         *vwap,
@@ -181,8 +185,8 @@ impl Consolidator<Arc<Client>> {
             },
         )));
         memoisers.insert(MemoisedConsolidatorFns::GetPrice, get_price_fn.clone());
-        let (cloned_client, cloned_handle, cloned_pool) =
-            (client.clone(), handle.clone(), pool.clone());
+        let (cloned_broker, cloned_handle, cloned_pool) =
+            (broker.clone(), handle.clone(), pool.clone());
         memoisers.insert(
             MemoisedConsolidatorFns::GetStrategyValue,
             Arc::new(Box::new(Memoized::new(
@@ -192,7 +196,7 @@ impl Consolidator<Arc<Client>> {
                 |input: &String| input.clone(),
                 move |input: &String| {
                     Self::_get_strategy_sgd_value(
-                        &cloned_client,
+                        &cloned_broker,
                         &*get_price_fn,
                         &cloned_handle,
                         &cloned_pool,
@@ -204,7 +208,7 @@ impl Consolidator<Arc<Client>> {
 
         Self {
             pool: pool.clone(),
-            broker: client.clone(),
+            broker,
             market_data_handler: market_data_handler,
             // contract_coordinator: Arc::new(IbkrContractScheduler::new(client)),
             memoisers: Arc::new(memoisers),
@@ -243,6 +247,7 @@ impl Consolidator<Arc<crate::backtester::execution::client::BacktestClient>> {
                     .build(),
             ),
             broker,
+            _scheduler: std::marker::PhantomData,
         }
     }
 }

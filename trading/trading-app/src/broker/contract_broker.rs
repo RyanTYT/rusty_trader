@@ -13,7 +13,11 @@ use ibapi::contracts::ContractDetails;
 use ibapi::{Client, contracts::Contract};
 use moka::sync::Cache;
 
-use crate::{helpers::sync_timeout::timeout_panic, market_data::consolidator::Consolidator};
+use crate::{
+    helpers::sync_timeout::timeout_panic,
+    market_data::consolidator::Consolidator,
+    schedule::contract_scheduler::ContractScheduler,
+};
 
 /// Resolves a raw contract into the broker's canonical one.
 ///
@@ -57,7 +61,7 @@ impl ContractBroker for Arc<Client> {
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker> ContractBroker for Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> ContractBroker for Consolidator<B, S> {
     /// Same as [`Consolidator::validate_contract`] with a 10 s timeout.
     fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
         #[cfg(feature = "backtest")]
@@ -83,7 +87,7 @@ impl<B: crate::broker::data_broker::DataBroker> ContractBroker for Consolidator<
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
     /// Resolves a contract to its canonical form with an explicit timeout.
     ///
     /// Thin wrapper over [`Consolidator::get_contract_details`] returning only
