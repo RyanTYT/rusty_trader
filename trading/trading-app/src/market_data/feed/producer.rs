@@ -139,15 +139,17 @@ impl Drop for MarketDataProducer {
 /// the producer group (logged by [`MarketDataProducer::async_drop`]).
 pub fn begin_producer_thread_grouped<
     F,
+    S,
     const BUFFER_SIZE: usize,
     const MAX_NO_OF_CONSUMERS: usize,
 >(
     feed: F,
-    contract_scheduler: Arc<IbkrContractScheduler>,
+    contract_scheduler: Arc<S>,
     producers: Vec<IbkrBarProducer<BUFFER_SIZE, MAX_NO_OF_CONSUMERS>>,
 ) -> MarketDataProducer
 where
     F: MarketDataFeed + Clone + Send + 'static,
+    S: ContractScheduler + Send + Sync + 'static,
 {
     let is_alive = Arc::new(AtomicBool::new(true));
     let cloned_is_alive = is_alive.clone();

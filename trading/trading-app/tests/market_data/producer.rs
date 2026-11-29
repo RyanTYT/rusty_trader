@@ -11,10 +11,13 @@
 //!     `SpmcRingBuffer<Bar, CAP, NC>` the producer and consumers are built from
 //!     (src/market_data/handler.rs:188-198 is the production construction path).
 //!
+//! Covered through the harness: `begin_producer_thread_grouped`
+//! (src/market_data/feed/producer.rs:140) is driven end to end by
+//! `FakeClient` (feed) and `FakeScheduler` (hours) — bars queued on the fake
+//! arrive in ring order, a 200-bar burst is neither reordered nor dropped, and
+//! `async_drop` joins the thread.
+//!
 //! NOT covered — require a live `ibapi::Client` and/or a spawned thread:
-//!   - `begin_producer_thread_grouped` (src/market_data/producer.rs:77) — the
-//!     spawned closure immediately does `weak_client.upgrade()` (:92) and
-//!     `client.realtime_bars(..)` (:100); there is no client-free constructor.
 //!   - `align_and_prime_schedule_producers` (src/market_data/producer.rs:380)
 //!     — takes `&IbkrContractScheduler` (which needs `Arc<Client>`,
 //!     src/schedule/contract_scheduler.rs:60) and `&[(Subscription<Bar>, ...)]`,
@@ -47,7 +50,7 @@ use spmc_ring::ring_buffer::spmc_ring_buffer::{
 };
 use time::OffsetDateTime;
 use trading_app::market_data::feed::consumer::strategy_consumer::IbkrBarConsumer;
-use trading_app::market_data::feed::producer::IbkrBarProducer;
+use trading_app::market_data::feed::producer::{IbkrBarProducer, begin_producer_thread_grouped};
 
 const CAP: usize = 4;
 const NC: usize = 2;
@@ -126,6 +129,106 @@ fn producer_new_does_not_consume_ring_slots_twice() {
 }
 
 // ──────────────── producer → consumer delivery ────────────────
+
+#[tokio::test]
+async fn producer_group_delivers_feed_bars_into_the_ring() {
+    let ring = ring();
+    let contract = stock();
+    let feed = crate::common::fake_client::FakeClient::new();
+    feed.push_bar(&contract, px_bar(100, 101.0));
+    feed.push_bar(&contract, px_bar(105, 102.0));
+
+    let c = IbkrBarConsumer::<CAP, NC>::new(
+        contract.clone(),
+        WhatToShow::Trades,
+        consumer(&ring),
+    );
+    let mut group = begin_producer_thread_grouped(
+        feed,
+        Arc::new(crate::common::fake_scheduler::FakeScheduler::new()),
+        vec![IbkrBarProducer::<CAP, NC>::new(
+            contract,
+            WhatToShow::Trades,
+            producer(&ring),
+        )],
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut closes = Vec::new();
+    while closes.len() < 2 && std::time::Instant::now() < deadline {
+        if let Some(bar) = c.try_pop() {
+            closes.push(bar.close);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    group.async_drop().await;
+
+    assert_eq!(closes, vec![101.0, 102.0], "feed order is preserved");
+}
+
+/// A long burst of bars leaves the feed in order, with none dropped or
+/// duplicated while the consumer drains concurrently.
+#[tokio::test]
+async fn producer_group_delivers_a_fast_bar_sequence_in_order() {
+    const BIG: usize = 256;
+    let ring = Arc::new(SpmcRingBuffer::<Bar, BIG, NC>::new());
+    let contract = stock();
+    let feed = crate::common::fake_client::FakeClient::new();
+    let bars: Vec<Bar> = (0..200)
+        .map(|i| px_bar(1_000 + i as i64, 100.0 + i as f64))
+        .collect();
+    for bar in &bars {
+        feed.push_bar(&contract, bar.clone());
+    }
+
+    let c = IbkrBarConsumer::<BIG, NC>::new(
+        contract.clone(),
+        WhatToShow::Trades,
+        ring.get_new_consumer().expect("consumer slot free"),
+    );
+    let mut group = begin_producer_thread_grouped(
+        feed,
+        Arc::new(crate::common::fake_scheduler::FakeScheduler::new()),
+        vec![IbkrBarProducer::<BIG, NC>::new(
+            contract,
+            WhatToShow::Trades,
+            ring.get_new_producer().expect("producer slot free"),
+        )],
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut closes = Vec::with_capacity(bars.len());
+    while closes.len() < bars.len() && std::time::Instant::now() < deadline {
+        while let Some(bar) = c.try_pop() {
+            closes.push(bar.close);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    group.async_drop().await;
+
+    assert_eq!(closes.len(), bars.len(), "no bar is dropped");
+    assert!(closes.windows(2).all(|pair| pair[1] == pair[0] + 1.0), "order is preserved");
+}
+
+/// A producer group whose feed is empty still shuts down on request.
+#[tokio::test]
+async fn producer_group_joins_on_async_drop() {
+    let ring = ring();
+    let contract = stock();
+    let feed = crate::common::fake_client::FakeClient::new();
+    let mut group = begin_producer_thread_grouped(
+        feed,
+        Arc::new(crate::common::fake_scheduler::FakeScheduler::new().closed()),
+        vec![IbkrBarProducer::<CAP, NC>::new(
+            contract,
+            WhatToShow::Trades,
+            producer(&ring),
+        )],
+    );
+
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(2), group.async_drop()).await;
+    assert!(joined.is_ok(), "async_drop joins the producer thread");
+}
 
 #[test]
 fn producer_to_consumer_empty_ring_pops_none() {
