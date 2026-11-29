@@ -1,10 +1,9 @@
 //! Shared fixtures for the backtester tests.
 //!
 //! All timestamps are fixed literals (never `Utc::now()`), all contracts are
-//! built from explicit fields (no IB), and `FakePrices` implements the prod
-//! `PriceSupplier` trait so equity / fill tests can run without a DB.
-
-use std::collections::HashMap;
+//! built from explicit fields (no IB), and the shared `FakeConsolidator`
+//! implements the prod `PriceSupplier` trait so equity / fill tests can run
+//! without a DB.
 
 use chrono::{DateTime, TimeZone, Utc};
 use ibapi::contracts::Contract;
@@ -13,7 +12,8 @@ use rust_decimal::Decimal;
 
 use trading_app::database::models::HistoricalStockDataFullKeys;
 use trading_app::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
-use trading_app::market_data::traits::historical_data_supplier::PriceSupplier;
+
+use crate::common::fake_client::{FakeClient, FakeConsolidator};
 
 /// Fixed UTC timestamp builder. Panics on an invalid date (test bug).
 pub fn utc(y: i32, m: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime<Utc> {
@@ -110,61 +110,9 @@ pub fn fx_bar(time: DateTime<Utc>) -> HistoricalDataFullKeys {
     })
 }
 
-/// A fake point-in-time price supplier: explicit stock quotes plus an FX map
-/// (both directions, reverse resolved by inversion). Missing entries return an
-/// error (so callers exercise their documented fallbacks).
-#[derive(Default)]
-pub struct FakePrices {
-    quotes: HashMap<(String, String), f64>,
-    fx: HashMap<(String, String), f64>,
-}
-
-impl FakePrices {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_quote(mut self, symbol: &str, currency: &str, price: f64) -> Self {
-        self.quotes
-            .insert((symbol.to_string(), currency.to_string()), price);
-        self
-    }
-
-    pub fn with_fx(mut self, base: &str, quote: &str, rate: f64) -> Self {
-        self.fx.insert((base.to_string(), quote.to_string()), rate);
-        self
-    }
-
-    pub fn usd_sgd(rate: f64) -> Self {
-        Self::new().with_fx("USD", "SGD", rate)
-    }
-}
-
-impl PriceSupplier for FakePrices {
-    fn get_current_price(
-        &self,
-        contract: Contract,
-        _vwap: bool,
-        _generic_ticks: &[&str],
-    ) -> Result<f64, String> {
-        let symbol = contract.symbol.to_string();
-        let currency = contract.currency.to_string();
-        if contract.security_type == SecurityType::ForexPair {
-            if let Some(v) = self.fx.get(&(symbol.clone(), currency.clone())) {
-                return Ok(*v);
-            }
-            if let Some(v) = self.fx.get(&(currency.clone(), symbol.clone())) {
-                if *v != 0.0 {
-                    return Ok(1.0 / *v);
-                }
-            }
-            return Err(format!("fake FX rate missing for {symbol}/{currency}"));
-        }
-        self.quotes
-            .get(&(symbol.clone(), currency.clone()))
-            .copied()
-            .ok_or_else(|| format!("fake quote missing for {symbol}/{currency}"))
-    }
+/// A fake price supplier that only knows the USD→SGD conversion.
+pub fn usd_sgd(rate: f64) -> FakeConsolidator {
+    FakeConsolidator::new(FakeClient::new().with_fx("USD", "SGD", rate))
 }
 
 /// Approximate float equality with a clear failure message.

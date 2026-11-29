@@ -26,7 +26,7 @@ use trading_app::strategy::strategy::StrategyDetails;
 
 use crate::common::scenario::{self, arr, assert_exact, read, FromJson, ToJson};
 use crate::common::TestDb;
-use crate::support::fakes::{FakeMarket, FakeOrderRouter};
+use crate::common::fake_client::{FakeClient, FakeConsolidator};
 use crate::support::open_store;
 
 const STRATEGY: &str = "manual";
@@ -84,8 +84,14 @@ async fn run_scenario(case: &Value) -> Result<(), String> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let market = Arc::new(FakeMarket::new(price, validates));
-    let router = Arc::new(FakeOrderRouter::new(&router_failures(case)?));
+    let client = FakeClient::new().with_default_price(price);
+    let client = if validates {
+        client
+    } else {
+        client.without_validation()
+    };
+    let market = Arc::new(FakeConsolidator::new(client));
+    let router = Arc::new(FakeClient::new().failing_at(&router_failures(case)?));
     let weak_router = Arc::downgrade(&router);
     // `dead_router` drops the only strong owner, so `Weak::upgrade` fails in
     // the handler's spawned placement path.
@@ -219,8 +225,8 @@ async fn run_scenario_execution(
     pool: &PgPool,
     exec: ExecutionData,
     details: &Arc<HashMap<String, StrategyDetails>>,
-    market: &Arc<FakeMarket>,
-    weak_router: &Weak<FakeOrderRouter>,
+    market: &Arc<FakeConsolidator>,
+    weak_router: &Weak<FakeClient>,
     store: &Arc<OrderStore>,
 ) -> Result<(), String> {
     on_execution_update(
@@ -240,7 +246,7 @@ async fn run_scenario_execution(
 /// in-memory fakes; the rest are whole-table database dumps.
 async fn actual_for(
     pool: &PgPool,
-    router: Option<&FakeOrderRouter>,
+    router: Option<&FakeClient>,
     store: &OrderStore,
     table: &str,
 ) -> Option<Value> {
@@ -255,7 +261,7 @@ async fn actual_for(
     })
 }
 
-fn router_json(router: Option<&FakeOrderRouter>) -> Value {
+fn router_json(router: Option<&FakeClient>) -> Value {
     let Some(router) = router else {
         return Value::Array(Vec::new());
     };
@@ -274,7 +280,7 @@ fn store_json(store: &OrderStore) -> Value {
 
 async fn assert_expect(
     pool: &PgPool,
-    router: Option<&FakeOrderRouter>,
+    router: Option<&FakeClient>,
     store: &OrderStore,
     case: &Value,
 ) -> Result<(), String> {
@@ -295,7 +301,7 @@ async fn assert_expect(
 /// task spawned after commit has landed before the assertion compares.
 async fn wait_for_expect(
     pool: &PgPool,
-    router: Option<&FakeOrderRouter>,
+    router: Option<&FakeClient>,
     store: &OrderStore,
     expect: &Value,
 ) {
@@ -412,8 +418,10 @@ async fn run_concurrent_pairs(stagger_arrival: bool) {
         StrategyDetails::new(1, STRATEGY.to_string(), false, false),
     );
     let details = Arc::new(details);
-    let market = Arc::new(FakeMarket::new(100.0, true));
-    let router = Arc::new(FakeOrderRouter::new(&[]));
+    let market = Arc::new(FakeConsolidator::new(
+        FakeClient::new().with_default_price(100.0),
+    ));
+    let router = Arc::new(FakeClient::new());
 
     for index in 0..PAIRS {
         let execution_id = format!("CONC{index}");

@@ -23,7 +23,7 @@ use trading_app::strategy::strategy::StrategyEnum;
 
 use crate::common::TestDb;
 use crate::common::scenario::{self, FromJson, arr, assert_exact, normalize, read, s};
-use crate::support::fakes::{FakeBroker, FakeMarket};
+use crate::common::fake_client::{FakeClient, FakeConsolidator};
 use crate::support::open_store;
 
 const SCENARIO_STRATEGY: &str = "manual";
@@ -96,10 +96,12 @@ async fn run_scenario(db: &TestDb, case: &Value) {
         }
 
         let broker = Arc::new(
-            FakeBroker::from_json(&streams)
+            FakeClient::from_json(&streams)
                 .unwrap_or_else(|e| panic!("{}: streams: {e}", s(case, "name"))),
         );
-        let market = Arc::new(FakeMarket::new(1.0, true));
+        let market = Arc::new(FakeConsolidator::new(
+            FakeClient::new().with_default_price(1.0),
+        ));
 
         // Executions first: a fill usually precedes the position snapshot in
         // a session, and a mixed case expects the snapshot to confirm it.

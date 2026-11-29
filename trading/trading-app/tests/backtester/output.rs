@@ -23,7 +23,8 @@ use trading_app::backtester::output::equity::{
 };
 use trading_app::backtester::output::results::BacktestResults;
 
-use crate::support::{FakePrices, assert_close, utc};
+use crate::common::fake_client::{FakeClient, FakeConsolidator};
+use crate::support::{assert_close, usd_sgd, utc};
 
 fn key(stock: &str, primary_exchange: &str, currency: &str) -> PositionKey {
     PositionKey {
@@ -126,7 +127,7 @@ fn equity_curve_returns_the_most_recent_snapshot() {
 
 #[test]
 fn snapshot_of_no_positions_is_all_zero() {
-    let prices = FakePrices::new();
+    let prices = FakeConsolidator::new(FakeClient::new());
     let t = utc(2024, 6, 14, 14, 30, 0);
     let snap = compute_snapshot_from_positions(vec![], &prices, t, 0.0);
     assert_eq!(snap.time, t);
@@ -138,7 +139,7 @@ fn snapshot_of_no_positions_is_all_zero() {
 #[test]
 fn cash_sgd_is_valued_at_one_and_not_queried_from_the_supplier() {
     // The fake prices mistake would value cash at 99 if it were consulted.
-    let prices = FakePrices::new().with_quote("CASH:SGD", "SGD", 99.0);
+    let prices = FakeConsolidator::new(FakeClient::new().with_price("CASH:SGD", 99.0));
     let t = utc(2024, 6, 14, 14, 30, 0);
     let snap =
         compute_snapshot_from_positions(vec![(cash_key(), pos(1_000.0, 1.0))], &prices, t, 0.0);
@@ -149,9 +150,11 @@ fn cash_sgd_is_valued_at_one_and_not_queried_from_the_supplier() {
 
 #[test]
 fn stock_position_is_marked_to_market_and_fx_converted_to_sgd() {
-    let prices = FakePrices::new()
-        .with_quote("QQQ", "USD", 102.0)
-        .with_fx("USD", "SGD", 1.35);
+    let prices = FakeConsolidator::new(
+        FakeClient::new()
+            .with_price("QQQ", 102.0)
+            .with_fx("USD", "SGD", 1.35),
+    );
     let t = utc(2024, 6, 14, 14, 30, 0);
     let snap = compute_snapshot_from_positions(
         vec![(key("QQQ", "NASDAQ", "USD"), pos(10.0, 100.0))],
@@ -166,9 +169,11 @@ fn stock_position_is_marked_to_market_and_fx_converted_to_sgd() {
 
 #[test]
 fn cash_and_positions_are_summed_including_a_negative_mark() {
-    let prices = FakePrices::new()
-        .with_quote("AAPL", "USD", 50.0)
-        .with_fx("USD", "SGD", 2.0);
+    let prices = FakeConsolidator::new(
+        FakeClient::new()
+            .with_price("AAPL", 50.0)
+            .with_fx("USD", "SGD", 2.0),
+    );
     let t = utc(2024, 6, 14, 14, 30, 0);
     let snap = compute_snapshot_from_positions(
         vec![
@@ -187,7 +192,7 @@ fn cash_and_positions_are_summed_including_a_negative_mark() {
 #[test]
 fn missing_quote_uses_fallback_close_and_missing_fx_uses_default_rate() {
     // No QQQ quote and no USD/SGD pair in the fake.
-    let prices = FakePrices::new();
+    let prices = FakeConsolidator::new(FakeClient::new());
     let t = utc(2024, 6, 14, 14, 30, 0);
     let snap = compute_snapshot_from_positions(
         vec![(key("QQQ", "NASDAQ", "USD"), pos(10.0, 100.0))],
@@ -204,7 +209,7 @@ fn non_sgd_cash_positions_are_priced_through_their_fx_pair() {
     // Only CASH:SGD has the fixed rate 1.0. CASH:USD is rebuilt by
     // build_contract_from_stock as an IDEALPRO USD/SGD pair, so it is marked
     // with the FX rate (2.0 here), not with a "CASH:USD" quote.
-    let prices = FakePrices::usd_sgd(2.0);
+    let prices = usd_sgd(2.0);
     let t = utc(2024, 6, 14, 14, 30, 0);
     let snap = compute_snapshot_from_positions(
         vec![(key("CASH:USD", "", "USD"), pos(100.0, 1.0))],
@@ -218,7 +223,7 @@ fn non_sgd_cash_positions_are_priced_through_their_fx_pair() {
 
 #[test]
 fn near_zero_positions_are_skipped() {
-    let prices = FakePrices::new().with_quote("QQQ", "USD", 100.0);
+    let prices = FakeConsolidator::new(FakeClient::new().with_price("QQQ", 100.0));
     let t = utc(2024, 6, 14, 14, 30, 0);
     let snap = compute_snapshot_from_positions(
         vec![
@@ -520,7 +525,7 @@ fn write_json_reports_io_errors() {
 
 #[test]
 fn snapshot_time_is_echoed_verbatim() {
-    let prices = FakePrices::new();
+    let prices = FakeConsolidator::new(FakeClient::new());
     let t = utc(1999, 12, 31, 23, 59, 59);
     let snap = compute_snapshot_from_positions(vec![], &prices, t, 0.0);
     assert_eq!(snap.time, t);

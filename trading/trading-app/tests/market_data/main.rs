@@ -9,6 +9,8 @@
 //! (spawned threads behind a live `ibapi::Client`, `PgPool`, or private
 //! functions), with `path:line` references.
 
+#[path = "../common/mod.rs"]
+mod common;
 mod consolidator;
 mod consumer;
 mod handler;

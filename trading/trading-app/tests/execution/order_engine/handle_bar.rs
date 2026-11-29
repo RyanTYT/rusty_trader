@@ -26,7 +26,7 @@ use trading_app::strategy::strategy::{BarUpdateOutcome, StrategyDetails};
 
 use crate::common::TestDb;
 use crate::common::scenario::{self, FromJson, ToJson, arr, assert_exact, normalize, opt_s, read};
-use crate::support::fakes::{FakeMarket, FakeOrderRouter};
+use crate::common::fake_client::{FakeClient, FakeConsolidator};
 use crate::support::open_store;
 
 const STRATEGY: &str = "strat";
@@ -71,8 +71,10 @@ async fn scenarios() {
 
         let (_dir, _guard, store) = open_store();
         let engine = OrderEngine::new(db.pool.clone(), tokio::runtime::Handle::current());
-        let router = Arc::new(FakeOrderRouter::new(&[]));
-        let market = Arc::new(FakeMarket::new(market_price, true));
+        let router = Arc::new(FakeClient::new());
+        let market = Arc::new(FakeConsolidator::new(
+            FakeClient::new().with_default_price(market_price),
+        ));
 
         let inspector = Arc::clone(&router);
         let inspected_market = Arc::clone(&market);
@@ -242,13 +244,13 @@ async fn seed_scenario(pool: &PgPool, db_json: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn placed_json(router: &FakeOrderRouter) -> Value {
+fn placed_json(router: &FakeClient) -> Value {
     let mut rows: Vec<Value> = router.placed().iter().map(ToJson::to_json).collect();
     sort_values(&mut rows);
     Value::Array(rows)
 }
 
-fn cancelled_json(router: &FakeOrderRouter) -> Value {
+fn cancelled_json(router: &FakeClient) -> Value {
     let mut rows: Vec<i64> = router.cancelled().iter().map(|id| *id as i64).collect();
     rows.sort();
     Value::Array(rows.into_iter().map(Value::from).collect())
@@ -258,7 +260,7 @@ fn sort_values(values: &mut [Value]) {
     values.sort_by_key(|value| serde_json::to_string(value).expect("serialize order"));
 }
 
-/// `FakeOrderRouter` assigns ids from worker threads, so the ids of rows written
+/// `FakeClient` assigns ids from worker threads, so the ids of rows written
 /// by `place_order` are scheduler-dependent. Renumber only those optimistic rows
 /// (`order_perm_id == -1`) in a stable order; every business column and every
 /// seeded broker id is still compared exactly.

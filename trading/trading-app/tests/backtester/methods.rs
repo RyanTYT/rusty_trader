@@ -44,7 +44,7 @@ use trading_app::database::models_crud::historical_data::historical_data::{
 use trading_app::execution::order_engine::OrderIBKR;
 use trading_app::strategy::strategy::BarUpdateOutcome;
 
-use crate::support::{FakePrices, assert_close, bar, bar_full, stock, utc};
+use crate::support::{assert_close, bar, bar_full, stock, usd_sgd, utc};
 
 fn t(min: i64) -> chrono::DateTime<Utc> {
     utc(2024, 6, 14, 14, 0, 0) + Duration::minutes(min)
@@ -777,7 +777,7 @@ fn trade_key() -> PositionKey {
 #[test]
 fn no_action_leaves_state_untouched() {
     let state = InMemoryState::new("test".to_string(), 10_000.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let b = bar(t(0), 100.0, 100.0, 100.0, 100.0);
     let mut oid = 0;
@@ -803,7 +803,7 @@ fn no_action_leaves_state_untouched() {
 fn pending_db_query_fills_the_target_delta_at_the_close_plus_fees() {
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     state.set_target(trade_key(), 10.0, 0.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let b = bar(t(0), 100.0, 101.0, 99.0, 100.0);
     let mut oid = 0;
@@ -848,7 +848,7 @@ fn pending_db_query_with_a_met_target_places_no_order() {
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     state.update_current_additive(trade_key(), 10.0, 100.0);
     state.set_target(trade_key(), 10.0, 0.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let b = bar(t(0), 100.0, 100.0, 100.0, 100.0);
     let mut oid = 0;
@@ -872,7 +872,7 @@ fn pending_db_query_with_a_met_target_places_no_order() {
 fn pending_db_query_sells_a_negative_target_and_credits_cash() {
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     state.set_target(trade_key(), -5.0, 0.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let b = bar(t(0), 100.0, 100.0, 100.0, 100.0);
     let mut oid = 0;
@@ -902,7 +902,7 @@ fn pending_db_query_sells_a_negative_target_and_credits_cash() {
 fn pending_db_query_with_a_missing_own_bar_defers_the_fill() {
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     state.set_target(trade_key(), 10.0, 0.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let b = bar(t(0), 100.0, 100.0, 100.0, 100.0);
     let no_bar: Vec<Option<HistoricalDataFullKeys>> = vec![None];
@@ -936,7 +936,7 @@ fn pending_db_query_with_a_missing_own_bar_defers_the_fill() {
 fn pending_db_query_ignores_a_non_stock_asset_request() {
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     state.set_target(trade_key(), 10.0, 0.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let b = bar(t(0), 100.0, 100.0, 100.0, 100.0);
     let mut oid = 0;
@@ -1006,7 +1006,7 @@ fn emit(orders: Vec<OrderIBKR>) -> BarUpdateOutcome {
 #[test]
 fn limit_entry_rests_then_fills_and_arms_the_oca_exits() {
     let state = InMemoryState::new("test".to_string(), 10_000.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let mut oid = 0;
 
@@ -1109,7 +1109,7 @@ fn cancel_orders_sweep_same_symbol_side_and_ref() {
     use trading_app::database::models_crud::open_orders::open_orders::OpenOrdersFullKeys;
 
     let state = InMemoryState::new("test".to_string(), 10_000.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let mut oid = 0;
 
@@ -1185,7 +1185,7 @@ fn pooled_order_fills_settle_into_the_owning_account_and_mailbox() {
     let owner = Arc::new(InMemoryState::new("owner".to_string(), 5_000.0));
     state::set_fill_router(HashMap::from([("owner".to_string(), owner.clone())]));
 
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let b = bar(t(0), 100.0, 101.0, 99.0, 100.0);
     let mut oid = 0;
@@ -1290,7 +1290,7 @@ fn market_rest(
 fn drain_fills_a_market_entry_at_its_own_bar() {
     state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     state
         .resting_orders
@@ -1323,7 +1323,7 @@ fn drain_fills_a_market_entry_at_its_own_bar() {
 fn drain_leaves_orders_without_an_own_bar_resting() {
     state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     state
         .resting_orders
@@ -1350,7 +1350,7 @@ fn drain_leaves_orders_without_an_own_bar_resting() {
 fn drain_keeps_an_uncrossed_limit_and_fills_it_on_a_later_slot() {
     state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     {
         let mut r = market_rest("test", &contract, Action::Buy, 5.0);
@@ -1396,7 +1396,7 @@ fn drain_keeps_an_uncrossed_limit_and_fills_it_on_a_later_slot() {
 fn drain_time_gated_close_fires_only_after_its_mso() {
     state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     {
         let mut r = market_rest("test", &contract, Action::Sell, 4.0);
@@ -1446,7 +1446,7 @@ fn drain_time_gated_close_fires_only_after_its_mso() {
 fn drain_with_no_orders_is_a_noop() {
     state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
-    let prices = FakePrices::usd_sgd(1.35);
+    let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
     let b = bar(t(0), 100.0, 100.0, 100.0, 100.0);
     let mut oid = 0;
