@@ -62,7 +62,6 @@ use tracing::info;
 use crate::{
     broker::{contract_broker::ContractBroker, order_router::OrderRouter},
     execution::{fx_backed_up_order::OrderStore, order_update_stream},
-    market_data::traits::historical_data_supplier::PriceSupplier,
     strategy::strategy::StrategyDetails,
 };
 
@@ -224,7 +223,7 @@ impl OrderUpdateStreamController {
     ) -> Option<Self>
     where
         F: OrderFeed + 'static,
-        MarketBroker: PriceSupplier + ContractBroker + Send + Sync + 'static,
+        MarketBroker: ContractBroker + Send + Sync + 'static,
         OrderBroker: OrderRouter + Send + Sync + 'static,
     {
         // https://ibridgepy.com/ib-api-knowledge-base/#step1-1-17
@@ -349,7 +348,7 @@ async fn on_order_update_received<MarketBroker, OrderBroker>(
     backed_up_orders: Arc<OrderStore>,
 ) -> Result<(), String>
 where
-    MarketBroker: PriceSupplier + ContractBroker + Send + Sync + 'static,
+    MarketBroker: ContractBroker + Send + Sync + 'static,
     OrderBroker: OrderRouter + Send + Sync + 'static,
 {
     match order_update {
