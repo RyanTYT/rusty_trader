@@ -8,7 +8,7 @@
 //!   `HistoricalReplay` method only.
 //!
 //! `BacktestContext::build` reuses `build_light_context` so the
-//! clock/prices/consolidator wiring isn't duplicated.
+//! clock/client/consolidator wiring isn't duplicated.
 
 use std::sync::Arc;
 
@@ -18,28 +18,27 @@ use crate::execution::fx_backed_up_order::OrderStore;
 use crate::execution::order_engine::OrderEngine;
 use crate::market_data::consolidator::Consolidator;
 use crate::market_data::feed::MarketDataHandler;
-use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum, StrategyExecutor};
 
 use crate::backtester::execution::broker::BacktestBroker;
-use crate::backtester::oracle::price_supplier::BacktestPriceSupplier;
+use crate::backtester::execution::client::BacktestClient;
 use crate::backtester::setup::clock::BacktestClock;
 use crate::backtester::setup::config::BacktestConfig;
 
-/// The light execution surface — clock + price supplier + consolidator. The
+/// The light execution surface — clock + replay client + consolidator. The
 /// pieces every backtest method needs; constructed without the broker /
 /// order_engine / order_store (so no `OrderStore::open()` file contention).
 /// Used by the InMemory path (single route + sweep).
 pub struct LightContext {
     /// The replay clock; advanced to the current bar before each tick.
     pub clock: Arc<BacktestClock>,
-    /// Point-in-time price oracle over the replayed bar history.
-    pub prices: Arc<BacktestPriceSupplier>,
+    /// Replay broker the consolidator reads through.
+    pub client: Arc<BacktestClient>,
     /// Read facade wired to the oracle, with memoisation disabled.
     pub consolidator: Arc<Consolidator>,
 }
 
-/// Build the light execution surface (clock + prices + consolidator) from a
+/// Build the light execution surface (clock + client + consolidator) from a
 /// pool + config. Shared by the InMemory single route, the sweep
 /// (`run_one_backtest`), + `BacktestContext::build` (so the wiring isn't
 /// duplicated).
@@ -49,7 +48,7 @@ pub struct LightContext {
 /// replayed history) instead of a cache that could hold a stale bar.
 pub fn build_light_context(pool: &PgPool, config: &BacktestConfig) -> LightContext {
     let clock = Arc::new(BacktestClock::new());
-    let prices = Arc::new(BacktestPriceSupplier::new(
+    let client = Arc::new(BacktestClient::new(
         clock.clone(),
         pool.clone(),
         &config.subscribed_contracts,
@@ -57,12 +56,12 @@ pub fn build_light_context(pool: &PgPool, config: &BacktestConfig) -> LightConte
     let market_data_handler = MarketDataHandler::new(pool.clone());
     let consolidator = Arc::new(Consolidator::new_for_backtest(
         pool.clone(),
-        prices.clone() as Arc<dyn PriceSupplier + Send + Sync>,
+        client.clone(),
         market_data_handler,
     ));
     LightContext {
         clock,
-        prices,
+        client,
         consolidator,
     }
 }
@@ -79,8 +78,8 @@ pub struct BacktestContext {
     pub config: BacktestConfig,
     /// The replay clock shared with the oracle.
     pub clock: Arc<BacktestClock>,
-    /// Point-in-time price oracle.
-    pub prices: Arc<BacktestPriceSupplier>,
+    /// Replay broker.
+    pub client: Arc<BacktestClient>,
     /// The simulated broker that materializes fills.
     pub broker: Arc<BacktestBroker>,
     /// Read facade over the oracle.
@@ -97,7 +96,7 @@ pub struct BacktestContext {
 
 impl BacktestContext {
     /// Construct the full execution surface. Reuses `build_light_context` for
-    /// the clock/prices/consolidator, then adds the broker/order_engine/order_store.
+    /// the clock/client/consolidator, then adds the broker/order_engine/order_store.
     ///
     /// # Panics
     /// Panics when the parked-order store cannot be opened — either
@@ -114,7 +113,7 @@ impl BacktestContext {
             pool.clone(),
             handle.clone(),
             config.clone(),
-            light.prices.clone() as Arc<dyn PriceSupplier + Send + Sync>,
+            light.client.clone(),
         ));
         let order_engine = OrderEngine::new(pool.clone(), handle.clone());
         let order_store =
@@ -125,7 +124,7 @@ impl BacktestContext {
             handle,
             config,
             clock: light.clock,
-            prices: light.prices,
+            client: light.client,
             broker,
             consolidator: light.consolidator,
             order_engine,

@@ -1,6 +1,7 @@
 //! Backtest execution surface — the order/fill types and the simulated broker.
 //!
 //! - [`fill_model`] — pure fill decisions and IBKR commission maths.
+//! - [`client`] — `BacktestClient`, the replay stand-in for the live client.
 //! - [`broker`] — `BacktestBroker`, which settles fills against DB state.
 //! - [`execution_report`] — IBKR-shaped reports for post-commit consumers.
 //!
@@ -8,10 +9,12 @@
 //! production implementation lives on the live client.
 
 pub mod broker;
+pub mod client;
 pub mod fill_model;
 pub mod execution_report;
 
 pub use broker::BacktestBroker;
+pub use client::BacktestClient;
 pub use fill_model::CommissionModel;
 
 use ibapi::{contracts::Contract, orders::Order};

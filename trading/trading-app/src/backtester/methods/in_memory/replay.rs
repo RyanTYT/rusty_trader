@@ -24,10 +24,9 @@ use ibapi::contracts::Contract;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 use crate::helpers::sentinel::Sentinel;
 use crate::market_data::consolidator::Consolidator;
-use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum, StrategyExecutor};
 
-use crate::backtester::oracle::price_supplier::BacktestPriceSupplier;
+use crate::backtester::execution::client::BacktestClient;
 use crate::backtester::output::equity::EquityCurve;
 use crate::backtester::setup::clock::BacktestClock;
 use crate::backtester::setup::config::BacktestConfig;
@@ -56,7 +55,7 @@ pub struct InMemoryRunContext<'a> {
     /// Clock the strategy and reconcile read.
     pub clock: &'a BacktestClock,
     /// Per-contract close cache.
-    pub prices: &'a BacktestPriceSupplier,
+    pub client: &'a BacktestClient,
     /// Read facade used by the strategy.
     pub consolidator: &'a Arc<Consolidator>,
     /// The strategy's details (hooks flag, name, FX flag).
@@ -154,7 +153,7 @@ impl InMemoryReplay {
             strategy,
             handle,
             clock: light.clock.as_ref(),
-            prices: light.prices.as_ref(),
+            client: light.client.as_ref(),
             consolidator: &light.consolidator,
             strategy_details: &strategy_details,
         };
@@ -224,7 +223,7 @@ impl InMemoryReplay {
                 this_time = Some(time);
                 ctx.clock.set(time);
                 let close = bar.get_price();
-                ctx.prices.publish_close(&contract, close);
+                ctx.client.publish_close(&contract, close);
 
                 // --- REAL prod on_bar_update (cfg-gated branches write to
                 //     InMemoryState instead of the DB) ---
@@ -241,7 +240,7 @@ impl InMemoryReplay {
                     ctx.strategy_details
                         .hooks_execution
                         .then_some(&mut strategy),
-                    ctx.prices as &dyn PriceSupplier,
+                    ctx.consolidator.as_ref(),
                     &state,
                     &outcome,
                     &contract,
@@ -272,7 +271,7 @@ impl InMemoryReplay {
                 ctx.strategy_details
                     .hooks_execution
                     .then_some(&mut strategy),
-                ctx.prices as &dyn PriceSupplier,
+                ctx.consolidator.as_ref(),
                 &state,
                 &outcome,
                 &sentinel_contract,
@@ -288,7 +287,7 @@ impl InMemoryReplay {
             let positions = state.current_positions_snapshot();
             let snap = crate::backtester::output::equity::compute_snapshot_from_positions(
                 positions,
-                ctx.prices as &dyn PriceSupplier,
+                ctx.consolidator.as_ref(),
                 this_time.unwrap(),
                 0.0,
             );
@@ -318,7 +317,7 @@ impl InMemoryReplay {
 // counters starting at 0).
 
 /// Context for [`InMemoryReplay::run_multi_with_bars`] — one shared market
-/// surface (clock/prices/consolidator), N strategies, N seeds.
+/// surface (clock/client/consolidator), N strategies, N seeds.
 pub struct InMemoryMultiContext<'a> {
     /// Backtest configuration shared by all strategies.
     pub config: &'a BacktestConfig,
@@ -332,7 +331,7 @@ pub struct InMemoryMultiContext<'a> {
     /// Clock read by every strategy.
     pub clock: &'a BacktestClock,
     /// Shared per-contract close cache.
-    pub prices: &'a BacktestPriceSupplier,
+    pub client: &'a BacktestClient,
     /// Shared read facade.
     pub consolidator: &'a Arc<Consolidator>,
 }
@@ -441,7 +440,7 @@ impl InMemoryReplay {
             seeds,
             handle,
             clock: light.clock.as_ref(),
-            prices: light.prices.as_ref(),
+            client: light.client.as_ref(),
             consolidator: &light.consolidator,
         };
         let result = self.run_multi_with_bars(ctx, trimmed);
@@ -524,7 +523,7 @@ impl InMemoryReplay {
                 if let Err(e) = drain_resting_orders_fill_first(
                     ctx.config,
                     details[i].hooks_execution.then_some(&mut ctx.strategies[i]),
-                    ctx.prices as &dyn PriceSupplier,
+                    ctx.consolidator.as_ref(),
                     &states[i],
                     slot,
                     &ctx.config.subscribed_contracts,
@@ -546,7 +545,7 @@ impl InMemoryReplay {
                 this_time = Some(time);
                 ctx.clock.set(time);
                 let close = bar.get_price();
-                ctx.prices.publish_close(&contract, close);
+                ctx.client.publish_close(&contract, close);
 
                 for i in 0..ctx.strategies.len() {
                     state::set(states[i].clone());
@@ -559,7 +558,7 @@ impl InMemoryReplay {
                     if let Err(e) = handle_bar_update_outcome_in_memory(
                         ctx.config,
                         details[i].hooks_execution.then_some(&mut ctx.strategies[i]),
-                        ctx.prices as &dyn PriceSupplier,
+                        ctx.consolidator.as_ref(),
                         &states[i],
                         &outcome,
                         &contract,
@@ -587,7 +586,7 @@ impl InMemoryReplay {
                     if let Err(e) = handle_bar_update_outcome_in_memory(
                         ctx.config,
                         details[i].hooks_execution.then_some(&mut ctx.strategies[i]),
-                        ctx.prices as &dyn PriceSupplier,
+                        ctx.consolidator.as_ref(),
                         &states[i],
                         &outcome,
                         &sentinel_contract,
@@ -609,7 +608,7 @@ impl InMemoryReplay {
                 let positions = states[i].current_positions_snapshot();
                 let snap = crate::backtester::output::equity::compute_snapshot_from_positions(
                     positions,
-                    ctx.prices as &dyn PriceSupplier,
+                    ctx.consolidator.as_ref(),
                     t,
                     0.0,
                 );

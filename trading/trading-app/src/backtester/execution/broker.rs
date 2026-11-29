@@ -95,10 +95,9 @@ pub struct BacktestBroker {
     pending_fills: std::sync::Mutex<Vec<PendingFill>>,
     /// Running cash balance (SGD), updated on each fill
     cash: AtomicF64,
-    /// Point-in-time price oracle — used to look up the FX rate
+    /// Replay broker — used to look up the FX rate
     /// (contract.currency → SGD) when settling non-SGD fills into CASH:SGD.
-    prices:
-        std::sync::Arc<dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync>,
+    client: std::sync::Arc<crate::backtester::execution::client::BacktestClient>,
     execution_backlog: std::sync::Mutex<Vec<ExecutionData>>,
 }
 
@@ -109,9 +108,7 @@ impl BacktestBroker {
         pool: PgPool,
         handle: tokio::runtime::Handle,
         config: BacktestConfig,
-        prices: std::sync::Arc<
-            dyn crate::market_data::traits::historical_data_supplier::PriceSupplier + Send + Sync,
-        >,
+        client: std::sync::Arc<crate::backtester::execution::client::BacktestClient>,
     ) -> Self {
         let starting_cash = config.starting_capital_sgd;
         Self {
@@ -122,7 +119,7 @@ impl BacktestBroker {
             latest_bars: std::sync::Mutex::new(std::collections::HashMap::new()),
             pending_fills: std::sync::Mutex::new(Vec::new()),
             cash: AtomicF64::new(starting_cash),
-            prices,
+            client,
             execution_backlog: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -255,6 +252,30 @@ impl BacktestBroker {
                 .lock()
                 .expect("backtest execution backlog poisoned"),
         )
+    }
+}
+
+/// The replay's order router: orders are booked into `BacktestBroker`'s own
+/// fill simulation rather than sent to a gateway.
+///
+/// This is the backtest counterpart of `impl OrderRouter for Client`, so
+/// [`crate::execution::order_engine::OrderEngine`] can take a `Weak` to either.
+impl crate::broker::order_router::OrderRouter for BacktestBroker {
+    fn place_local_order(&self, order_ibkr: &crate::execution::order_engine::OrderIBKR) -> i32 {
+        let order_id = crate::backtester::execution::OrderSubmitter::next_order_id(self);
+        crate::backtester::execution::OrderSubmitter::submit_order(
+            self,
+            order_id,
+            &order_ibkr.contract,
+            &order_ibkr.order,
+        );
+        order_id
+    }
+
+    fn cancel_local_order(&self, order_id: i32) {
+        if let Err(e) = crate::backtester::execution::OrderSubmitter::cancel_order(self, order_id) {
+            tracing::error!("Failed to cancel order in BacktestBroker: {e:?}");
+        }
     }
 }
 
@@ -430,8 +451,11 @@ impl BacktestBroker {
                     currency: "SGD".into(),
                     ..Default::default()
                 };
-                self.prices
-                    .get_current_price(fx_contract, false, &[])
+                crate::broker::price_source::PriceSource::get_current_price(
+                    &self.client,
+                    fx_contract,
+                    false,
+                )
                     .unwrap_or_else(|e| {
                         tracing::warn!(
                             "BacktestBroker: FX rate for {} unavailable ({}); defaulting to 1.0",

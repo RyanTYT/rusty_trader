@@ -38,7 +38,6 @@
 //! passes each batch to `on_new_qty_diff_for_strat`, places `root_orders` directly (they carry
 //! no target) and stores `parked_orders` in the [`OrderStore`](crate::execution::fx_backed_up_order).
 use std::collections::HashMap;
-#[cfg(not(feature = "backtest"))]
 use std::sync::Weak;
 
 use ibapi::{
@@ -51,12 +50,12 @@ use ibapi::{
 };
 
 use crate::{
+    contract::{HashContract, LocalContractTypes, get_contract_from},
     database::models_crud::target_positions::target_positions::TargetPositionsQtyDiff,
     execution::{
         fx_backed_up_order::OrderStore,
         order_engine::{OrderEngine, OrderIBKR},
     },
-    contract::{HashContract, LocalContractTypes, get_contract_from},
     market_data::traits::historical_data_supplier::PriceSupplier,
 };
 
@@ -106,9 +105,7 @@ impl OrderEngine {
         funds_from_selling: HashMap<HashContract<'static>, Vec<f64>>,
         insufficient_funds: HashMap<HashContract<'static>, ((f64, f64), f64)>,
         strategy: &str,
-        #[cfg(not(feature = "backtest"))] consolidator: &Weak<MarketBroker>,
-        #[cfg(feature = "backtest")]
-        price_supplier: &dyn crate::market_data::traits::historical_data_supplier::PriceSupplier,
+        consolidator: &Weak<MarketBroker>,
     ) -> FxAttachments
     where
         MarketBroker: PriceSupplier,
@@ -152,14 +149,9 @@ impl OrderEngine {
                 let is_same_currency =
                     ib_fx_contract.symbol.as_str() == ib_fx_contract.currency.as_str();
 
-                #[cfg(not(feature = "backtest"))]
                 let conversion_price = consolidator
                     .upgrade()
                     .expect("Expected consolidator to still be alive when in fx_organiser")
-                    .get_current_price(ib_fx_contract.clone(), false, &[])
-                    .expect("Expected to be able to get FX conversion rate from consolidator in fx_organiser");
-                #[cfg(feature = "backtest")]
-                let conversion_price = price_supplier
                     .get_current_price(ib_fx_contract.clone(), false, &[])
                     .expect("Expected to be able to get FX conversion rate from consolidator in fx_organiser");
                 let consumed = proceeds.min(remaining_shortfall / conversion_price);
@@ -309,23 +301,17 @@ impl OrderEngine {
     /// # }
     /// ```
     #[allow(dead_code)]
-    pub fn get_fx_attachments<#[cfg(not(feature = "backtest"))] MarketBroker: PriceSupplier>(
+    pub fn get_fx_attachments<MarketBroker: PriceSupplier>(
         target_pos_diffs: &[TargetPositionsQtyDiff],
         strategy_name: &str,
         order_store: &OrderStore,
-        #[cfg(not(feature = "backtest"))] consolidator: &Weak<MarketBroker>,
-        #[cfg(feature = "backtest")] price_supplier: &dyn PriceSupplier,
+        consolidator: &Weak<MarketBroker>,
     ) -> Result<FxFundingPlan, String> {
-        #[cfg(not(feature = "backtest"))]
         let fetch_price = |contract: Contract| -> Result<f64, String> {
             consolidator
                 .upgrade()
                 .ok_or_else(|| "Consolidator reference dropped in get_fx_attachments".to_string())?
                 .get_current_price(contract, false, &[])
-        };
-        #[cfg(feature = "backtest")]
-        let fetch_price = |contract: Contract| -> Result<f64, String> {
-            price_supplier.get_current_price(contract, false, &[])
         };
 
         let stored_orders = order_store

@@ -86,7 +86,6 @@ use ibapi::{
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{HashMap, VecDeque};
-#[cfg(not(feature = "backtest"))]
 use std::sync::Weak;
 
 use crate::{
@@ -213,14 +212,15 @@ impl OrderEngine {
         Self { pool, tokio_handle }
     }
 
-    /// Submits one order and records an optimistic open-order row.
+    /// Submits one order through `weak_client`.
     ///
     /// The caller owns `transmit`; bracket legs must arrive with the parent's
     /// transmit semantics already set.
     ///
-    /// Writes the row under the optimistic primary key `(perm_id = -1,
-    /// order_id)` from a spawned task, so the ack can replace it with the
-    /// broker's perm id. A database failure is logged, not returned.
+    /// In a live build this also writes an optimistic open-order row under the
+    /// primary key `(perm_id = -1, order_id)` from a spawned task, so the ack
+    /// can replace it with the broker's perm id. The replay router owns its own
+    /// book, so no row is written there.
     ///
     /// # Returns
     ///
@@ -230,7 +230,7 @@ impl OrderEngine {
     /// # Panics
     ///
     /// Panics if the client weak reference is already dead.
-    #[cfg(not(feature = "backtest"))]
+    #[cfg_attr(feature = "backtest", allow(unused_variables))]
     pub fn place_order<T>(
         handle: tokio::runtime::Handle,
         pool: PgPool,
@@ -265,42 +265,28 @@ impl OrderEngine {
                 return -1;
             }
 
-            let asset_type = AssetType::from_str(&order_ibkr.contract.security_type);
-            let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
-            let uk =
-                OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
-            handle.spawn(
-                hotpath::future!(
-                    async move {
-                        let mut db = crate::database::db::DbDirect::connect(&pool);
-                        let mut open_orders_crud = db.open_orders(&asset_type);
-                        if let Err(e) = open_orders_crud.create_or_update(&pk, &uk).await {
-                            tracing::error!("Failed to create or update open order for place_order (Optimistic Open Order): {e:?}");
-                        };
-                    },
-                    label = "order_submit_db_write"
-                )
-            );
+            #[cfg(not(feature = "backtest"))]
+            {
+                let asset_type = AssetType::from_str(&order_ibkr.contract.security_type);
+                let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
+                let uk =
+                    OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
+                handle.spawn(
+                    hotpath::future!(
+                        async move {
+                            let mut db = crate::database::db::DbDirect::connect(&pool);
+                            let mut open_orders_crud = db.open_orders(&asset_type);
+                            if let Err(e) = open_orders_crud.create_or_update(&pk, &uk).await {
+                                tracing::error!("Failed to create or update open order for place_order (Optimistic Open Order): {e:?}");
+                            };
+                        },
+                        label = "order_submit_db_write"
+                    )
+                );
+            }
 
             order_id
         })
-    }
-
-    /// Backtest variant: submits through the replay [`OrderSubmitter`] and
-    /// returns the id it allocated. The replay engine owns the order book, so
-    /// no optimistic database row is written here.
-    ///
-    /// [`OrderSubmitter`]: crate::backtester::execution::OrderSubmitter
-    #[cfg(feature = "backtest")]
-    pub fn place_order(
-        handle: tokio::runtime::Handle,
-        pool: PgPool,
-        submitter: &dyn crate::backtester::execution::OrderSubmitter,
-        order_ibkr: OrderIBKR,
-    ) -> i32 {
-        let order_id = submitter.next_order_id();
-        submitter.submit_order(order_id, &order_ibkr.contract, &order_ibkr.order);
-        order_id
     }
 
     /// `place_order` that surfaces broker failure instead of logging it.
@@ -377,13 +363,10 @@ impl OrderEngine {
     /// A failure of the head (`idx == 0`, id `-1`) aborts the rest of the batch;
     /// failures of later legs are logged and the batch continues. The caller
     /// owns `transmit` on every order.
-    pub fn place_orders<#[cfg(not(feature = "backtest"))] T: OrderRouter>(
+    pub fn place_orders<T: OrderRouter>(
         handle: tokio::runtime::Handle,
         pool: PgPool,
-
-        #[cfg(not(feature = "backtest"))] weak_client: &Weak<T>,
-        #[cfg(feature = "backtest")] submitter: &dyn crate::backtester::execution::OrderSubmitter,
-
+        weak_client: &Weak<T>,
         orders: impl IntoIterator<Item = OrderIBKR>,
     ) {
         let orders_iter = orders.into_iter();
@@ -395,11 +378,8 @@ impl OrderEngine {
                 order_ibkr.order.parent_id = order_ids[order_ibkr.references_parent_order as usize];
             }
 
-            #[cfg(not(feature = "backtest"))]
             let order_id =
-                Self::place_order(handle.clone(), pool.clone(), &weak_client, order_ibkr);
-            #[cfg(feature = "backtest")]
-            let order_id = Self::place_order(handle.clone(), pool.clone(), submitter, order_ibkr);
+                Self::place_order(handle.clone(), pool.clone(), weak_client, order_ibkr);
             if order_id == -1 {
                 if idx == 0 {
                     break;
@@ -413,22 +393,17 @@ impl OrderEngine {
     /// Cancels a list of working orders on the broker and in local storage.
     ///
     /// - Orders with a real `perm_id` are cancelled at the broker (live) or
-    ///   through the submitter (backtest); the optimistic `perm_id == -1` rows
-    ///   never were accepted, so they are only removed locally.
+    ///   through the replay router (backtest); the optimistic `perm_id == -1`
+    ///   rows never were accepted, so they are only removed locally.
     /// - `is_from_db` rows are deleted from the database; parked rows are
     ///   removed from [`OrderStore`] under their bare strategy name.
     ///
     /// Broker-side cancellation runs on a fresh OS thread in live mode, so this
     /// method does not await it.
-    fn cancel_orders<
-        #[cfg(not(feature = "backtest"))] OrderBroker: OrderRouter + Send + Sync + 'static,
-    >(
+    fn cancel_orders<OrderBroker: OrderRouter + Send + Sync + 'static>(
         &self,
         asset_type: &AssetType,
-
-        #[cfg(not(feature = "backtest"))] weak_client: &Weak<OrderBroker>,
-        #[cfg(feature = "backtest")] submitter: &dyn crate::backtester::execution::OrderSubmitter,
-
+        weak_client: &Weak<OrderBroker>,
         local_open_orders: Vec<LocalOpenOrder>,
         order_store: &OrderStore,
     ) {
@@ -474,8 +449,9 @@ impl OrderEngine {
             }
             #[cfg(feature = "backtest")]
             // Parked/deferred orders in backtest mode cancel regardless (perm_id means nth thr)
-            if let Err(e) = submitter.cancel_order(*order_id) {
-                tracing::error!("Failed to cancel order ({:?}): {e:?}", *order_id)
+            match weak_client.upgrade() {
+                Some(client) => client.cancel_local_order(*order_id),
+                None => tracing::error!("client died while cancelling order ({:?})", *order_id),
             }
 
             if open_order.is_from_db {
@@ -557,17 +533,12 @@ impl OrderEngine {
     /// must not be called from inside an async task; the driver calls it on a
     /// blocking thread.
     pub fn handle_bar_update_outcome<
-        #[cfg(not(feature = "backtest"))] OrderBroker: OrderRouter + Send + Sync + 'static,
-        #[cfg(not(feature = "backtest"))] MarketBroker: PriceSupplier,
+        OrderBroker: OrderRouter + Send + Sync + 'static,
+        MarketBroker: PriceSupplier,
     >(
         &self,
-
-        #[cfg(not(feature = "backtest"))] weak_client: &Weak<OrderBroker>,
-        #[cfg(feature = "backtest")] submitter: &dyn crate::backtester::execution::OrderSubmitter,
-        #[cfg(not(feature = "backtest"))] consolidator: &Weak<MarketBroker>,
-        #[cfg(feature = "backtest")]
-        price_supplier: &dyn crate::market_data::traits::historical_data_supplier::PriceSupplier,
-
+        weak_client: &Weak<OrderBroker>,
+        consolidator: &Weak<MarketBroker>,
         bar_update_outcome: BarUpdateOutcome,
         strategy_detail: &StrategyDetails,
         order_store: &OrderStore,
@@ -601,34 +572,20 @@ impl OrderEngine {
                     .collect();
                 self.cancel_orders(
                     &AssetType::Stock,
-                    #[cfg(not(feature = "backtest"))]
                     weak_client,
-                    #[cfg(feature = "backtest")]
-                    submitter,
                     stock_orders_to_cancel,
                     &order_store,
                 );
                 self.cancel_orders(
                     &AssetType::Option,
-                    #[cfg(not(feature = "backtest"))]
                     weak_client,
-                    #[cfg(feature = "backtest")]
-                    submitter,
                     option_orders_to_cancel,
                     &order_store,
                 );
-                #[cfg(not(feature = "backtest"))]
                 Self::place_orders(
                     self.tokio_handle.clone(),
                     self.pool.clone(),
                     weak_client,
-                    orders_ibkr,
-                );
-                #[cfg(feature = "backtest")]
-                Self::place_orders(
-                    self.tokio_handle.clone(),
-                    self.pool.clone(),
-                    submitter,
                     orders_ibkr,
                 );
             }
@@ -758,10 +715,7 @@ impl OrderEngine {
                                     &combined,
                                     &strategy_name_orig,
                                     order_store,
-                                    #[cfg(not(feature = "backtest"))]
                                     consolidator,
-                                    #[cfg(feature = "backtest")]
-                                    price_supplier,
                                 ) {
                                     Ok(plan) => plan,
                                     Err(e) => {
@@ -778,16 +732,12 @@ impl OrderEngine {
 
                     for batch in fx_plan.order_batches {
                         let pool = self.pool.clone();
-                        #[cfg(not(feature = "backtest"))]
                         let weak_client_cloned = weak_client.clone();
                         let orders: VecDeque<OrderIBKR> = batch.into();
 
                         let res = self.on_new_qty_diff_for_strat(
                             pool,
-                            #[cfg(not(feature = "backtest"))]
                             weak_client_cloned,
-                            #[cfg(feature = "backtest")]
-                            submitter,
                             orders,
                             order_store,
                         );
@@ -806,10 +756,7 @@ impl OrderEngine {
                         Self::place_orders(
                             self.tokio_handle.clone(),
                             self.pool.clone(),
-                            #[cfg(not(feature = "backtest"))]
-                            &weak_client,
-                            #[cfg(feature = "backtest")]
-                            submitter,
+                            weak_client,
                             std::iter::once(order),
                         );
                     }
@@ -861,15 +808,10 @@ impl OrderEngine {
     ///
     /// Reads through [`tokio::runtime::Handle::block_on`]; call it off the async
     /// runtime.
-    pub fn on_new_qty_diff_for_strat<
-        #[cfg(not(feature = "backtest"))] OrderBroker: OrderRouter + Send + Sync + 'static,
-    >(
+    pub fn on_new_qty_diff_for_strat<OrderBroker: OrderRouter + Send + Sync + 'static>(
         &self,
         pool: PgPool,
-
-        #[cfg(not(feature = "backtest"))] weak_client: Weak<OrderBroker>,
-        #[cfg(feature = "backtest")] submitter: &dyn crate::backtester::execution::OrderSubmitter,
-
+        weak_client: Weak<OrderBroker>,
         mut orders: VecDeque<OrderIBKR>,
         order_store: &OrderStore,
     ) -> Result<(), String> {
@@ -985,10 +927,7 @@ impl OrderEngine {
         // i.e. cancel all open orders (since positions are alr correct)
         if qty_diff == 0.0 {
             // Cancel Open Orders
-            #[cfg(not(feature = "backtest"))]
             self.cancel_orders(&asset_type, &weak_client, open_orders, order_store);
-            #[cfg(feature = "backtest")]
-            self.cancel_orders(&asset_type, submitter, open_orders, order_store);
             return Ok(());
         }
 
@@ -998,10 +937,7 @@ impl OrderEngine {
                 && current_qty_diff.abs() > qty_diff.abs())
         {
             // Cancel all open orders first
-            #[cfg(not(feature = "backtest"))]
             self.cancel_orders(&asset_type, &weak_client, open_orders, order_store);
-            #[cfg(feature = "backtest")]
-            self.cancel_orders(&asset_type, submitter, open_orders, order_store);
 
             orders.push_front(OrderIBKR::new(contract, order, -1));
             let handle = self.tokio_handle.clone();
@@ -1014,7 +950,7 @@ impl OrderEngine {
                 });
             }
             #[cfg(feature = "backtest")]
-            Self::place_orders(handle, pool, submitter, orders.into_iter());
+            Self::place_orders(handle, pool, &weak_client, orders.into_iter());
 
             return Ok(());
         }
@@ -1034,7 +970,7 @@ impl OrderEngine {
                 });
             }
             #[cfg(feature = "backtest")]
-            Self::place_orders(handle, pool, submitter, orders.into_iter());
+            Self::place_orders(handle, pool, &weak_client, orders.into_iter());
         }
 
         Ok(())
