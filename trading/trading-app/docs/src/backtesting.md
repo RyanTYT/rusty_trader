@@ -26,8 +26,10 @@ come back through the same `on_fill` when hooks are enabled.
   lock-free.
 - **Oracle** — a `PriceSupplier` over the loaded bars, with a fixed FX map and a
   per-contract cache. There is no live price path in replay.
-- **Broker** — `BacktestBroker` implements `OrderSubmitter`: it allocates ids,
-  parks orders that cannot fill on the current bar, and settles fills.
+- **Client** — `BacktestClient` implements `OrderRouter`, `PriceSource`,
+  `ContractBroker` and `DataBroker`: it allocates ids, parks orders that cannot
+  fill on the current bar, and settles fills. It is the single broker-facing
+  object of a run; the order engine and consolidator pass through to it.
 - **Consolidator** — `new_for_backtest`, which bypasses memoisation so every read
   hits the oracle.
 
@@ -39,12 +41,17 @@ gaps) rather than failing the run.
 
 ## Fills
 
-`FillOutcome` is computed per slot from the bar and the order:
+`FillModel` decides a fill per slot from the bar and the order, returning
+`FillEval::Fill { price }` or `FillEval::Rest`:
 
 - market orders fill at the bar close (with optional slippage bps);
 - limit orders fill if the bar crosses the limit;
 - stop and stop-limit orders trigger off the bar range;
 - a configurable `fill_lag_bars` delays settlement, modelling a real round trip.
+
+`fill_model_for` picks the model from the order type (`LMT`, `STP`); orders with
+no price gate (market, `MIDPRICE`) fall back to a market fill. Forex bars never
+fill as stock-like instruments.
 
 Commission models mirror IBKR's fixed and tiered schedules. Cash is converted to
 SGD through the oracle's FX map (identity for SGD, IDEALPRO pair otherwise),
@@ -54,6 +61,33 @@ Settlement writes what a live fill writes: a transaction row, an additive
 instrument position, and a `CASH:SGD` leg; a synthetic `ExecutionData` report is
 produced so post-commit consumers see the same shape as live.
 
+## FX funding in the DB lane
+
+Live parks a buy until the FX conversion that pays for it fills: the engine
+writes the buy into the backed-up-order store, submits the FX root order, and
+releases the buy when `CASH:<ccy>` is credited.
+
+The DB lane keeps that shape, with one deliberate exception: the replayed FX
+router has no FX bars, so `BacktestClient` settles a `ForexPair` order
+**immediately on submission** at the client's FX map rate (`default_fx_map`, or
+the contract's published close) and releases the parked buys from the store in
+the same call. Every order therefore fills on the bar that emitted it, matching
+the in-memory lane's timing, so the two lanes agree bar for bar.
+
+The conversion is modelled as an ordinary fill (`ForexFillModel`) and its
+commission follows IBKR's spot-currency schedule, not the stock one: 0.20 basis
+points of trade value with a USD 2.00 minimum per order (Tier I). Both lanes
+debit it from `CASH:SGD`. The DB lane charges each funding order as it settles;
+the in-memory lane converts per fill, so on the first foreign purchase it
+charges the commission for every foreign currency the strategy holds a target
+in — the same set the DB lane funds in one go — which keeps the two cash paths
+equal bar for bar. `BacktestResults::compute` excludes `FX:` rows from the trade
+count.
+
+A flip (close one direction, open the other) arrives as two batches in one bar;
+the backtest build nets same-contract, same-action batches before submission so
+one bar books one fill per contract.
+
 ## Output
 
 The run produces an equity curve, per-trade P&L, and a JSON result file. P&L is
@@ -62,8 +96,8 @@ signed correctly for shorts: a sell that closes a long realises
 `(cost − price) × closed`; an opening sell's fees are carried until the closing
 buy. This was a bug for a long time — the original code assumed longs.
 
-Multi-strategy runs share one market pass and give each strategy its own account
-seeded with `starting_capital_sgd / n`; the rollup excludes residual cash.
+Multi-strategy runs share one market pass, one `BacktestClient` and one account;
+fills are attributed to a strategy by `order_reference`.
 
 ## Running it
 

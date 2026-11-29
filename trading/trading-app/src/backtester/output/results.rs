@@ -80,8 +80,10 @@ impl BacktestResults {
     ///
     /// Reads the whole `trading.stock_transactions` table, not just this
     /// strategy's rows, so it assumes the test DB is clean (or that only one
-    /// run is being reported). Option transactions are ignored. `bar_interval`
-    /// is the run's actual bar width and drives Sharpe/Sortino annualization.
+    /// run is being reported). Option transactions are ignored, as are
+    /// `FX:<base>/<quote>` funding conversions (cash movement, not trades).
+    /// `bar_interval` is the run's actual bar width and drives Sharpe/Sortino
+    /// annualization.
     ///
     /// # Errors
     ///
@@ -101,7 +103,9 @@ impl BacktestResults {
         let tuples: Vec<(&str, &str, &str, f64, f64, f64)> = transactions
             .iter()
             .filter_map(|t| match t {
-                TransactionsFullKeys::Stock(s) => Some((
+                // Currency funding conversions are `FX:<base>/<quote>` rows:
+                // cash movement, not instrument trades.
+                TransactionsFullKeys::Stock(s) if !s.stock.starts_with("FX:") => Some((
                     s.stock.as_str(),
                     s.primary_exchange.as_str(),
                     s.currency.as_str(),
