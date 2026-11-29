@@ -7,6 +7,8 @@ use ibapi::{
     prelude::{Contract, Symbol},
 };
 use sqlx::PgPool;
+
+use crate::strategy::strategy::StrategyBroker;
 use crate::broker::data_broker::DefaultDataBroker;
 
 use crate::{
@@ -74,11 +76,12 @@ impl StrategyExecutor for Manual {
         StrategyDetails::new(1, self.name.clone(), false, false)
     }
 
-    fn on_bar_update(
+    fn on_bar_update<M: StrategyBroker>(
         &mut self,
         _contract: &Contract,
         _bar: &HistoricalDataFullKeys,
-        _consolidator: &Arc<Consolidator>,
+        _consolidator: &Arc<M>,
+        _pool: &PgPool,
     ) -> Result<BarUpdateOutcome, String> {
         // Because there r only Stock n Option DB -> this is actually sufficient
         Ok(BarUpdateOutcome::PendingDbQuery(vec![
@@ -109,9 +112,10 @@ impl StrategyExecutor for Manual {
         0
     }
 
-    async fn warm_up_data(
+    async fn warm_up_data<M: StrategyBroker>(
         &mut self,
-        _consolidator: &Arc<Consolidator>,
+        _consolidator: &Arc<M>,
+        _pool: &PgPool,
         #[cfg(feature = "backtest")] _bar_time: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, String> {
         Ok(Utc::now())

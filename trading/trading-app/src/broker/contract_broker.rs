@@ -57,11 +57,17 @@ impl ContractBroker for Arc<Client> {
     }
 }
 
-#[cfg(not(feature = "backtest"))]
 impl<B: crate::broker::data_broker::DataBroker> ContractBroker for Consolidator<B> {
     /// Same as [`Consolidator::validate_contract`] with a 10 s timeout.
     fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
-        self.get_contract_details(contract).map(|v| v.contract)
+        #[cfg(feature = "backtest")]
+        {
+            self.broker.get_validated_contract(contract)
+        }
+        #[cfg(not(feature = "backtest"))]
+        {
+            self.get_contract_details(contract).map(|v| v.contract)
+        }
     }
     /// Full contract details (not just the contract)
     ///
@@ -94,6 +100,13 @@ impl<B: crate::broker::data_broker::DataBroker> Consolidator<B> {
             contract,
         )
         .map(|v| v.contract)
+    }
+
+    /// Replay contracts are trusted as configured: the replay table already
+    /// holds the canonical contract.
+    #[cfg(feature = "backtest")]
+    pub fn validate_contract(&self, contract: Contract) -> Option<Contract> {
+        ContractBroker::get_validated_contract(self, contract)
     }
 
     /// Shared contract-details resolution, memoised by `contract_id`.

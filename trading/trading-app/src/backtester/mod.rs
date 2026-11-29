@@ -484,12 +484,12 @@ async fn run_multi_route_db(pool: PgPool, config: BacktestConfig) -> Result<(), 
     for (i, s) in strategies.iter_mut().enumerate() {
         #[cfg(feature = "backtest")]
         let end = s
-            .warm_up_data(&light.consolidator, bar_times[i])
+            .warm_up_data(&light.consolidator, &light.consolidator.pool, bar_times[i])
             .await
             .map_err(|e| format!("warm_up_data: {e}"))?;
         #[cfg(not(feature = "backtest"))]
         let end = s
-            .warm_up_data(&light.consolidator)
+            .warm_up_data(&light.consolidator, &light.consolidator.pool)
             .await
             .map_err(|e| format!("warm_up_data: {e}"))?;
         warm_ends.push(end);

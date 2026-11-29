@@ -10,6 +10,8 @@ use ibapi::{Client, prelude::Contract};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 use sqlx::PgPool;
+
+use crate::strategy::strategy::StrategyBroker;
 use crate::broker::data_broker::DefaultDataBroker;
 
 // NOTE: adjust this import path if EwmMean doesn't actually live alongside
@@ -342,11 +344,12 @@ impl StrategyExecutor for Noise {
         StrategyDetails::new(1, self.name.clone(), false, false)
     }
 
-    fn on_bar_update(
+    fn on_bar_update<M: StrategyBroker>(
         &mut self,
         contract: &Contract,
         bar: &HistoricalDataFullKeys,
-        consolidator: &Arc<Consolidator>,
+        consolidator: &Arc<M>,
+        _pool: &PgPool,
     ) -> Result<BarUpdateOutcome, String> {
         match self._on_bar_update(contract, bar, consolidator) {
             Ok(v) => Ok(v),
@@ -397,9 +400,10 @@ impl StrategyExecutor for Noise {
         NUM_BARS_PER_DAY * (num_days + 2)
     }
 
-    async fn warm_up_data(
+    async fn warm_up_data<M: StrategyBroker>(
         &mut self,
-        consolidator: &Arc<Consolidator>,
+        consolidator: &Arc<M>,
+        _pool: &PgPool,
         #[cfg(feature = "backtest")] bar_time: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, String> {
         let avg_move_lookback = {
@@ -511,11 +515,11 @@ impl StrategyExecutor for Noise {
 
 #[hotpath::measure_all]
 impl Noise {
-    fn _on_bar_update(
+    fn _on_bar_update<M: StrategyBroker>(
         &mut self,
         _contract: &Contract,
         bar: &HistoricalDataFullKeys,
-        consolidator: &Arc<Consolidator>,
+        consolidator: &Arc<M>,
     ) -> Result<BarUpdateOutcome, BarUpdateOutcome> {
         let noise_data = self
             .data
