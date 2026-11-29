@@ -36,7 +36,6 @@ use crate::{
     database::tables::DbTables,
     broker::order_router::OrderRouter,
     broker::contract_broker::ContractBroker,
-    market_data::traits::historical_data_supplier::PriceSupplier,
 };
 use std::{
     collections::HashMap,
@@ -144,7 +143,7 @@ pub fn on_execution_update<MarketBroker, OrderBroker>(
     backed_up_orders: Arc<OrderStore>,
 ) -> Result<(), String>
 where
-    MarketBroker: PriceSupplier + ContractBroker,
+    MarketBroker: ContractBroker,
     OrderBroker: OrderRouter + Send + Sync + 'static,
 {
     let contract = {
