@@ -12,8 +12,7 @@
 //! freshness is maintained by [`Consolidator::update_at_least_n_days_data`],
 //! which checks bar counts in TimescaleDB before asking IBKR for more.
 //!
-//! Under `feature = "backtest"` the broker is the replay
-//! [`BacktestClient`](crate::backtester::execution::client::BacktestClient) and
+//! Under `feature = "backtest"` the broker is the replay `BacktestClient` and
 //! `Consolidator::new_for_backtest` is used; the rest of the API is unchanged.
 //!
 //! # Calendar rules
