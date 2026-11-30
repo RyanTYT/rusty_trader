@@ -630,6 +630,11 @@ impl TargetPositionsOps for TargetPositionsCRUD<'_> {
         &mut self,
         pk: TargetPositionsPrimaryKeys,
     ) -> Result<Vec<TargetPositionsQtyDiff>, String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.target_positions(),
+            |mem| mem.get_target_pos_diff_by_pk(pk).await
+        );
         let result = match pk {
             TargetPositionsPrimaryKeys::Stock(TargetStockPositionsPrimaryKeys {
                 strategy,
@@ -745,6 +750,11 @@ impl TargetPositionsOps for TargetPositionsCRUD<'_> {
         &mut self,
         strategy: &str,
     ) -> Result<Vec<TargetPositionsQtyDiff>, String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.target_positions(),
+            |mem| mem.get_target_pos_diff_by_strat(strategy).await
+        );
         let result = match self {
             Self::Stock(stk) => sqlx::query_as!(
                 TargetStockPositionsQtyDiff,
@@ -823,6 +833,11 @@ impl TargetPositionsOps for TargetPositionsCRUD<'_> {
     }
 
     async fn clear_strat_pos(&mut self, strategy: &str) -> Result<(), String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.target_positions(),
+            |mem| mem.clear_strat_pos(strategy).await
+        );
         let result = match self {
             Self::Stock(stk) => {
                 sqlx::query!(

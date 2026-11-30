@@ -29,7 +29,8 @@ implement_all_crud_methods!(
     OpenStockOrdersFullKeys,
     OpenStockOrdersPrimaryKeys,
     OpenStockOrdersUpdateKeys,
-    OpenStockOrdersCRUD
+    OpenStockOrdersCRUD,
+    |accounts: &crate::backtester::client::accounts::Accounts| accounts.stock_open_orders()
 );
 
 #[hotpath::measure_all]

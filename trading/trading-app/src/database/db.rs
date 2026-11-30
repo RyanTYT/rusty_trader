@@ -68,6 +68,10 @@ pub enum DbError {
     #[error("invalid table name: {0}")]
     InvalidTable(String),
 
+    /// An in-memory table rejected the write; the string names the key.
+    #[error("in-memory table error: {0}")]
+    InMemory(String),
+
     /// A row could not be decoded into its model type.
     #[error("row decode failed: {0}")]
     Decode(String),

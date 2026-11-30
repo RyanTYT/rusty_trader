@@ -756,43 +756,10 @@ impl<'a> OpenOrdersOps for OpenOrdersCRUD<'a> {
         strategy: &str,
     ) -> Result<Vec<OpenOrdersFullKeys>, String> {
         #[cfg(feature = "backtest")]
-        if let Some(session) = crate::backtester::session::current() {
-            session.assert_local();
-            let Some(st) = session.client().account(strategy) else {
-                return Err(format!(
-                    "get_orders_for_strat: no account registered for '{strategy}'"
-                ));
-            };
-            use crate::backtester::methods::in_memory::bracket::RestingStatus;
-            let book = st.resting_orders.read().expect("resting_orders poisoned");
-            let rows = book
-                .iter()
-                .filter(|ro| {
-                    ro.status == RestingStatus::Resting && ro.active && ro.order_ref == strategy
-                })
-                .map(|ro| {
-                    let signed = if matches!(ro.action, ibapi::orders::Action::Buy) {
-                        ro.qty
-                    } else {
-                        -ro.qty
-                    };
-                    OpenOrdersFullKeys::Stock(OpenStockOrdersFullKeys {
-                        order_perm_id: 0,
-                        order_id: 0,
-                        strategy: strategy.to_string(),
-                        stock: ro.contract.symbol.to_string(),
-                        primary_exchange: ro.contract.primary_exchange.to_string(),
-                        currency: ro.contract.currency.to_string(),
-                        time: chrono::Utc::now(),
-                        quantity: signed,
-                        parent_order_id: 0,
-                        executions: Vec::new(),
-                        filled: 0.0,
-                    })
-                })
-                .collect();
-            return Ok(rows);
-        }
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.open_orders(),
+            |mem| mem.get_orders_for_strat(strategy).await
+        );
         let result = match self {
             Self::Stock(stk) => {
                 let query = sqlx::query_as!(
@@ -857,6 +824,11 @@ impl<'a> OpenOrdersOps for OpenOrdersCRUD<'a> {
     }
 
     async fn delete_orders_for_strat(&mut self, strategy: &str) -> Result<u64, String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.open_orders(),
+            |mem| mem.delete_orders_for_strat(strategy).await
+        );
         let result = match self {
             Self::Stock(stk) => {
                 let query = sqlx::query!(

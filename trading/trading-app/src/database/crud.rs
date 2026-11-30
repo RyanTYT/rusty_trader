@@ -596,14 +596,34 @@ impl<
     }
 }
 
+/// Answers a CRUD call from the replay account when a session is installed.
+///
+/// `$accessor` maps the session's [`Accounts`] to the table handle; `$call`
+/// receives that handle. Falls through to the SQL body when no session is
+/// installed, so live callers are untouched.
+///
+/// [`Accounts`]: crate::backtester::client::accounts::Accounts
+#[cfg(feature = "backtest")]
+#[macro_export]
+macro_rules! in_mem {
+    ($accessor:expr, |$mem:ident| $call:expr) => {
+        if let Some(session) = $crate::backtester::session::current() {
+            session.assert_local();
+            let $mem = ($accessor)(session.client().accounts());
+            return $call;
+        }
+    };
+}
+
 /// Implements [`CRUDTrait`] for a concrete table wrapper by forwarding every
 /// method to its inner [`CRUD`] field.
 ///
-/// Arguments: `(delegator_field, FullKeys, PrimaryKeys, UpdateKeys, Wrapper)`,
-/// where `Wrapper` is a generic type (`$crud<'a>`) exposing `delegator_field`.
+/// Arguments: `(delegator_field, FullKeys, PrimaryKeys, UpdateKeys, Wrapper, mem)`,
+/// where `Wrapper` is a generic type (`$crud<'a>`) exposing `delegator_field`
+/// and `mem` maps the replay account to the same table.
 #[macro_export]
 macro_rules! implement_all_crud_methods {
-    ($delegator:ident, $FullKeys:ty, $PrimaryKeys:ty, $UpdateKeys:ty, $crud:ident) => {
+    ($delegator:ident, $FullKeys:ty, $PrimaryKeys:ty, $UpdateKeys:ty, $crud:ident $(, $mem:expr)?) => {
         #[async_trait::async_trait]
         impl<'a> crate::database::crud::CRUDTrait<$FullKeys, $PrimaryKeys, $UpdateKeys>
             for $crud<'a>
@@ -612,12 +632,20 @@ macro_rules! implement_all_crud_methods {
                 &mut self,
                 raw_item: &$FullKeys,
             ) -> Result<(), crate::database::db::DbError> {
+                $(
+                    #[cfg(feature = "backtest")]
+                    crate::in_mem!($mem, |mem| mem.create(raw_item).await)
+                )?;
                 self.$delegator.create(raw_item).await
             }
             async fn create_or_ignore(
                 &mut self,
                 raw_item: &$FullKeys,
             ) -> Result<(), crate::database::db::DbError> {
+                $(
+                    #[cfg(feature = "backtest")]
+                    crate::in_mem!($mem, |mem| mem.create_or_ignore(raw_item).await)
+                )?;
                 self.$delegator.create_or_ignore(raw_item).await
             }
             async fn read(
@@ -627,6 +655,10 @@ macro_rules! implement_all_crud_methods {
             where
                 $FullKeys: Unpin + for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
             {
+                $(
+                    #[cfg(feature = "backtest")]
+                    crate::in_mem!($mem, |mem| mem.read(raw_pk).await)
+                )?;
                 self.$delegator.read(raw_pk).await
             }
             async fn read_for_update(
@@ -636,6 +668,10 @@ macro_rules! implement_all_crud_methods {
             where
                 $FullKeys: Unpin + for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
             {
+                $(
+                    #[cfg(feature = "backtest")]
+                    crate::in_mem!($mem, |mem| mem.read_for_update(raw_pk).await)
+                )?;
                 self.$delegator.read_for_update(raw_pk).await
             }
             async fn create_or_update(
@@ -643,12 +679,20 @@ macro_rules! implement_all_crud_methods {
                 pk: &$PrimaryKeys,
                 uk: &$UpdateKeys,
             ) -> Result<(), crate::database::db::DbError> {
+                $(
+                    #[cfg(feature = "backtest")]
+                    crate::in_mem!($mem, |mem| mem.create_or_update(pk, uk).await)
+                )?;
                 self.$delegator.create_or_update(pk, uk).await
             }
             async fn read_all(&mut self) -> Result<Vec<$FullKeys>, crate::database::db::DbError>
             where
                 $FullKeys: Unpin + for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
             {
+                $(
+                    #[cfg(feature = "backtest")]
+                    crate::in_mem!($mem, |mem| mem.read_all().await)
+                )?;
                 self.$delegator.read_all().await
             }
             async fn update(
@@ -656,12 +700,20 @@ macro_rules! implement_all_crud_methods {
                 raw_pk: &$PrimaryKeys,
                 raw_update: &$UpdateKeys,
             ) -> Result<u64, crate::database::db::DbError> {
+                $(
+                    #[cfg(feature = "backtest")]
+                    crate::in_mem!($mem, |mem| mem.update(raw_pk, raw_update).await)
+                )?;
                 self.$delegator.update(raw_pk, raw_update).await
             }
             async fn delete(
                 &mut self,
                 raw_pk: &$PrimaryKeys,
             ) -> Result<(), crate::database::db::DbError> {
+                $(
+                    #[cfg(feature = "backtest")]
+                    crate::in_mem!($mem, |mem| mem.delete(raw_pk).await)
+                )?;
                 self.$delegator.delete(raw_pk).await
             }
         }

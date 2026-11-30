@@ -52,7 +52,8 @@ implement_all_crud_methods!(
     OptionTransactionsFullKeys,
     OptionTransactionsPrimaryKeys,
     OptionTransactionsUpdateKeys,
-    OptionTransactionsCRUD
+    OptionTransactionsCRUD,
+    |accounts: &crate::backtester::client::accounts::Accounts| accounts.option_transactions()
 );
 
 #[hotpath::measure_all]

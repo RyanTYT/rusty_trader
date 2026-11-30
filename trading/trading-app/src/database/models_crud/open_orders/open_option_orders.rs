@@ -30,7 +30,8 @@ implement_all_crud_methods!(
     OpenOptionOrdersFullKeys,
     OpenOptionOrdersPrimaryKeys,
     OpenOptionOrdersUpdateKeys,
-    OpenOptionOrdersCRUD
+    OpenOptionOrdersCRUD,
+    |accounts: &crate::backtester::client::accounts::Accounts| accounts.option_open_orders()
 );
 
 #[hotpath::measure_all]

@@ -61,7 +61,8 @@ implement_all_crud_methods!(
     TargetOptionPositionsFullKeys,
     TargetOptionPositionsPrimaryKeys,
     TargetOptionPositionsUpdateKeys,
-    TargetOptionPositionsCRUD
+    TargetOptionPositionsCRUD,
+    |accounts: &crate::backtester::client::accounts::Accounts| accounts.option_target_positions()
 );
 
 #[hotpath::measure_all]

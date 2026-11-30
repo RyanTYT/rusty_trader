@@ -34,7 +34,8 @@ implement_all_crud_methods!(
     CurrentOptionPositionsFullKeys,
     CurrentOptionPositionsPrimaryKeys,
     CurrentOptionPositionsUpdateKeys,
-    CurrentOptionPositionsCRUD
+    CurrentOptionPositionsCRUD,
+    |accounts: &crate::backtester::client::accounts::Accounts| accounts.option_current_positions()
 );
 
 #[hotpath::measure_all]
