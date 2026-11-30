@@ -55,7 +55,8 @@ implement_all_crud_methods!(
     TargetStockPositionsFullKeys,
     TargetStockPositionsPrimaryKeys,
     TargetStockPositionsUpdateKeys,
-    TargetStockPositionsCRUD
+    TargetStockPositionsCRUD,
+    |accounts: &crate::backtester::client::accounts::Accounts| accounts.stock_target_positions()
 );
 
 #[hotpath::measure_all]

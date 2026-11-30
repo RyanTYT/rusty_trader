@@ -57,7 +57,8 @@ implement_all_crud_methods!(
     StockTransactionsFullKeys,
     StockTransactionsPrimaryKeys,
     StockTransactionsUpdateKeys,
-    StockTransactionsCRUD
+    StockTransactionsCRUD,
+    |accounts: &crate::backtester::client::accounts::Accounts| accounts.stock_transactions()
 );
 
 #[hotpath::measure_all]

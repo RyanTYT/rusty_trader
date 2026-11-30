@@ -663,6 +663,11 @@ impl TransactionsOps for TransactionsCRUD<'_> {
         &mut self,
         pk: TransactionsUnderlyingPrimaryKeys,
     ) -> Result<Option<TransactionsFullKeys>, String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.transactions(),
+            |mem| mem.read_last_transaction(pk).await
+        );
         let result = match pk {
             TransactionsUnderlyingPrimaryKeys::Stock(StockTransactionsUnderlyingPrimaryKeys {
                 stock,
@@ -761,6 +766,11 @@ impl TransactionsOps for TransactionsCRUD<'_> {
         strategy: &str,
         since_opt: Option<DateTime<Utc>>,
     ) -> Result<Vec<TransactionsFullKeys>, String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.transactions(),
+            |mem| mem.read_all_transactions_of_strat(strategy, since_opt).await
+        );
         let result = match since_opt {
             Some(since) => match self {
                 TransactionsCRUD::Stock(stk) => sqlx::query_as!(

@@ -1016,33 +1016,10 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
         strategy: &str,
     ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
         #[cfg(feature = "backtest")]
-        if let Some(session) = crate::backtester::session::current() {
-            session.assert_local();
-            let Some(st) = session.client().account(strategy) else {
-                return Err(format!(
-                    "get_pos_by_strat: no account registered for '{strategy}'"
-                ));
-            };
-            let rows = st
-                .current_positions_snapshot()
-                .into_iter()
-                .filter(|(k, _)| k.strategy == strategy)
-                .map(|(k, p)| {
-                    CurrentPositionsFullKeys::Stock(CurrentStockPositionsFullKeys {
-                        strategy: k.strategy,
-                        stock: k.stock,
-                        primary_exchange: k.primary_exchange,
-                        currency: k.currency,
-                        quantity: p.quantity,
-                        avg_price: p.avg_price,
-                        // Replay-time stamp; consumers read only
-                        // stock/currency/quantity/avg_price.
-                        last_updated: chrono::Utc::now(),
-                    })
-                })
-                .collect();
-            return Ok(rows);
-        }
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),
+            |mem| mem.get_pos_by_strat(strategy).await
+        );
         // Db body — the live path, and BacktestMode::Db under backtest builds.
         {
             let result = match self {
@@ -1113,6 +1090,11 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
         &mut self,
         pk: CurrentPositionsPrimaryKeys,
     ) -> Result<Option<CurrentPositionsFullKeys>, String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),
+            |mem| mem.get_pos_by_pk(pk).await
+        );
         let result = match pk {
             CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
                 stock,
@@ -1207,6 +1189,11 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
     /// group (`(ARRAY_AGG(strategy))[1]`) and `last_updated` is likewise
     /// arbitrary; callers must not rely on either.
     async fn get_all_pos_grouped(&mut self) -> Result<Vec<CurrentPositionsFullKeys>, String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),
+            |mem| mem.get_all_pos_grouped().await
+        );
         let result = match self {
             Self::Stock(_) => sqlx::query_as!(
                 CurrentStockPositionsFullKeys,
@@ -1281,6 +1268,11 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
     /// `AVG(avg_price)` (there is normally one row per strategy/instrument, so
     /// this equals that row's price).
     async fn get_all_pos_grouped_by_strat(&mut self) -> Result<Vec<CurrentPositionsFullKeys>, String> {
+        #[cfg(feature = "backtest")]
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),
+            |mem| mem.get_all_pos_grouped_by_strat().await
+        );
         let result = match self {
             Self::Stock(_) => sqlx::query_as!(
                 CurrentStockPositionsFullKeys,
@@ -1343,45 +1335,10 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
         uk: CurrentPositionsUpdateKeys,
     ) -> Result<(), String> {
         #[cfg(feature = "backtest")]
-        if let Some(session) = crate::backtester::session::current() {
-            session.assert_local();
-            if let (
-                CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
-                    stock,
-                    primary_exchange,
-                    currency,
-                    strategy,
-                }),
-                CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
-                    quantity: Some(quantity),
-                    avg_price,
-                    last_updated: _,
-                }),
-            ) = (&pk, &uk)
-            {
-                let Some(st) = session.client().account(strategy) else {
-                    return Err(format!(
-                        "update_positions_additive: no account registered for '{strategy}'"
-                    ));
-                };
-                st.update_current_additive(
-                    crate::backtester::client::accounts::PositionKey {
-                        strategy: strategy.clone(),
-                        stock: stock.clone(),
-                        primary_exchange: primary_exchange.clone(),
-                        currency: currency.clone(),
-                    },
-                    *quantity,
-                    avg_price.unwrap_or(0.0),
-                );
-                return Ok(());
-            }
-            return Err(
-                "update_positions_additive: only Stock rows with a quantity are supported \
-                 by the in-memory ledger"
-                    .into(),
-            );
-        }
+        crate::in_mem!(
+            |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),
+            |mem| mem.update_positions_additive(pk, uk).await
+        );
         match (pk, uk) {
             (
                 CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
