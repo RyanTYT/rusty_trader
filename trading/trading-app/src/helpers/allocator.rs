@@ -12,19 +12,20 @@
 //! `sum(delta) == 0`, and nothing is booked for a conversion that could not be
 //! planned.
 //!
-//! Needs `Consolidator::get_fund_value(handle, pool) -> Result<f64, String>`
+//! Needs `StrategyBroker::get_fund_value(handle) -> Result<f64, String>`
 //! and `OrderEngine::place_order_checked(handle, pool, weak_client, order)
 //! -> Result<i32, String>`.
 
 use crate::database::tables::DbTables;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use ibapi::Client;
 use ibapi::orders::{Action, order_builder::market_order};
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use crate::{
+    broker::{data_broker::DataBroker, order_router::OrderRouter},
+    contract::build_contract_from_stock,
     database::{
         models::{AssetType, CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys},
         models_crud::current_positions::current_positions::{
@@ -33,12 +34,12 @@ use crate::{
         },
     },
     execution::order_engine::{OrderEngine, OrderIBKR},
-    contract::build_contract_from_stock,
     market_data::{
         consolidator::Consolidator,
         traits::{historical_data_supplier::PriceSupplier, strategy_value::GetStrategyValue},
     },
-    strategy::strategy::StrategyFund,
+    schedule::contract_scheduler::ContractScheduler,
+    strategy::strategy::{StrategyBroker, StrategyFund},
 };
 
 /// The unallocated bucket: never in the roster, accepts any currency.
@@ -136,15 +137,20 @@ struct Move {
 /// weight, a non-positive fund value or available capital, a failed FX price
 /// lookup or DB write, a rejected funding order, a 60-second FX fill timeout,
 /// or (under the `backtest` feature) any conversion at all.
-pub fn fund_strategies(
+pub fn fund_strategies<R, B, S>(
     handle: &Handle,
-    client: &Arc<Client>,
-    consolidator: &Arc<Consolidator>,
+    client: &Arc<R>,
+    consolidator: &Arc<Consolidator<B, S>>,
     strategies: &[(String, StrategyFund)],
     pool: PgPool,
-) -> Result<FundingSummary, String> {
+) -> Result<FundingSummary, String>
+where
+    R: OrderRouter + Send + Sync + 'static,
+    B: DataBroker,
+    S: ContractScheduler + Send + Sync,
+{
     // ── Snapshot ────────────────────────────────────────────────────────
-    let fund_value = consolidator.get_fund_value(&handle, &pool)?;
+    let fund_value = consolidator.get_fund_value(handle)?;
     let rows = on_rt!(handle, {
         let pool = pool.clone();
         async move {
@@ -426,44 +432,44 @@ pub fn fund_strategies(
 
     // ── Execute conversions, waiting for the hub's bought leg ───────────
     for (sell, buy, buy_qty) in &fx {
+        #[cfg(not(feature = "backtest"))]
         let before = hub_cash(handle, &pool)?.get(buy).copied().unwrap_or(0.0);
 
-        #[cfg(feature = "backtest")]
-        return Err(format!(
-            "funding: FX {sell} -> {buy} is not available under the backtest feature"
-        ));
-        #[cfg(not(feature = "backtest"))]
-        {
-            let mut order = market_order(Action::Buy, *buy_qty);
-            order.order_ref = UNALLOCATED.to_string();
-            OrderEngine::place_order_checked(
-                handle.clone(),
-                pool.clone(),
-                &Arc::downgrade(&consolidator.broker),
-                OrderIBKR::new(
-                    build_contract_from_stock(
-                        &format!("FX:{sell}/{buy}"),
-                        &String::new(),
-                        &String::new(),
-                    ),
-                    order,
-                    -1,
+        let mut order = market_order(Action::Buy, *buy_qty);
+        order.order_ref = UNALLOCATED.to_string();
+        OrderEngine::place_order_checked(
+            handle.clone(),
+            pool.clone(),
+            &Arc::downgrade(client),
+            OrderIBKR::new(
+                build_contract_from_stock(
+                    &format!("FX:{sell}/{buy}"),
+                    &String::new(),
+                    &String::new(),
                 ),
-            )
-            .map_err(|e| format!("funding: FX {sell} -> {buy} rejected: {e}"))?;
-        }
+                order,
+                -1,
+            ),
+        )
+        .map_err(|e| format!("funding: FX {sell} -> {buy} rejected: {e}"))?;
 
         if buy_qty * rates.get(buy).copied().unwrap_or(1.0) < 25_000.0 {
             tracing::warn!("funding: {sell} -> {buy} below IDEALPRO minimum, routed odd-lot");
         }
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while hub_cash(handle, &pool)?.get(buy).copied().unwrap_or(0.0) + EPS < before + buy_qty {
-            if std::time::Instant::now() >= deadline {
-                return Err(format!(
-                    "funding: FX fill for CASH:{buy} did not arrive in 60s"
-                ));
+
+        // The replay fills the conversion on submit, so there is nothing to wait for.
+        #[cfg(not(feature = "backtest"))]
+        {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while hub_cash(handle, &pool)?.get(buy).copied().unwrap_or(0.0) + EPS < before + buy_qty
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "funding: FX fill for CASH:{buy} did not arrive in 60s"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(250));
             }
-            std::thread::sleep(Duration::from_millis(250));
         }
     }
 
@@ -544,14 +550,18 @@ fn acceptable_currencies(
 
 /// One additive CASH row write. `avg_price` is the currency's SGD rate, matching
 /// what the syncer stores for cash rows.
-fn write_cash(
+fn write_cash<B, S>(
     handle: &Handle,
-    consolidator: &Arc<Consolidator>,
+    consolidator: &Arc<Consolidator<B, S>>,
     pool: &PgPool,
     strategy: &str,
     currency: &str,
     quantity: f64,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    B: DataBroker,
+    S: ContractScheduler + Send + Sync,
+{
     if quantity.abs() <= EPS {
         return Ok(());
     }
@@ -585,8 +595,6 @@ fn write_cash(
                     avg_price: Some(avg_price),
                     last_updated: None,
                 }),
-                #[cfg(feature = "backtest")]
-                crate::backtester::setup::config::BacktestMode::Db,
             )
             .await
     });
@@ -601,8 +609,6 @@ fn hub_cash(handle: &Handle, pool: &PgPool) -> Result<BTreeMap<String, f64>, Str
         db.current_positions(&AssetType::Stock)
             .get_pos_by_strat(
                 UNALLOCATED,
-                #[cfg(feature = "backtest")]
-                crate::backtester::setup::config::BacktestMode::Db,
             )
             .await
     });
