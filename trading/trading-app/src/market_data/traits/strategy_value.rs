@@ -12,34 +12,33 @@
 //!
 //! Prices come from the memoised `GetPrice` function in the live path (15-minute
 //! TTL) and the strategy value itself is memoised for 60 seconds. Under
-//! `feature = "backtest"` the memoised path is bypassed and prices come from the
-//! [`PriceSupplier`], with an in-memory positions snapshot when one is active.
+//! `feature = "backtest"` the memoised path is bypassed and positions come from
+//! the replay client's account, priced through its [`PriceSource`].
 //!
 //! FX rates are cached per contract for the duration of one valuation, so a book
 //! with many USD names performs one rate lookup.
 //!
 //! [`PriceSupplier`]: crate::market_data::traits::historical_data_supplier::PriceSupplier
+//! [`PriceSource`]: crate::broker::price_source::PriceSource
 
 use crate::database::tables::DbTables;
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 #[cfg(feature = "backtest")]
-use crate::backtester::setup::config::BacktestMode;
-use ibapi::{Client, contracts::Contract, prelude::SecurityType};
+use crate::backtester::client::accounts::{InMemoryPosition, PositionKey};
+use ibapi::{contracts::Contract, prelude::SecurityType};
 use sqlx::PgPool;
 
 use crate::{
+    contract::{HashContract, LocalContractTypes, get_contract_from},
     database::{
         models::AssetType,
         models_crud::current_positions::current_positions::{
             CurrentPositionsFullKeys, CurrentPositionsOps,
         },
     },
-    contract::{HashContract, LocalContractTypes, get_contract_from},
-    market_data::{
-        consolidator::{Consolidator, MemoisedConsolidatorFns},
-    },
     helpers::memoise::AnyMemoized,
+    market_data::consolidator::{Consolidator, MemoisedConsolidatorFns},
 };
 use crate::schedule::contract_scheduler::ContractScheduler;
 
@@ -57,7 +56,9 @@ pub trait GetStrategyValue {
     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> GetStrategyValue for Consolidator<B, S> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync>
+    GetStrategyValue for Consolidator<B, S>
+{
     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String> {
         #[cfg(not(feature = "backtest"))]
         {
@@ -74,14 +75,91 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
         }
         #[cfg(feature = "backtest")]
         {
-            // Backtest: bypass the (empty) memoiser + call the supplier directly.
-            Self::_get_strategy_sgd_value_backtest::<B>(&self.broker, &self.pool, strategy)
+            let positions = Self::_positions_from_account(strategy)?;
+
+            Self::_get_positions_value(
+                |contract| {
+                    crate::broker::price_source::PriceSource::get_current_price(
+                        &self.broker, contract, false,
+                    )
+                },
+                positions,
+            )
         }
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
-    // Ignore Options contracts for this for the time being
+/// One position distilled for valuation: the contract to price plus its signed
+/// quantity and quote currency.
+struct ValuationPosition {
+    stock: String,
+    currency: String,
+    quantity: f64,
+    contract: Contract,
+}
+
+impl ValuationPosition {
+    /// Builds a row from a database position, keeping the option identity that
+    /// [`LocalContractTypes::CurrentPosFk`] encodes.
+    fn from_current(position: CurrentPositionsFullKeys) -> Self {
+        let (stock, currency, quantity) = match &position {
+            CurrentPositionsFullKeys::Stock(v) => {
+                (v.stock.clone(), v.currency.clone(), v.quantity)
+            }
+            CurrentPositionsFullKeys::Options(v) => {
+                (v.stock.clone(), v.currency.clone(), v.quantity)
+            }
+        };
+        let contract = get_contract_from(&LocalContractTypes::CurrentPosFk(position));
+
+        Self {
+            stock,
+            currency,
+            quantity,
+            contract,
+        }
+    }
+
+    /// Builds a row from a replay account. `CASH:<ccy>` rows are the cash leg,
+    /// so they are priced as their IDEALPRO pair against SGD.
+    #[cfg(feature = "backtest")]
+    fn from_account(key: PositionKey, position: InMemoryPosition) -> Self {
+        let contract = if key.stock == "CASH:SGD" {
+            Contract {
+                symbol: "SGD".into(),
+                security_type: SecurityType::ForexPair,
+                exchange: "IDEALPRO".into(),
+                currency: "SGD".into(),
+                ..Default::default()
+            }
+        } else if let Some(currency) = key.stock.strip_prefix("CASH:") {
+            Contract {
+                symbol: currency.to_string().into(),
+                security_type: SecurityType::ForexPair,
+                exchange: "IDEALPRO".into(),
+                currency: "SGD".into(),
+                ..Default::default()
+            }
+        } else {
+            crate::contract::build_contract_from_stock(
+                &key.stock,
+                &key.primary_exchange,
+                &key.currency,
+            )
+        };
+
+        Self {
+            stock: key.stock,
+            currency: key.currency,
+            quantity: position.quantity,
+            contract,
+        }
+    }
+}
+
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync>
+    Consolidator<B, S>
+{
     /// Live valuation body: reads the strategy's positions, then prices them.
     ///
     /// The database read runs on a spawned task and is awaited with
@@ -94,322 +172,133 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
         pool: &PgPool,
         strategy: &str,
     ) -> Result<f64, String> {
-        let pool = pool.clone();
+        let positions = Self::_positions_from_db(handle, pool, strategy)?
+            .into_iter()
+            .map(ValuationPosition::from_current)
+            .collect();
 
+        Self::_get_positions_value(
+            |contract| {
+                let boxed = get_current_price_fn.call_any(Box::new((
+                    broker.clone(),
+                    contract,
+                    false,
+                    Vec::<String>::new(),
+                    false,
+                )))?;
+                boxed
+                    .downcast::<f64>()
+                    .map(|v| *v)
+                    .map_err(|_| "GetPrice memoiser: unexpected return type".to_string())
+            },
+            positions,
+        )
+    }
+
+    #[cfg(not(feature = "backtest"))]
+    fn _positions_from_db(
+        handle: &tokio::runtime::Handle,
+        pool: &PgPool,
+        strategy: &str,
+    ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
+        let pool = pool.clone();
         let strategy = strategy.to_string();
         let join_handle = handle.spawn(async move {
             let mut db = crate::database::db::DbDirect::connect(&pool);
             let mut current_stock_positions_crud = db.current_positions(&AssetType::Stock);
-            let res = current_stock_positions_crud
-                .get_pos_by_strat(
-                    &strategy,
-                )
-                .await;
-            res
+            current_stock_positions_crud.get_pos_by_strat(&strategy).await
         });
-        let positions = futures::executor::block_on(join_handle).map_err(|e| e.to_string())??;
 
-        Self::_get_positions_value(broker, get_current_price_fn, positions)
+        futures::executor::block_on(join_handle).map_err(|e| e.to_string())?
+    }
+
+    /// Replay positions come from the client's account for the strategy.
+    #[cfg(feature = "backtest")]
+    fn _positions_from_account(strategy: &str) -> Result<Vec<ValuationPosition>, String> {
+        let session = crate::backtester::session::current().ok_or_else(|| {
+            "strategy valuation requires an installed replay session".to_string()
+        })?;
+        let account = session
+            .client()
+            .account(strategy)
+            .ok_or_else(|| format!("no account registered for '{strategy}'"))?;
+
+        Ok(account
+            .current_positions_snapshot()
+            .into_iter()
+            .map(|(key, position)| ValuationPosition::from_account(key, position))
+            .collect())
     }
 
     /// Prices a list of positions and returns their signed SGD value.
     ///
     /// Skips zero quantities. A `ForexPair` position is itself the cash leg, so
     /// its own price is the rate (`CASH:SGD` is hard-coded to 1.0). Any other
-    /// non-SGD currency is converted via `<currency>/SGD`; the instrument price
-    /// and the FX rate each come from the `GetPrice` memoiser, and rates are
-    /// cached per contract for this call.
+    /// non-SGD currency is converted via `<currency>/SGD`; rates are cached for
+    /// this call.
     ///
     /// # Errors
     ///
     /// Propagates price lookup failures. A missing `CASH:<ccy>` conversion pair
     /// surfaces as an error from the price request.
-    fn _get_positions_value(
-        broker: &B,
-        get_current_price_fn: &Box<dyn AnyMemoized>,
-        positions: Vec<CurrentPositionsFullKeys>,
-    ) -> Result<f64, String> {
-        let mut sgd_value = 0.0;
-        let mut exchange_rates: HashMap<HashContract, f64> = HashMap::new();
-
-        // Typed wrapper around call_any so the Box::new + downcast boilerplate
-        // and the client clone only happen in one place. Captures
-        // `get_current_price_fn`/`client` by reference — fine since it's
-        // only ever called synchronously within this loop, never stored.
-        let call_price = |contract: Contract,
-                          vwap: bool,
-                          generic_ticks: Vec<String>,
-                          is_second_try: bool|
-         -> Result<f64, String> {
-            let boxed = get_current_price_fn.call_any(Box::new((
-                broker.clone(),
-                contract,
-                vwap,
-                generic_ticks,
-                is_second_try,
-            )))?;
-            boxed
-                .downcast::<f64>()
-                .map(|v| *v)
-                .map_err(|_| "GetPrice memoiser: unexpected return type".to_string())
-        };
-
-        for position in positions {
-            let (stock, currency, quantity) = match &position {
-                CurrentPositionsFullKeys::Stock(v) => {
-                    (v.stock.clone(), v.currency.clone(), v.quantity)
-                }
-                CurrentPositionsFullKeys::Options(v) => {
-                    (v.stock.clone(), v.currency.clone(), v.quantity)
-                }
-            };
-
-            if quantity == 0.0 {
-                continue;
-            }
-
-            let contract = get_contract_from(&LocalContractTypes::CurrentPosFk(position));
-
-            if contract.security_type == SecurityType::ForexPair {
-                let hash_contract = HashContract::new(contract.clone());
-                if !exchange_rates.contains_key(&hash_contract) {
-                    let rate = if stock == "CASH:SGD" {
-                        1.0
-                    } else {
-                        call_price(contract.clone(), false, vec![], false)?
-                    };
-                    exchange_rates.insert(hash_contract.clone(), rate);
-                }
-                sgd_value += exchange_rates.get(&hash_contract).unwrap() * quantity;
-                continue;
-            }
-
-            if currency != "SGD" {
-                let fx_contract = Contract {
-                    symbol: currency.into(),
-                    security_type: ibapi::prelude::SecurityType::ForexPair,
-                    exchange: "IDEALPRO".into(),
-                    currency: "SGD".into(),
-                    ..Default::default()
-                };
-                let hash_contract = HashContract::new(fx_contract.clone());
-                if !exchange_rates.contains_key(&hash_contract) {
-                    let rate = call_price(fx_contract, false, vec![], false)?;
-                    exchange_rates.insert(hash_contract.clone(), rate);
-                }
-
-                let mkt_value = call_price(contract, false, vec![], false)? * quantity;
-                sgd_value += exchange_rates.get(&hash_contract).unwrap() * mkt_value;
-            } else {
-                let mkt_value = call_price(contract, false, vec![], false)? * quantity;
-                sgd_value += mkt_value;
-            }
-        }
-
-        Ok(sgd_value)
-    }
-
-    /// Backtest-only variant of `_get_strategy_sgd_value` — mirrors the prod
-    /// position-valuation logic but calls `price_supplier.get_current_price`
-    /// instead of the IBKR `GetPrice` memoiser. Under backtest the prod
-    /// `_get_strategy_sgd_value` (which takes `&Arc<Client>` + the memoiser) is
-    /// cfg-gated out.
-    #[cfg(feature = "backtest")]
-    pub(crate) fn _get_strategy_sgd_value_backtest<
-        P: crate::broker::price_source::PriceSource,
-    >(
-        broker: &B,
-        pool: &PgPool,
-        strategy: &str,
-    ) -> Result<f64, String> {
-        // In-memory mode: read positions from the thread-local InMemoryState
-        // (set by InMemoryReplay) instead of the DB. Avoids the DB round-trip.
-        if let Some(state) = crate::backtester::session::current()
-            .and_then(|session| session.client().account(strategy))
-        {
-            return Self::_get_strategy_sgd_value_from_positions::<P>(
-                broker,
-                state.current_positions_snapshot(),
-            );
-        }
-        let pool = pool.clone();
-
-        let strategy = strategy.to_string();
-        let join_handle = tokio::spawn(async move {
-            let mut db = crate::database::db::DbDirect::connect(&pool);
-            let mut current_stock_positions_crud = db.current_positions(&AssetType::Stock);
-            #[cfg(feature = "backtest")]
-            let res = current_stock_positions_crud
-                .get_pos_by_strat(&strategy)
-                .await;
-            #[cfg(not(feature = "backtest"))]
-            let res = current_stock_positions_crud
-                .get_pos_by_strat(&strategy)
-                .await;
-            res
-        });
-        let positions = futures::executor::block_on(join_handle).map_err(|e| e.to_string())??;
-
+    fn _get_positions_value<P>(mut call_price: P, positions: Vec<ValuationPosition>) -> Result<f64, String>
+    where
+        P: FnMut(Contract) -> Result<f64, String>,
+    {
         let mut sgd_value = 0.0;
         let mut exchange_rates: HashMap<HashContract<'static>, f64> = HashMap::new();
 
-        // The broker port takes (Contract, bool); the legacy tick list is gone.
-        let call_price = |contract: Contract,
-                          _vwap: bool,
-                          _generic_ticks: Vec<String>,
-                          _is_second_try: bool|
-         -> Result<f64, String> {
-            crate::broker::price_source::PriceSource::get_current_price(broker, contract, false)
-        };
-
         for position in positions {
-            let (stock, currency, quantity) = match &position {
-                CurrentPositionsFullKeys::Stock(v) => {
-                    (v.stock.clone(), v.currency.clone(), v.quantity)
-                }
-                CurrentPositionsFullKeys::Options(v) => {
-                    (v.stock.clone(), v.currency.clone(), v.quantity)
-                }
-            };
-
-            if quantity == 0.0 {
+            if position.quantity == 0.0 {
                 continue;
             }
 
-            let contract = get_contract_from(&LocalContractTypes::CurrentPosFk(position));
-
-            if contract.security_type == SecurityType::ForexPair {
-                let hash_contract = HashContract::borrowed(&contract);
+            if position.contract.security_type == SecurityType::ForexPair {
+                let hash_contract = HashContract::borrowed(&position.contract);
                 if !exchange_rates.contains_key(&hash_contract) {
-                    let rate = if stock == "CASH:SGD" {
+                    let rate = if position.stock == "CASH:SGD" {
                         1.0
                     } else {
-                        call_price(contract.clone(), false, vec![], false)?
+                        call_price(position.contract.clone())?
                     };
                     exchange_rates.insert(hash_contract.static_clone(), rate);
                 }
-                sgd_value += exchange_rates.get(&hash_contract).unwrap() * quantity;
+                sgd_value += exchange_rates.get(&hash_contract).unwrap() * position.quantity;
                 continue;
             }
 
-            if currency != "SGD" {
+            if position.currency != "SGD" {
                 let fx_contract = Contract {
-                    symbol: currency.into(),
-                    security_type: ibapi::prelude::SecurityType::ForexPair,
-                    exchange: "IDEALPRO".into(),
-                    currency: "SGD".into(),
-                    ..Default::default()
-                };
-                let hash_contract = HashContract::borrowed(&fx_contract);
-                if !exchange_rates.contains_key(&hash_contract) {
-                    let rate = call_price(fx_contract.clone(), false, vec![], false)?;
-                    exchange_rates.insert(hash_contract.static_clone(), rate);
-                }
-
-                let mkt_value = call_price(contract, false, vec![], false)? * quantity;
-                sgd_value += exchange_rates.get(&hash_contract).unwrap() * mkt_value;
-            } else {
-                let mkt_value = call_price(contract, false, vec![], false)? * quantity;
-                sgd_value += mkt_value;
-            }
-        }
-
-        Ok(sgd_value)
-    }
-
-    /// In-memory helper: value a list of in-memory positions (from
-    /// `InMemoryState`) into SGD. Mirrors the DB path's valuation (CASH:SGD =
-    /// rate 1.0; non-SGD positions are FX-converted via the price supplier).
-    /// Only handles Stock + CASH:* (the Noise strategy's scope).
-    /// In-memory valuation of snapshot positions into SGD (backtest only).
-    ///
-    /// Supports stock rows and `CASH:*` rows; options are not handled here because
-    /// the in-memory replay state does not model them. `CASH:SGD` contributes at
-    /// 1.0, other cash rows via their FX pair, and non-SGD stocks via
-    /// `<currency>/SGD`, with rates cached per call.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any price-supplier failure.
-    #[cfg(feature = "backtest")]
-    pub(crate) fn _get_strategy_sgd_value_from_positions<
-        P: crate::broker::price_source::PriceSource,
-    >(
-        broker: &B,
-        positions: Vec<(
-            crate::backtester::client::accounts::PositionKey,
-            crate::backtester::client::accounts::InMemoryPosition,
-        )>,
-    ) -> Result<f64, String> {
-        use crate::backtester::client::accounts::PositionKey;
-        use crate::contract::HashContract;
-        use ibapi::contracts::Contract;
-        use ibapi::prelude::SecurityType;
-        use std::collections::HashMap;
-
-        let call_price = |contract: Contract| -> Result<f64, String> {
-            crate::broker::price_source::PriceSource::get_current_price(broker, contract, false)
-        };
-        let mut sgd_value = 0.0;
-        let mut exchange_rates: HashMap<HashContract<'static>, f64> = HashMap::new();
-
-        for (key, pos) in positions {
-            use crate::contract::build_contract_from_stock;
-
-            if pos.quantity.abs() < 1e-9 {
-                continue;
-            }
-            if key.stock == "CASH:SGD" {
-                sgd_value += pos.quantity * 1.0;
-                continue;
-            }
-            if key.stock.starts_with("CASH:") {
-                // Non-SGD cash: value via the FX pair (base=stock, quote=SGD).
-                let fx_contract = Contract {
-                    symbol: key.stock.trim_start_matches("CASH:").to_string().into(),
-                    security_type: SecurityType::ForexPair,
-                    exchange: "IDEALPRO".into(),
-                    currency: "SGD".into(),
-                    ..Default::default()
-                };
-                let rate = call_price(fx_contract.clone())?;
-                sgd_value += pos.quantity * rate;
-                continue;
-            }
-            // Stock position.
-            let contract =
-                build_contract_from_stock(&key.stock, &key.primary_exchange, &key.currency);
-            let price = call_price(contract.clone())?;
-            let mkt_value = price * pos.quantity;
-
-            // println!("Market value: {mkt_value}, price: {price}, qty: {}", pos.quantity);
-            if key.currency == "SGD" {
-                sgd_value += mkt_value;
-            } else {
-                let fx_contract = Contract {
-                    symbol: key.currency.clone().into(),
+                    symbol: position.currency.clone().into(),
                     security_type: SecurityType::ForexPair,
                     exchange: "IDEALPRO".into(),
                     currency: "SGD".into(),
                     ..Default::default()
                 };
                 let hash_contract = HashContract::borrowed(&fx_contract);
-                let rate = if let Some(&r) = exchange_rates.get(&hash_contract) {
-                    r
+                let rate = if let Some(&rate) = exchange_rates.get(&hash_contract) {
+                    rate
                 } else {
-                    let r = call_price(fx_contract.clone())?;
-                    exchange_rates.insert(hash_contract.into_owned(), r);
-                    r
+                    let rate = call_price(fx_contract.clone())?;
+                    exchange_rates.insert(hash_contract.static_clone(), rate);
+                    rate
                 };
-                // println!("Currency Rate: {rate}");
+
+                let mkt_value = call_price(position.contract)? * position.quantity;
                 sgd_value += rate * mkt_value;
+            } else {
+                let mkt_value = call_price(position.contract)? * position.quantity;
+                sgd_value += mkt_value;
             }
         }
+
         Ok(sgd_value)
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
+impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync>
+    Consolidator<B, S>
+{
     /// Valuates the **whole fund** (all strategies' grouped positions) in SGD.
     ///
     /// Uses `get_all_pos_grouped` and the live `GetPrice` memoiser. Intended for
@@ -423,7 +312,7 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
     /// Panics if the `GetPrice` memoiser was never installed (live consolidators
     /// always install it; a backtest consolidator should use
     /// [`GetStrategyValue`] instead).
-    pub(crate) fn get_fund_value(
+    pub(crate) fn _get_fund_value(
         &self,
         handle: &tokio::runtime::Handle,
         pool: &PgPool,
@@ -439,13 +328,29 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
             })
             .map_err(|e| format!("failed to fetch all pos: {e:?}"))?;
 
+        let get_current_price_fn = self
+            .memoisers
+            .get(&MemoisedConsolidatorFns::GetPrice)
+            .unwrap();
+
         Self::_get_positions_value(
-            &self.broker,
-            &self
-                .memoisers
-                .get(&MemoisedConsolidatorFns::GetPrice)
-                .unwrap(),
-            positions,
+            |contract| {
+                let boxed = get_current_price_fn.call_any(Box::new((
+                    self.broker.clone(),
+                    contract,
+                    false,
+                    Vec::<String>::new(),
+                    false,
+                )))?;
+                boxed
+                    .downcast::<f64>()
+                    .map(|v| *v)
+                    .map_err(|_| "GetPrice memoiser: unexpected return type".to_string())
+            },
+            positions
+                .into_iter()
+                .map(ValuationPosition::from_current)
+                .collect(),
         )
     }
 }
