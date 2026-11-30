@@ -225,7 +225,7 @@ impl<B: DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
 }
 
 #[cfg(feature = "backtest")]
-impl Consolidator<Arc<crate::backtester::execution::client::BacktestClient>> {
+impl Consolidator<Arc<crate::backtester::client::BacktestClient>> {
     /// Builds a replay consolidator whose reads go to `broker`.
     ///
     /// Unlike [`Consolidator::new`], this installs **no** memoised price or
@@ -233,7 +233,7 @@ impl Consolidator<Arc<crate::backtester::execution::client::BacktestClient>> {
     /// replay client. That keeps backtests deterministic and replayable.
     pub fn new_for_backtest(
         pool: PgPool,
-        broker: Arc<crate::backtester::execution::client::BacktestClient>,
+        broker: Arc<crate::backtester::client::BacktestClient>,
         market_data_handler: MarketDataHandler,
     ) -> Self {
         Self {

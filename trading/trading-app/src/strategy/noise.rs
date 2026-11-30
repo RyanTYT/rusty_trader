@@ -711,8 +711,10 @@ impl Noise {
             let name = self.get_name();
             #[cfg(feature = "backtest")]
             {
-                use crate::backtester::methods::in_memory::state::PositionKey;
-                if let Some(state) = crate::backtester::methods::in_memory::state::current() {
+                use crate::backtester::client::accounts::PositionKey;
+                if let Some(state) = crate::backtester::session::current()
+                .and_then(|session| session.client().account(&name))
+            {
                     state.delete_target(&PositionKey {
                         strategy: name.clone(),
                         stock: "QQQ".to_string(),
@@ -760,8 +762,10 @@ impl Noise {
             let name = self.get_name();
             #[cfg(feature = "backtest")]
             {
-                use crate::backtester::methods::in_memory::state::PositionKey;
-                if let Some(state) = crate::backtester::methods::in_memory::state::current() {
+                use crate::backtester::client::accounts::PositionKey;
+                if let Some(state) = crate::backtester::session::current()
+                .and_then(|session| session.client().account(&name))
+            {
                     state.set_target(
                         PositionKey {
                             strategy: name.clone(),

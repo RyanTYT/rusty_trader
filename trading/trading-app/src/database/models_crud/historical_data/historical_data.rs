@@ -1220,15 +1220,12 @@ impl HistoricalDataOps for HistoricalDataCRUD<'_> {
         #[cfg(feature = "backtest")] now: Option<DateTime<Utc>>,
     ) -> Result<AggregatedBars, String> {
         #[cfg(feature = "backtest")]
-        {
-            if let Some(cache) = crate::backtester::methods::in_memory::bar_cache::current() {
-                if let Some(bars) = cache.get_bars_before(&pk, now, limit as usize) {
-                    return Ok(AggregatedBars {
-                        full: bars,
-                        incomplete: vec![],
-                    });
-                }
-            }
+        if let Some(session) = crate::backtester::session::current() {
+            session.assert_local();
+            return session
+                .client()
+                .dataset()
+                .read_last_n(&pk, timestep_minutes, limit, now);
         }
 
         #[cfg(feature = "backtest")]
@@ -1496,6 +1493,17 @@ impl HistoricalDataOps for HistoricalDataCRUD<'_> {
         vwap_bar_value: VwapBarValue,
         #[cfg(feature = "backtest")] now: DateTime<Utc>,
     ) -> Result<Option<f64>, String> {
+        #[cfg(feature = "backtest")]
+        if let Some(session) = crate::backtester::session::current() {
+            session.assert_local();
+            return Ok(session.client().dataset().read_last_vwap(
+                &pk,
+                &vwap_bar_value,
+                timezone.as_deref(),
+                now,
+            ));
+        }
+
         /// Row shape of the VWAP aggregate.
         #[derive(FromRow)]
         struct Vwap {
@@ -1638,6 +1646,15 @@ impl HistoricalDataOps for HistoricalDataCRUD<'_> {
         n: u64,
         datetime: &DateTime<Tz>,
     ) -> Result<i64, String> {
+        #[cfg(feature = "backtest")]
+        if let Some(session) = crate::backtester::session::current() {
+            session.assert_local();
+            return Ok(session
+                .client()
+                .dataset()
+                .get_rows_since(&pk, n, datetime.with_timezone(&Utc)));
+        }
+
         let enough_rows = match pk {
             HistoricalDataPrimaryKeysWoTime::Stock(HistoricalStockDataPrimaryKeysWoTime {
                 stock,
@@ -1817,6 +1834,16 @@ impl NoiseOps for HistoricalDataCRUD<'_> {
         now: DateTime<Utc>,
         avg_move_lookback: i64,
     ) -> Result<f64, String> {
+        #[cfg(feature = "backtest")]
+        if let Some(session) = crate::backtester::session::current() {
+            session.assert_local();
+            return Ok(session.client().dataset().avg_move_since_open(
+                &pk,
+                now,
+                avg_move_lookback,
+            ));
+        }
+
         match sqlx::query_scalar!(
             r#"
             WITH latest AS (

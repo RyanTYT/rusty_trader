@@ -657,7 +657,7 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
         });
         #[cfg(feature = "backtest")]
         let reconcile = current_stock_positions_crud
-            .update_positions_additive(pk, uk, BacktestMode::Db)
+            .update_positions_additive(pk, uk)
             .await;
         #[cfg(not(feature = "backtest"))]
         let reconcile = current_stock_positions_crud
@@ -786,7 +786,6 @@ fn reconcile_position(
                 .update_positions_additive(
                     current_positions_pk,
                     current_positions_uk,
-                    BacktestMode::Db,
                 )
                 .await;
             #[cfg(not(feature = "backtest"))]

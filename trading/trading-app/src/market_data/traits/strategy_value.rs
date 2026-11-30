@@ -103,8 +103,6 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
             let res = current_stock_positions_crud
                 .get_pos_by_strat(
                     &strategy,
-                    #[cfg(feature = "backtest")]
-                    BacktestMode::Db,
                 )
                 .await;
             res
@@ -226,7 +224,9 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
     ) -> Result<f64, String> {
         // In-memory mode: read positions from the thread-local InMemoryState
         // (set by InMemoryReplay) instead of the DB. Avoids the DB round-trip.
-        if let Some(state) = crate::backtester::methods::in_memory::state::current() {
+        if let Some(state) = crate::backtester::session::current()
+            .and_then(|session| session.client().account(strategy))
+        {
             return Self::_get_strategy_sgd_value_from_positions::<P>(
                 broker,
                 state.current_positions_snapshot(),
@@ -240,7 +240,7 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
             let mut current_stock_positions_crud = db.current_positions(&AssetType::Stock);
             #[cfg(feature = "backtest")]
             let res = current_stock_positions_crud
-                .get_pos_by_strat(&strategy, BacktestMode::Db)
+                .get_pos_by_strat(&strategy)
                 .await;
             #[cfg(not(feature = "backtest"))]
             let res = current_stock_positions_crud
@@ -337,11 +337,11 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
     >(
         broker: &B,
         positions: Vec<(
-            crate::backtester::methods::in_memory::state::PositionKey,
-            crate::backtester::methods::in_memory::state::InMemoryPosition,
+            crate::backtester::client::accounts::PositionKey,
+            crate::backtester::client::accounts::InMemoryPosition,
         )>,
     ) -> Result<f64, String> {
-        use crate::backtester::methods::in_memory::state::PositionKey;
+        use crate::backtester::client::accounts::PositionKey;
         use crate::contract::HashContract;
         use ibapi::contracts::Contract;
         use ibapi::prelude::SecurityType;
