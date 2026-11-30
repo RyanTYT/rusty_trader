@@ -54,7 +54,7 @@ use trading_app::{
 };
 use trading_app::{
     backtester::{BacktestConfig, BacktestMode, BacktestPeriod},
-    helpers::contract::build_contract_from_stock,
+    contract::build_contract_from_stock,
 };
 
 /// The `config` section of `optimiser_params.json`. `start` + `end` are

@@ -4,7 +4,7 @@
 //!
 //! # Architecture
 //! Two execution lanes share one strategy contract:
-//! - **InMemory** — `InMemoryReplay::run_with_warm_up` drives the sleeves
+//! - **InMemory** — `BacktestClient::run_with_warm_up` drives the sleeves
 //!   against an in-memory account and bar cache; nothing is written to the
 //!   trading tables.
 //! - **Db** — `HistoricalReplay` runs the real handlers, writing real
@@ -40,34 +40,41 @@
 //! # Layout
 //! - `setup/` — config, contexts, clock, seed (constructed once per run).
 //! - `output/` — the equity curve and results.
-//! - `execution/` — replay client, fill model, execution reports.
+//! - `broker/` — the port implementations and the `Backtester` loop trait.
 //! - `oracle/` — price supplier and data loader.
-//! - `methods/` — `HistoricalReplay` and `InMemoryReplay`.
-//! - `sweep.rs` — `run_one_backtest`, shared with the optimizer crate.
+//! - `methods/` — the DB-lane `HistoricalReplay`.
+//! - `helpers/` — fill models, synthetic executions, brackets, results, chart.
+//! - `run` / `run_one` — the runner, shared with the optimizer crate.
 //!
 //! Build & run: `cargo run --bin backtest --features backtest`.
 
-pub mod execution;
+pub mod broker;
+pub mod client;
+pub mod helpers;
 pub mod methods;
 pub mod oracle;
 pub mod output;
+pub mod session;
 pub mod setup;
-pub mod sweep;
 
-pub use execution::{BacktestClient, BacktestConsolidator, CommissionModel};
-pub use methods::{BacktestMethod, HistoricalReplay, InMemoryReplay};
+pub use client::{BacktestClient, BacktestConsolidator};
+pub use helpers::fill_model::CommissionModel;
+pub use methods::in_memory::{InMemoryMultiContext, InMemoryReplay, InMemoryRunContext, MultiRunOutput};
+pub use methods::{BacktestMethod, HistoricalReplay};
 pub use output::equity::EquityCurve;
 pub use output::results::BacktestResults;
 pub use setup::clock::BacktestClock;
 pub use setup::config::{BacktestConfig, BacktestMode, BacktestPeriod};
 pub use setup::context::{BacktestContext, LightContext, build_light_context};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use sqlx::PgPool;
 
 use crate::database::crud::CRUDTrait;
 use crate::database::db::DbDirect;
+use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 use crate::database::tables::DbTables;
 
 use crate::backtester::methods::load_bars;
@@ -177,7 +184,8 @@ async fn run_single_route(
                 let handle_clone = handle.clone();
                 let (equity, state) = tokio::task::spawn_blocking(move || {
                     let light = build_light_context(&pool_clone, &config_clone, handle_clone.clone());
-                    InMemoryReplay.run_with_warm_up(
+                    InMemoryReplay::run_with_warm_up(
+                        &light.client,
                         strategy,
                         bars_arc,
                         &config_clone,
@@ -219,6 +227,139 @@ async fn run_single_route(
         // );
     }
     Ok(())
+}
+
+/// Outcome of one replay pass over a set of strategies.
+pub struct RunOutput {
+    /// Per-strategy results, in run order (name-sorted).
+    pub results: Vec<(String, BacktestResults)>,
+    /// Combined equity across every account.
+    pub rollup: EquityCurve,
+    /// Starting cash left un-traded by the equal-split seeding.
+    pub residual: f64,
+}
+
+/// One parameter set's outcome; the optimizer's unit of work.
+pub struct SweepResult {
+    /// The parameters that produced `results`.
+    pub params: HashMap<String, f64>,
+    /// Metrics for that parameter set.
+    pub results: BacktestResults,
+}
+
+/// Runs one set of strategies over pre-loaded bars.
+///
+/// Bars are supplied by the caller so the optimizer can load a window once and
+/// reuse it across parameter sets. Only the in-memory lane is wired here; the
+/// Db lane still goes through [`run_multi_route`].
+///
+/// # Errors
+/// Returns an error for the Db lane, an unknown strategy, no active
+/// strategies, or a replay join failure.
+pub fn run(
+    pool: &PgPool,
+    config: &BacktestConfig,
+    specs: &[(String, crate::strategy::StrategySpec)],
+    bars: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>,
+    handle: &tokio::runtime::Handle,
+) -> Result<RunOutput, String> {
+    if config.mode == BacktestMode::Db {
+        return Err("run: the Db lane still runs through run_multi_route".into());
+    }
+    let mut entries: Vec<&(String, crate::strategy::StrategySpec)> = specs.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut strategies: Vec<crate::strategy::strategy::StrategyEnum> = Vec::new();
+    for (name, spec) in entries {
+        if !spec.active {
+            continue;
+        }
+        let strategy =
+            crate::strategy::construct_strategy(name, spec, pool.clone(), handle.clone())
+                .ok_or_else(|| format!("Unknown strategy '{name}'"))?;
+        strategies.push(strategy);
+    }
+    run_with(pool, strategies, config, bars, handle)
+}
+
+/// Runs one parameter set through [`run`].
+///
+/// # Errors
+/// Returns the [`run`] error, or when the single strategy produced no results.
+pub fn run_one(
+    pool: &PgPool,
+    config: &BacktestConfig,
+    name: &str,
+    params: &HashMap<String, f64>,
+    bars: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>,
+    handle: &tokio::runtime::Handle,
+) -> Result<SweepResult, String> {
+    let spec = crate::strategy::StrategySpec {
+        active: true,
+        params: params.clone(),
+        contracts: config
+            .subscribed_contracts
+            .iter()
+            .map(|contract| crate::strategy::ContractEntry {
+                stock: crate::contract::get_local_symbol(contract),
+                primary_exchange: contract.primary_exchange.to_string(),
+                currency: contract.currency.to_string(),
+            })
+            .collect(),
+        benchmark: None,
+    };
+    let out = run(pool, config, &[(name.to_string(), spec)], bars, handle)?;
+    let (_name, results) = out
+        .results
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("run_one: no results for '{name}'"))?;
+    Ok(SweepResult {
+        params: params.clone(),
+        results,
+    })
+}
+
+/// Drives already-constructed strategies through one in-memory pass.
+///
+/// Kept separate from [`run`] so [`run_multi_route`] can size the bar load from
+/// the warm-up hints without constructing the strategies twice.
+///
+/// # Errors
+/// Returns an error when there are no strategies or the replay join fails.
+pub fn run_with(
+    pool: &PgPool,
+    strategies: Vec<crate::strategy::strategy::StrategyEnum>,
+    config: &BacktestConfig,
+    bars: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>,
+    handle: &tokio::runtime::Handle,
+) -> Result<RunOutput, String> {
+    if strategies.is_empty() {
+        return Err("run: no active strategies".into());
+    }
+    let seed = config.starting_capital_sgd / strategies.len() as f64;
+    let seeds = vec![seed; strategies.len()];
+    let light = build_light_context(pool, config, handle.clone());
+    let out = InMemoryReplay::run_multi_with_warm_up(
+        &light.client,
+        strategies, seeds.clone(), bars, config, handle, &light,
+    )?;
+    let mut results = Vec::with_capacity(out.names.len());
+    for (i, name) in out.names.iter().enumerate() {
+        results.push((
+            name.clone(),
+            BacktestResults::compute_in_memory(
+                &out.curves[i],
+                &out.states[i],
+                seeds[i],
+                config.stock_bar_interval,
+            ),
+        ));
+    }
+    Ok(RunOutput {
+        results,
+        rollup: out.rollup,
+        residual: out.residual,
+    })
 }
 
 /// Multi-strategy lane: one replay pass for every active strategy, so they
@@ -289,14 +430,7 @@ pub async fn run_multi_route(pool: PgPool, config: BacktestConfig) -> Result<(),
         return Err("run_multi_route: no active strategies".into());
     }
 
-    // 3. Equal-split seeding: each participant account seeds
-    //    starting_capital_sgd / n (generic multi-run semantics — any mode,
-    //    any strategy set); the residual (≈ 0 for an even split) stays
-    //    un-traded with the rollup.
-    let seed = config.starting_capital_sgd / strategies.len() as f64;
-    let seeds = vec![seed; strategies.len()];
-
-    // 4. Load bars once (the deepest warmup hint), then one blocking pass.
+    // 3. Load bars once (the deepest warmup hint), then one blocking pass.
     let max_warm = strategies
         .iter()
         .map(|s| s.warmup_bars_required())
@@ -308,41 +442,24 @@ pub async fn run_multi_route(pool: PgPool, config: BacktestConfig) -> Result<(),
     let config_clone = config.clone();
     let pool_clone = pool.clone();
     let handle_clone = handle.clone();
-    let seeds_clone = seeds.clone();
     let out = tokio::task::spawn_blocking(move || {
-        let light = build_light_context(&pool_clone, &config_clone, handle_clone.clone());
-        crate::backtester::methods::InMemoryReplay.run_multi_with_warm_up(
-            strategies,
-            seeds_clone,
-            bars_arc,
-            &config_clone,
-            &handle_clone,
-            &light,
-        )
+        run_with(&pool_clone, strategies, &config_clone, bars_arc, &handle_clone)
     })
     .await
     .map_err(|e| format!("multi replayer join: {e:?}"))??;
 
-    // 5. Per-strategy results (each account's own starting capital) + rollup.
-    for (i, name) in out.names.iter().enumerate() {
-        let results = BacktestResults::compute_in_memory(
-            &out.curves[i],
-            &out.states[i],
-            seeds[i],
-            config.stock_bar_interval,
-        );
+    // 4. Per-strategy results (each account's own starting capital) + rollup.
+    for (name, results) in &out.results {
         let output_path = format!("backtest_results_{name}.json");
         results.write_json(&output_path)?;
         tracing::info!("multi pass: {name} results → {output_path}");
     }
 
-    let mut per_final = serde_json::Map::new();
-    for (i, name) in out.names.iter().enumerate() {
-        per_final.insert(
-            name.clone(),
-            serde_json::json!(out.curves[i].last_equity().unwrap_or(f64::NAN)),
-        );
-    }
+    let per_final: serde_json::Map<String, serde_json::Value> = out
+        .results
+        .iter()
+        .map(|(name, results)| (name.clone(), serde_json::json!(results.final_equity)))
+        .collect();
     let rollup_json = serde_json::json!({
         "mode": "multi_rollup",
         "starting_capital_sgd": config.starting_capital_sgd,

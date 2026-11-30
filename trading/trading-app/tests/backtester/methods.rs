@@ -22,18 +22,19 @@ use std::sync::Arc;
 
 use chrono::{Duration, TimeZone, Utc};
 use ibapi::orders::{Action, Order};
-use trading_app::backtester::execution::fill_model::{
+use trading_app::backtester::helpers::fill_model::{
     CommissionModel, FillModel, LimitFillModel, MarketFillModel, forex_commission,
 };
-use trading_app::backtester::methods::in_memory::bar_cache::BarCache;
+use trading_app::backtester::client::dataset::HistoricalData;
 use trading_app::backtester::methods::in_memory::bracket::{
     CloseReason, OrderRole, RestingOrder, RestingStatus, build_resting_orders, parse_brackets,
 };
 use trading_app::backtester::methods::in_memory::reconcile::{
     drain_resting_orders_fill_first, handle_bar_update_outcome_in_memory,
 };
-use trading_app::backtester::methods::in_memory::state::{
-    self, InMemoryPosition, InMemoryState, MailFill, PositionKey,
+use trading_app::backtester::client::accounts::{InMemoryPosition, InMemoryState, PositionKey};
+use trading_app::backtester::methods::in_memory::mailbox::{
+    self as mailbox, MailFill,
 };
 use trading_app::backtester::methods::transpose;
 use trading_app::backtester::setup::config::BacktestConfig;
@@ -44,7 +45,8 @@ use trading_app::database::models_crud::historical_data::historical_data::{
 use trading_app::execution::order_engine::OrderIBKR;
 use trading_app::strategy::strategy::BarUpdateOutcome;
 
-use crate::support::{assert_close, bar, bar_full, stock, usd_sgd, utc};
+use trading_app::backtester::client::accounts::Accounts;
+use crate::support::{assert_close, bar, bar_full, install_accounts, stock, usd_sgd, utc};
 
 fn t(min: i64) -> chrono::DateTime<Utc> {
     utc(2024, 6, 14, 14, 0, 0) + Duration::minutes(min)
@@ -167,9 +169,9 @@ fn transpose_empty_later_contract_does_not_panic() {
     assert!(rows[0][1].is_none());
 }
 
-// ── BarCache ──────────────────────────────────────────────────────────────
+// ── HistoricalData ────────────────────────────────────────────────────────
 
-fn cache_with_n_bars(n: usize) -> BarCache {
+fn cache_with_n_bars(n: usize) -> HistoricalData {
     let rows: Vec<Vec<Option<HistoricalDataFullKeys>>> = (0..n)
         .map(|i| {
             vec![Some(bar_full(
@@ -184,59 +186,59 @@ fn cache_with_n_bars(n: usize) -> BarCache {
             ))]
         })
         .collect();
-    BarCache::new(Arc::new(rows))
+    HistoricalData::new(Arc::new(rows))
 }
 
 #[test]
-fn bar_cache_none_returns_the_oldest_bars_up_to_the_limit() {
+fn dataset_none_returns_the_oldest_bars_up_to_the_limit() {
     let cache = cache_with_n_bars(5);
-    let got = cache.get_bars_before(&qqq_pk(), None, 2).unwrap();
+    let got = cache.read_last_n(&qqq_pk(), 5, 2, None).unwrap().full;
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].get_time(), t(0));
     assert_eq!(got[1].get_time(), t(1));
-    assert_eq!(cache.max_end_time(), Some(t(1)));
+    assert_eq!(cache.newest_returned(), Some(t(1)));
 }
 
 #[test]
-fn bar_cache_some_time_returns_the_most_recent_bars_strictly_before_it() {
+fn dataset_some_time_returns_the_most_recent_bars_strictly_before_it() {
     let cache = cache_with_n_bars(5);
     // Bars before t(3): t0..t2; the LAST two are t1,t2 (oldest-first).
-    let got = cache.get_bars_before(&qqq_pk(), Some(t(3)), 2).unwrap();
+    let got = cache.read_last_n(&qqq_pk(), 5, 2, Some(t(3))).unwrap().full;
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].get_time(), t(1));
     assert_eq!(got[1].get_time(), t(2));
-    assert_eq!(cache.max_end_time(), Some(t(2)));
+    assert_eq!(cache.newest_returned(), Some(t(2)));
 }
 
 #[test]
-fn bar_cache_limit_larger_than_available_returns_everything() {
+fn dataset_limit_larger_than_available_returns_everything() {
     let cache = cache_with_n_bars(3);
-    let got = cache.get_bars_before(&qqq_pk(), None, 99).unwrap();
+    let got = cache.read_last_n(&qqq_pk(), 5, 99, None).unwrap().full;
     assert_eq!(got.len(), 3);
     assert_eq!(got[0].get_time(), t(0));
     assert_eq!(got[2].get_time(), t(2));
 }
 
 #[test]
-fn bar_cache_miss_returns_none_and_does_not_advance_max_end_time() {
+fn dataset_miss_returns_none_and_does_not_advance_max_end_time() {
     let cache = cache_with_n_bars(2);
-    assert!(cache.get_bars_before(&pk_for("AAPL"), None, 10).is_none());
-    assert!(cache.get_bars_before(&qqq_pk(), Some(t(0)), 10).is_none());
-    assert_eq!(cache.max_end_time(), None);
+    assert!(cache.read_last_n(&pk_for("AAPL"), 5, 10, None).unwrap().full.is_empty());
+    assert!(cache.read_last_n(&qqq_pk(), 5, 10, Some(t(0))).unwrap().full.is_empty());
+    assert_eq!(cache.newest_returned(), None);
 }
 
 #[test]
-fn bar_cache_max_end_time_only_moves_forward() {
+fn dataset_max_end_time_only_moves_forward() {
     let cache = cache_with_n_bars(5);
-    let _ = cache.get_bars_before(&qqq_pk(), Some(t(4)), 2).unwrap();
-    assert_eq!(cache.max_end_time(), Some(t(3)));
+    let _ = cache.read_last_n(&qqq_pk(), 5, 2, Some(t(4))).unwrap();
+    assert_eq!(cache.newest_returned(), Some(t(3)));
     // An older window must not move the trim boundary backwards.
-    let _ = cache.get_bars_before(&qqq_pk(), Some(t(2)), 5).unwrap();
-    assert_eq!(cache.max_end_time(), Some(t(3)));
+    let _ = cache.read_last_n(&qqq_pk(), 5, 5, Some(t(2))).unwrap();
+    assert_eq!(cache.newest_returned(), Some(t(3)));
 }
 
 #[test]
-fn bar_cache_picks_the_matching_contract_out_of_a_multi_contract_row() {
+fn dataset_picks_the_matching_contract_out_of_a_multi_contract_row() {
     let rows = vec![
         vec![
             Some(bar_full("QQQ", "NASDAQ", "USD", t(0), 1.0, 1.0, 1.0, 100.0)),
@@ -265,44 +267,32 @@ fn bar_cache_picks_the_matching_contract_out_of_a_multi_contract_row() {
             )),
         ],
     ];
-    let cache = BarCache::new(Arc::new(rows));
-    let qqq = cache.get_bars_before(&qqq_pk(), None, 10).unwrap();
+    let cache = HistoricalData::new(Arc::new(rows));
+    let qqq = cache.read_last_n(&qqq_pk(), 5, 10, None).unwrap().full;
     assert_eq!(qqq.len(), 2);
     assert_eq!(qqq[0].get_price(), 100.0);
     assert_eq!(qqq[1].get_price(), 101.0);
 
-    let aapl = cache.get_bars_before(&pk_for("AAPL"), None, 10).unwrap();
+    let aapl = cache.read_last_n(&pk_for("AAPL"), 5, 10, None).unwrap().full;
     assert_eq!(aapl[0].get_price(), 200.0);
     assert_eq!(aapl[1].get_price(), 201.0);
 }
 
 #[test]
-fn bar_cache_forex_pk_matches_by_pair_string() {
+fn dataset_forex_pk_matches_by_pair_string() {
     use trading_app::database::models::HistoricalForexDataPrimaryKeysWoTime;
     let rows = vec![vec![Some(crate::support::fx_bar(t(0)))]];
-    let cache = BarCache::new(Arc::new(rows));
+    let cache = HistoricalData::new(Arc::new(rows));
     let pk = HistoricalDataPrimaryKeysWoTime::Forex(HistoricalForexDataPrimaryKeysWoTime {
         pair: "FX:EUR/USD".to_string(),
     });
-    let got = cache.get_bars_before(&pk, None, 1).unwrap();
+    let got = cache.read_last_n(&pk, 5, 1, None).unwrap().full;
     assert_eq!(got.len(), 1);
 
     let wrong = HistoricalDataPrimaryKeysWoTime::Forex(HistoricalForexDataPrimaryKeysWoTime {
         pair: "FX:GBP/USD".to_string(),
     });
-    assert!(cache.get_bars_before(&wrong, None, 1).is_none());
-}
-
-#[test]
-fn bar_cache_thread_local_set_current_clear() {
-    state::clear();
-    let cache = Arc::new(cache_with_n_bars(1));
-    assert!(trading_app::backtester::methods::in_memory::bar_cache::current().is_none());
-    trading_app::backtester::methods::in_memory::bar_cache::set(cache.clone());
-    let cur = trading_app::backtester::methods::in_memory::bar_cache::current().unwrap();
-    assert!(Arc::ptr_eq(&cur, &cache));
-    trading_app::backtester::methods::in_memory::bar_cache::clear();
-    assert!(trading_app::backtester::methods::in_memory::bar_cache::current().is_none());
+    assert!(cache.read_last_n(&wrong, 5, 1, None).unwrap().full.is_empty());
 }
 
 // ── InMemoryState ─────────────────────────────────────────────────────────
@@ -404,30 +394,29 @@ fn state_snapshot_includes_cash_plus_every_position() {
 }
 
 #[test]
-fn fill_router_resolves_known_owners_and_clears() {
-    state::clear_fill_router();
+fn accounts_resolve_known_owners_and_snapshot_sorted() {
+    let accounts = Accounts::new();
     let a = Arc::new(InMemoryState::new("a".to_string(), 1.0));
     let b = Arc::new(InMemoryState::new("b".to_string(), 1.0));
-    state::set_fill_router(HashMap::from([
-        ("a".to_string(), a.clone()),
-        ("b".to_string(), b.clone()),
-    ]));
+    accounts.insert("b", b.clone());
+    accounts.insert("a", a.clone());
 
-    assert!(Arc::ptr_eq(&state::routed_state("a").unwrap(), &a));
-    assert!(Arc::ptr_eq(&state::routed_state("b").unwrap(), &b));
-    assert!(state::routed_state("nobody").is_none());
-
-    state::clear_fill_router();
-    assert!(state::routed_state("a").is_none());
+    assert!(Arc::ptr_eq(&accounts.get("a").unwrap(), &a));
+    assert!(Arc::ptr_eq(&accounts.get("b").unwrap(), &b));
+    assert!(accounts.get("nobody").is_none());
+    assert_eq!(
+        accounts.snapshot().iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
 }
 
 #[test]
 fn mailbox_pushes_per_owner_and_drains_exactly_once() {
     let date = chrono::NaiveDate::from_ymd_opt(2024, 6, 14).unwrap();
-    let _ = state::mailbox_drain("owner");
-    let _ = state::mailbox_drain("other");
+    let _ = mailbox::mailbox_drain("owner");
+    let _ = mailbox::mailbox_drain("other");
 
-    state::mailbox_push(
+    mailbox::mailbox_push(
         "owner",
         MailFill {
             sym: "QQQ".to_string(),
@@ -438,7 +427,7 @@ fn mailbox_pushes_per_owner_and_drains_exactly_once() {
             oca_group: "".to_string(),
         },
     );
-    state::mailbox_push(
+    mailbox::mailbox_push(
         "owner",
         MailFill {
             sym: "AAPL".to_string(),
@@ -449,7 +438,7 @@ fn mailbox_pushes_per_owner_and_drains_exactly_once() {
             oca_group: "oca".to_string(),
         },
     );
-    state::mailbox_push(
+    mailbox::mailbox_push(
         "other",
         MailFill {
             sym: "MSFT".to_string(),
@@ -461,7 +450,7 @@ fn mailbox_pushes_per_owner_and_drains_exactly_once() {
         },
     );
 
-    let got = state::mailbox_drain("owner");
+    let got = mailbox::mailbox_drain("owner");
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].sym, "QQQ");
     assert_eq!(got[0].qty, 3);
@@ -470,13 +459,13 @@ fn mailbox_pushes_per_owner_and_drains_exactly_once() {
     assert_eq!(got[1].qty, -2);
     assert_eq!(got[1].oca_group, "oca");
 
-    assert!(state::mailbox_drain("owner").is_empty(), "drained once");
+    assert!(mailbox::mailbox_drain("owner").is_empty(), "drained once");
     assert_eq!(
-        state::mailbox_drain("other").len(),
+        mailbox::mailbox_drain("other").len(),
         1,
         "other owner untouched"
     );
-    assert!(state::mailbox_drain("other").is_empty());
+    assert!(mailbox::mailbox_drain("other").is_empty());
 }
 
 // ── Bracket parsing ───────────────────────────────────────────────────────
@@ -636,7 +625,7 @@ fn build_resting_orders_maps_entry_and_exit_types_to_fill_models() {
     let mut m = stop.fill_model.as_ref().unwrap().clone();
     assert!(matches!(
         m.evaluate(&bar(t(0), 100.0, 85.0, 79.0, 80.0)),
-        trading_app::backtester::execution::fill_model::FillEval::Fill { .. }
+        trading_app::backtester::helpers::fill_model::FillEval::Fill { .. }
     ));
 
     let tp = &resting[2];
@@ -645,7 +634,7 @@ fn build_resting_orders_maps_entry_and_exit_types_to_fill_models() {
     let mut m = tp.fill_model.as_ref().unwrap().clone();
     let ev = m.evaluate(&bar(t(0), 118.0, 125.0, 115.0, 124.0));
     match ev {
-        trading_app::backtester::execution::fill_model::FillEval::Fill { price } => {
+        trading_app::backtester::helpers::fill_model::FillEval::Fill { price } => {
             assert_eq!(price, 120.0, "limit family fills exactly at the limit")
         }
         other => panic!("expected TP fill, got {other:?}"),
@@ -1179,11 +1168,10 @@ fn cancel_orders_sweep_same_symbol_side_and_ref() {
 
 #[test]
 fn pooled_order_fills_settle_into_the_owning_account_and_mailbox() {
-    state::clear_fill_router();
-    let _ = state::mailbox_drain("owner");
+    let _ = mailbox::mailbox_drain("owner");
     let emitter = InMemoryState::new("emitter".to_string(), 10_000.0);
     let owner = Arc::new(InMemoryState::new("owner".to_string(), 5_000.0));
-    state::set_fill_router(HashMap::from([("owner".to_string(), owner.clone())]));
+    let (_session, _client) = install_accounts(&[owner.clone()]);
 
     let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
@@ -1244,7 +1232,7 @@ fn pooled_order_fills_settle_into_the_owning_account_and_mailbox() {
     assert!(emitter.transactions.read().unwrap().is_empty());
 
     // Realized fill was mailboxed for the owning sleeve.
-    let mail = state::mailbox_drain("owner");
+    let mail = mailbox::mailbox_drain("owner");
     assert_eq!(mail.len(), 1);
     assert_eq!(mail[0].sym, "QQQ");
     assert_eq!(mail[0].qty, 3);
@@ -1256,7 +1244,6 @@ fn pooled_order_fills_settle_into_the_owning_account_and_mailbox() {
     );
     assert_eq!(oid, 1);
 
-    state::clear_fill_router();
 }
 
 // ── drain_resting_orders_fill_first ──────────────────────────────────────
@@ -1288,7 +1275,6 @@ fn market_rest(
 
 #[test]
 fn drain_fills_a_market_entry_at_its_own_bar() {
-    state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
@@ -1321,7 +1307,6 @@ fn drain_fills_a_market_entry_at_its_own_bar() {
 
 #[test]
 fn drain_leaves_orders_without_an_own_bar_resting() {
-    state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
@@ -1348,7 +1333,6 @@ fn drain_leaves_orders_without_an_own_bar_resting() {
 
 #[test]
 fn drain_keeps_an_uncrossed_limit_and_fills_it_on_a_later_slot() {
-    state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
@@ -1394,7 +1378,6 @@ fn drain_keeps_an_uncrossed_limit_and_fills_it_on_a_later_slot() {
 
 #[test]
 fn drain_time_gated_close_fires_only_after_its_mso() {
-    state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     let prices = usd_sgd(1.35);
     let contract = stock("QQQ");
@@ -1444,7 +1427,6 @@ fn drain_time_gated_close_fires_only_after_its_mso() {
 
 #[test]
 fn drain_with_no_orders_is_a_noop() {
-    state::clear_fill_router();
     let state = InMemoryState::new("test".to_string(), 10_000.0);
     let prices = usd_sgd(1.35);
     let contract = stock("QQQ");

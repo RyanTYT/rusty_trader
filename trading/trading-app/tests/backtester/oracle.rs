@@ -16,9 +16,10 @@
 
 use std::sync::Arc;
 
-use trading_app::backtester::execution::client::BacktestClient;
+use trading_app::backtester::client::BacktestClient;
 use trading_app::backtester::setup::clock::BacktestClock;
 use trading_app::backtester::setup::config::BacktestConfig;
+use trading_app::backtester::session::{self, ReplaySession};
 use trading_app::broker::price_source::PriceSource;
 
 use crate::support::{assert_close, forex, stock, stock_full};
@@ -214,4 +215,18 @@ fn empty_contract_set_still_serves_fx_fallback_without_panicking() {
     // the one supported empty-set lookup.
     let s = supplier(&[]);
     assert_close(price(&s, forex("USD", "SGD")).unwrap(), 1.2713, 1e-12);
+}
+
+#[test]
+fn session_install_restores_the_previous_value() {
+    let client = supplier(&[stock("QQQ")]);
+    assert!(session::current().is_none());
+
+    {
+        let _guard = session::install(Arc::new(ReplaySession::new(client.clone())));
+        let installed = session::current().expect("session installed");
+        assert!(Arc::ptr_eq(installed.client(), &client));
+    }
+
+    assert!(session::current().is_none());
 }

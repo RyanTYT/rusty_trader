@@ -66,7 +66,7 @@ pub async fn seed_initial_capital(
     });
     #[cfg(feature = "backtest")]
     let res = cp_crud
-        .update_positions_additive(cash_pk, cash_uk, BacktestMode::Db)
+        .update_positions_additive(cash_pk, cash_uk)
         .await
         .map_err(|e| format!("seed CASH:SGD: {e}"));
     #[cfg(not(feature = "backtest"))]

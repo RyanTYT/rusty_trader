@@ -23,7 +23,7 @@ use crate::database::models_crud::transactions::transactions::{
     TransactionsCRUD, TransactionsFullKeys,
 };
 
-use crate::backtester::methods::in_memory::state::InMemoryState;
+use crate::backtester::client::accounts::InMemoryState;
 use crate::backtester::output::equity::{EquityCurve, EquitySnapshot};
 
 /// One completed backtest, serialized to `backtest_results_{name}.json`.

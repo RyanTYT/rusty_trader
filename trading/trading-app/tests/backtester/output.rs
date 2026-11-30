@@ -15,7 +15,7 @@
 //!   `stock_transactions` from Postgres.
 
 use chrono::{Duration, TimeZone, Utc};
-use trading_app::backtester::methods::in_memory::state::{
+use trading_app::backtester::client::accounts::{
     InMemoryPosition, InMemoryState, InMemoryTransaction, PositionKey,
 };
 use trading_app::backtester::output::equity::{

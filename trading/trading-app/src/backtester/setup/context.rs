@@ -20,7 +20,7 @@ use crate::market_data::consolidator::Consolidator;
 use crate::market_data::feed::MarketDataHandler;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum, StrategyExecutor};
 
-use crate::backtester::execution::client::BacktestClient;
+use crate::backtester::client::BacktestClient;
 use crate::backtester::setup::clock::BacktestClock;
 use crate::backtester::setup::config::BacktestConfig;
 
