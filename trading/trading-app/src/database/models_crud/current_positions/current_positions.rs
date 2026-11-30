@@ -510,9 +510,6 @@ implement_crud_trait_for_interface!(
     [Stock, Options]
 );
 
-#[cfg(feature = "backtest")]
-use crate::backtester::setup::config::BacktestMode;
-
 #[async_trait::async_trait]
 /// Position reads and the additive write used by the execution path.
 ///
@@ -628,7 +625,6 @@ pub trait CurrentPositionsOps {
     async fn get_pos_by_strat(
         &mut self,
         strategy: &str,
-        #[cfg(feature = "backtest")] mode: BacktestMode,
     ) -> Result<Vec<CurrentPositionsFullKeys>, String>;
     /// Returns position if exists, else None
     /// - Note: Returns outer Result Err on sql fail, returns inner None when 404
@@ -1006,7 +1002,6 @@ pub trait CurrentPositionsOps {
         &mut self,
         pk: CurrentPositionsPrimaryKeys,
         uk: CurrentPositionsUpdateKeys,
-        #[cfg(feature = "backtest")] mode: BacktestMode,
     ) -> Result<(), String>;
 }
 
@@ -1019,22 +1014,13 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
     async fn get_pos_by_strat(
         &mut self,
         strategy: &str,
-        #[cfg(feature = "backtest")] mode: BacktestMode,
     ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
         #[cfg(feature = "backtest")]
-        if matches!(mode, BacktestMode::InMemory) {
-            // In-memory arm (explicit BacktestMode::InMemory): read the
-            // strategy's InMemoryState snapshot instead of the DB. The
-            // multi replay installs the fill router (name → state) so ANY
-            // strategy's positions resolve; Db mode (router absent) falls
-            // back to the CURRENT strategy's thread-local state, filtered
-            // to the requested name; no state at all → fail CLOSED (a
-            // missing state is a wiring bug, never an empty book).
-            use crate::backtester::methods::in_memory::state as in_memory;
-            let Some(st) = in_memory::routed_state(strategy).or_else(|| in_memory::current())
-            else {
+        if let Some(session) = crate::backtester::session::current() {
+            session.assert_local();
+            let Some(st) = session.client().account(strategy) else {
                 return Err(format!(
-                    "get_pos_by_strat(InMemory): no InMemoryState installed for '{strategy}'"
+                    "get_pos_by_strat: no account registered for '{strategy}'"
                 ));
             };
             let rows = st
@@ -1355,16 +1341,10 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
         &mut self,
         pk: CurrentPositionsPrimaryKeys,
         uk: CurrentPositionsUpdateKeys,
-        #[cfg(feature = "backtest")] mode: BacktestMode,
     ) -> Result<(), String> {
         #[cfg(feature = "backtest")]
-        if matches!(mode, BacktestMode::InMemory) {
-            // In-memory write arm (explicit BacktestMode::InMemory): the
-            // additive update lands in the strategy's InMemoryState — the
-            // SAME weighted-avg semantics as the SQL upsert below. Missing
-            // state or non-stock rows fail CLOSED (Err); no silent fall
-            // through to the real DB.
-            use crate::backtester::methods::in_memory::state as in_memory;
+        if let Some(session) = crate::backtester::session::current() {
+            session.assert_local();
             if let (
                 CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
                     stock,
@@ -1379,15 +1359,13 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
                 }),
             ) = (&pk, &uk)
             {
-                let Some(st) = in_memory::routed_state(strategy).or_else(|| in_memory::current())
-                else {
+                let Some(st) = session.client().account(strategy) else {
                     return Err(format!(
-                        "update_positions_additive(InMemory): no InMemoryState installed \
-                         for '{strategy}'"
+                        "update_positions_additive: no account registered for '{strategy}'"
                     ));
                 };
                 st.update_current_additive(
-                    in_memory::PositionKey {
+                    crate::backtester::client::accounts::PositionKey {
                         strategy: strategy.clone(),
                         stock: stock.clone(),
                         primary_exchange: primary_exchange.clone(),
@@ -1399,8 +1377,8 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
                 return Ok(());
             }
             return Err(
-                "update_positions_additive(InMemory): only Stock rows with a quantity are \
-                 supported in the in-memory lane"
+                "update_positions_additive: only Stock rows with a quantity are supported \
+                 by the in-memory ledger"
                     .into(),
             );
         }

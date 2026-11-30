@@ -42,4 +42,4 @@ pub type DefaultDataBroker = Arc<Client>;
 /// Broker type a plain `Consolidator` uses in a backtest build: the replay
 /// client, which implements the same broker-side ports as `Arc<Client>`.
 #[cfg(feature = "backtest")]
-pub type DefaultDataBroker = Arc<crate::backtester::execution::client::BacktestClient>;
+pub type DefaultDataBroker = Arc<crate::backtester::client::BacktestClient>;

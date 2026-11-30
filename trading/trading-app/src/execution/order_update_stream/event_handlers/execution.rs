@@ -45,6 +45,7 @@ use std::{
 #[cfg(feature = "backtest")]
 use crate::backtester::setup::config::BacktestMode;
 use ibapi::orders::ExecutionData;
+use rust_decimal::dec;
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 use sqlx::PgPool;
 
@@ -62,11 +63,14 @@ use crate::{
             open_orders::open_orders::{
                 OpenOrdersFullKeys, OpenOrdersPrimaryKeys, OpenOrdersUpdateKeys,
             },
-            transactions::transactions::{TransactionsFullKeys, TransactionsPrimaryKeys},
+            transactions::transactions::{
+                execution_time_from, TransactionsFullKeys, TransactionsPrimaryKeys,
+            },
         },
     },
     execution::{
         fx_backed_up_order::OrderStore,
+        settlement::apply_execution,
         order_engine::{OrderEngine, OrderIBKR},
     },
     strategy::strategy::StrategyDetails,
@@ -234,32 +238,18 @@ where
         // If No previous Open Order
         if open_order_opt.is_none() {
             tracing::warn!("OpenStockOrders does not contain required row");
-            let transaction_fk =
-                TransactionsFullKeys::from_strat_and_exec(&strategy_name, &execution_data);
-            let currency_pk = CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(
+            let placement_pk = CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(
                 &strategy_name,
                 &execution_data.contract,
             );
-            let currency_uk = CurrentPositionsUpdateKeys::from_execution_currency(&execution_data);
-            let current_positions_pk = CurrentPositionsPrimaryKeys::from_strat_and_contract(
+            let write_res = apply_execution(
+                &mut db,
                 &strategy_name,
-                &execution_data.contract,
-            );
-            let current_positions_uk = CurrentPositionsUpdateKeys::from_execution(&execution_data);
-            let placement_pk = currency_pk.clone();
-
-            let write_res: Result<(), String> = async {
-                db.transactions(&asset_type).create(&transaction_fk).await?;
-                update_position(
-                    &mut db,
-                    &asset_type,
-                    current_positions_pk,
-                    current_positions_uk,
-                )
-                .await?;
-                update_position(&mut db, &asset_type, currency_pk, currency_uk).await?;
-                Ok(())
-            }
+                &execution_data,
+                execution_time_from(&execution_data),
+                dec!(0),
+                !strategy_detail.is_fx_strategy,
+            )
             .await;
 
             if let Err(e) = write_res {
@@ -384,25 +374,10 @@ where
             })
         };
 
-        let transaction_fk =
-            TransactionsFullKeys::from_strat_and_exec(&strategy_name, &execution_data);
-        let mut current_positions_pk = CurrentPositionsPrimaryKeys::from_open_order(&open_order);
-        let stock = if strategy_detail.is_fx_strategy {
-            stock
-        } else {
-            match stock.strip_prefix("FX:") {
-                Some(currencies) => format!("CASH:{}", currencies.split(":").next().unwrap()),
-                None => stock,
-            }
-        };
-        current_positions_pk.with_stock(&stock);
-        let current_positions_uk = CurrentPositionsUpdateKeys::from_execution(&execution_data);
-        let currency_pk = CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(
+        let placement_pk = CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(
             &strategy_name,
             &execution_data.contract,
         );
-        let currency_uk = CurrentPositionsUpdateKeys::from_execution_currency(&execution_data);
-        let placement_pk = currency_pk.clone();
 
         let write_res: Result<(), String> = async {
             match &open_order_uk {
@@ -415,16 +390,15 @@ where
                     db.open_orders(&asset_type).delete(&open_order_pk).await?;
                 }
             }
-            db.transactions(&asset_type).create(&transaction_fk).await?;
-            update_position(
+            apply_execution(
                 &mut db,
-                &asset_type,
-                current_positions_pk,
-                current_positions_uk,
+                &strategy_name,
+                &execution_data,
+                execution_time_from(&execution_data),
+                dec!(0),
+                !strategy_detail.is_fx_strategy,
             )
-            .await?;
-            update_position(&mut db, &asset_type, currency_pk, currency_uk).await?;
-            Ok(())
+            .await
         }
         .await;
 
@@ -473,7 +447,7 @@ async fn update_position(
     #[cfg(feature = "backtest")]
     {
         current_positions_crud
-            .update_positions_additive(pk, uk, BacktestMode::Db)
+            .update_positions_additive(pk, uk)
             .await
     }
     #[cfg(not(feature = "backtest"))]

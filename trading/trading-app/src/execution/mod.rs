@@ -61,6 +61,8 @@ pub mod fx_backed_up_order;
 pub mod fx_organiser;
 /// Order placement, cancellation, bar outcomes and the reconciliation gate.
 pub mod order_engine;
+
+pub mod settlement;
 /// Live IBKR order-update subscription and event dispatch.
 #[cfg(not(feature = "backtest"))]
 pub mod order_update_stream;

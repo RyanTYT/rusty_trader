@@ -632,11 +632,7 @@ impl OrderEngine {
                             .tokio_handle
                             .block_on(async move {
                                 let res = open_orders_crud
-                                    .get_orders_for_strat(
-                                        &strategy_name,
-                                        #[cfg(feature = "backtest")]
-                                        BacktestMode::Db,
-                                    )
+                                    .get_orders_for_strat(&strategy_name)
                                     .await;
                                 res
                             })
@@ -850,11 +846,6 @@ impl OrderEngine {
         let open_orders = {
             let mut open_orders_db = match hotpath::measure_block!("get_orders_for_strat", {
                 self.tokio_handle.block_on(async {
-                    #[cfg(feature = "backtest")]
-                    let res = open_orders_crud
-                        .get_orders_for_strat(&order.order_ref, BacktestMode::Db)
-                        .await;
-                    #[cfg(not(feature = "backtest"))]
                     let res = open_orders_crud
                         .get_orders_for_strat(&order.order_ref)
                         .await;

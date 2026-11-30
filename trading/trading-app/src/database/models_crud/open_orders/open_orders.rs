@@ -533,9 +533,6 @@ implement_crud_trait_for_interface!(
     [Stock, Options]
 );
 
-#[cfg(feature = "backtest")]
-use crate::backtester::setup::config::BacktestMode;
-
 #[async_trait::async_trait]
 /// Strategy-scoped operations that do not fit the generic CRUD surface.
 pub trait OpenOrdersOps {
@@ -648,7 +645,6 @@ pub trait OpenOrdersOps {
     async fn get_orders_for_strat(
         &mut self,
         strategy: &str,
-        #[cfg(feature = "backtest")] mode: BacktestMode,
     ) -> Result<Vec<OpenOrdersFullKeys>, String>;
 
     /// Delete every working order for `strategy`.
@@ -758,29 +754,16 @@ impl<'a> OpenOrdersOps for OpenOrdersCRUD<'a> {
     async fn get_orders_for_strat(
         &mut self,
         strategy: &str,
-        #[cfg(feature = "backtest")] mode: BacktestMode,
     ) -> Result<Vec<OpenOrdersFullKeys>, String> {
         #[cfg(feature = "backtest")]
-        if matches!(mode, BacktestMode::InMemory) {
-            // In-memory arm (explicit BacktestMode::InMemory): read the
-            // strategy's InMemoryState resting book instead of the DB.
-            // Resting+ACTIVE rows only — the in-memory book marks fills via
-            // RestingStatus (Filled/Cancelled rows filtered out), so every
-            // remaining row is wholly unfilled (`filled` = 0). order_id /
-            // parent_order_id = 0: the dormant-children exclusion
-            // (parent != 0 ∧ parent exists) never fires — the OCA-active
-            // gate replaces it. Multi replay resolves any strategy via the
-            // fill router; Db mode falls back to the CURRENT strategy's
-            // state; no state → fail CLOSED (missing state = wiring bug).
-            use crate::backtester::methods::in_memory::{
-                bracket::RestingStatus, state as in_memory,
-            };
-            let Some(st) = in_memory::routed_state(strategy).or_else(|| in_memory::current())
-            else {
+        if let Some(session) = crate::backtester::session::current() {
+            session.assert_local();
+            let Some(st) = session.client().account(strategy) else {
                 return Err(format!(
-                    "get_orders_for_strat(InMemory): no InMemoryState installed for '{strategy}'"
+                    "get_orders_for_strat: no account registered for '{strategy}'"
                 ));
             };
+            use crate::backtester::methods::in_memory::bracket::RestingStatus;
             let book = st.resting_orders.read().expect("resting_orders poisoned");
             let rows = book
                 .iter()

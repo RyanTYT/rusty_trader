@@ -48,7 +48,7 @@
 //! else INTRA 4.0 — battery-exact constants re-used from `fund.rs`.
 //!
 //! Fund-level inputs come from the SLOT-START registry
-//! (`backtester::methods::in_memory::state::registry`), written by the replay
+//! (`backtester::client::accounts`), written by the replay
 //! runner before any strategy runs each slot:
 //!
 //! - fund equity = residual + Σ sleeve equities (identical to the legacy
@@ -580,7 +580,7 @@ impl PoolState {
                                 avg_price: Some(1.0),
                                 last_updated: None,
                             });
-                        cp.update_positions_additive(pk, uk, BacktestMode::InMemory)
+                        cp.update_positions_additive(pk, uk)
                             .await
                     })
                 } else {
@@ -605,7 +605,7 @@ impl PoolState {
                                     last_updated: None,
                                 },
                             );
-                            cp.update_positions_additive(pk, uk, BacktestMode::Db).await
+                            cp.update_positions_additive(pk, uk).await
                         }
                     });
                     futures::executor::block_on(jh)

@@ -175,6 +175,17 @@ pub enum TransactionsFullKeys {
 }
 
 impl TransactionsFullKeys {
+    /// Set the commission recorded on the row.
+    pub fn with_fees(mut self, fees: rust_decimal::Decimal) -> Self {
+        match &mut self {
+            Self::Stock(row) => row.fees = fees,
+            Self::Options(row) => row.fees = fees,
+        }
+        self
+    }
+}
+
+impl TransactionsFullKeys {
     /// Builds the insert row for one execution under `strategy`.
     ///
     /// The execution time is parsed as `"yyyyMMdd HH:mm:ss <IANA zone>"` and
@@ -190,18 +201,22 @@ impl TransactionsFullKeys {
     /// is [`AssetType::Unknown`] or [`AssetType::CASH`] (the caller must reject
     /// those before inserting).
     pub fn from_strat_and_exec(strategy: &str, execution_data: &ExecutionData) -> Self {
-        // E.g.: "20260101 15:55:00 US/Eastern"
-        let (dt_str, tz_str) = execution_data
-            .execution
-            .time
-            .rsplit_once(' ')
-            .expect("Invalid timestamp");
-        let execution_time = NaiveDateTime::parse_from_str(dt_str, "%Y%m%d %H:%M:%S")
-            .expect("Invalid date format")
-            .and_local_timezone(tz_str.parse::<chrono_tz::Tz>().expect("Invalid timezone"))
-            .single()
-            .expect("Ambiguous local time");
+        Self::from_execution_at(
+            strategy,
+            execution_data,
+            execution_time_from(execution_data),
+        )
+    }
 
+    /// Builds the insert row for one execution whose timestamp is already known.
+    ///
+    /// The replay lane formats its own time, so it passes the instant directly
+    /// instead of re-parsing IBKR's `"yyyyMMdd HH:mm:ss <IANA zone>"` string.
+    pub fn from_execution_at(
+        strategy: &str,
+        execution_data: &ExecutionData,
+        execution_time: DateTime<Utc>,
+    ) -> Self {
         match AssetType::from_str(&execution_data.contract.security_type) {
             AssetType::Option => Self::Options(OptionTransactionsFullKeys {
                 strategy: strategy.to_string(),
@@ -219,7 +234,7 @@ impl TransactionsFullKeys {
                 option_type: OptionType::from_str(&execution_data.contract.right).expect(
                     "Error parsing OptionType from contract right in update_option_execution",
                 ),
-                time: execution_time.to_utc(),
+                time: execution_time,
 
                 price: execution_data.execution.average_price,
                 quantity: if execution_data.execution.side == "BOT" {
@@ -238,7 +253,7 @@ impl TransactionsFullKeys {
                     stock: stock,
                     primary_exchange: execution_data.contract.primary_exchange.to_string(),
                     currency: execution_data.contract.currency.to_string(),
-                    time: execution_time.to_utc(),
+                    time: execution_time,
                     price: execution_data.execution.price,
                     quantity: if execution_data.execution.side == "BOT" {
                         execution_data.execution.shares
@@ -256,6 +271,22 @@ impl TransactionsFullKeys {
             ),
         }
     }
+}
+
+/// Parse IBKR's `"yyyyMMdd HH:mm:ss <IANA zone>"` execution timestamp to UTC.
+pub fn execution_time_from(execution_data: &ExecutionData) -> DateTime<Utc> {
+    let (dt_str, tz_str) = execution_data
+        .execution
+        .time
+        .rsplit_once(' ')
+        .expect("Invalid timestamp");
+    NaiveDateTime::parse_from_str(dt_str, "%Y%m%d %H:%M:%S")
+        .expect("Invalid date format")
+        .and_local_timezone(tz_str.parse::<chrono_tz::Tz>().expect("Invalid timezone"))
+        .single()
+        .expect("Ambiguous local time")
+        .to_utc()
+
 }
 
 /// Never decodes a raw row: the concrete inner type is decoded by its own
