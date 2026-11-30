@@ -1,13 +1,10 @@
-//! In-memory backtest state — mirrors the DB state (current positions,
-//! target positions, transactions, cash) WITHOUT any DB I/O. Held in a
-//! thread-local (set by `InMemoryReplay`) so the strategy's cfg-gated CRUD
-//! branches + the in-memory reconcile can read/write it.
-//!
-//! Single-threaded at runtime (only the replayer's `spawn_blocking` thread
-//! accesses it), but `Send + Sync` is required for `Arc<InMemoryState>` to
-//! cross into `spawn_blocking` — hence `RwLock` (uncontended, like the broker).
-
-use std::cell::RefCell;
+//! The in-memory account ledger — the backtest counterpart of the rows in
+//! `trading.{current_stock_positions, target_stock_positions,
+//! stock_transactions}` and the resting-order intents of the in-memory
+//! reconciler. One [`InMemoryState`] per strategy; [`Accounts`] is the
+//! run's registry, held by the [`BacktestClient`](crate::backtester::client::BacktestClient)
+//! so every table access resolves an account by name — the same key the DB
+//! rows use.
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -218,100 +215,45 @@ impl InMemoryState {
     }
 }
 
-// ── Thread-local holder ───────────────────────────────────────────────────
-// Set by `InMemoryReplay` before the bar loop (on the spawn_blocking/rayon
-// thread); read by the cfg-gated CRUD branches + the in-memory reconcile.
-// The thread-local is the seam that avoids modifying the strategy's
-// constructor (which takes a `PgPool`) — the replayer sets it, the strategy
-// reads it via `current()` on the same thread.
-
-thread_local! {
-    static IN_MEMORY_STATE: RefCell<Option<Arc<InMemoryState>>> =
-        const { RefCell::new(None) };
+/// Every account in one backtest run, keyed by strategy name.
+#[derive(Default)]
+pub struct Accounts {
+    by_name: RwLock<HashMap<String, Arc<InMemoryState>>>,
 }
 
-/// Set the thread-local in-memory state. Called by `InMemoryReplay` before
-/// the bar loop (on the `spawn_blocking` thread).
-pub fn set(state: Arc<InMemoryState>) {
-    IN_MEMORY_STATE.with(|s| *s.borrow_mut() = Some(state));
+impl Accounts {
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register (or replace) one strategy's account.
+    pub fn insert(&self, name: impl Into<String>, state: Arc<InMemoryState>) {
+        self.by_name
+            .write()
+            .expect("Accounts poisoned")
+            .insert(name.into(), state);
+    }
+
+    /// The account registered for `name`, if any.
+    pub fn get(&self, name: &str) -> Option<Arc<InMemoryState>> {
+        self.by_name
+            .read()
+            .expect("Accounts poisoned")
+            .get(name)
+            .cloned()
+    }
+
+    /// All registered accounts, sorted by strategy name (deterministic).
+    pub fn snapshot(&self) -> Vec<(String, Arc<InMemoryState>)> {
+        let mut rows: Vec<(String, Arc<InMemoryState>)> = self
+            .by_name
+            .read()
+            .expect("Accounts poisoned")
+            .iter()
+            .map(|(name, state)| (name.clone(), state.clone()))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
 }
-
-/// Get the thread-local in-memory state, if set. Called by the cfg-gated CRUD
-/// branches + the reconcile. Returns `None` in the default (DB-backed) mode.
-pub fn current() -> Option<Arc<InMemoryState>> {
-    IN_MEMORY_STATE.with(|s| s.borrow().clone())
-}
-
-/// Clear the thread-local state. Called by `InMemoryReplay` after the loop.
-pub fn clear() {
-    IN_MEMORY_STATE.with(|s| *s.borrow_mut() = None);
-}
-
-// ── Fill router + realized-fill mailbox (§8 pooled emission seam) ────────
-// APPROVED engine seam (user, 2026-10-30): with central pooled emission
-// the COMPLETING sleeve emits orders on behalf of ALL sleeves; every
-// pooled order carries `order_ref = <owner strategy name>` and fills must
-// settle into the OWNING sleeve's account — not the emitting sleeve's.
-//
-// - FILL_ROUTER: name → Arc<InMemoryState>, installed ONCE by the multi
-//   replay runner (alongside the states vec it mirrors). The reconcile
-//   fill paths resolve the settlement state by order_ref (fallback: the
-//   passed state).
-// - FILLED_MAILBOX: realized fills per owner name. Pooled fills bypass
-//   every strategy hook (the completing strategy must NOT ingest peer
-//   fills into its severity streams); each sleeve drains its OWN mailbox
-//   at its next flush (strategy layer) and feeds its own chain — the
-//   same `on_fill → apply_realised` shape as direct fills.
-
-/// One routed realized fill (engine-side record; the sleeve layer converts
-/// to its [`RealisedFill`](crate::strategy_wrappers::payload)).
-#[derive(Debug, Clone)]
-pub struct MailFill {
-    pub sym: String,
-    /// Signed: +buy / −sell.
-    pub qty: i64,
-    pub px: f64,
-    pub date: chrono::NaiveDate,
-    /// Engine order-id counter value — mailbox id == the execution.order_id
-    /// the own-path stamp convention carries (HYBRID_ROLLOUT.md §1).
-    pub order_id: i64,
-    /// OCA group carried from the emitted Order ("" = none).
-    pub oca_group: String,
-}
-
-thread_local! {
-    static FILL_ROUTER: RefCell<Option<HashMap<String, Arc<InMemoryState>>>> =
-        const { RefCell::new(None) };
-    static FILLED_MAILBOX: RefCell<HashMap<String, Vec<MailFill>>> =
-        RefCell::new(HashMap::new());
-}
-
-/// Install the per-strategy state router (multi replay runner, once per
-/// pass, BEFORE the slot loop).
-pub fn set_fill_router(states: HashMap<String, Arc<InMemoryState>>) {
-    FILL_ROUTER.with(|r| *r.borrow_mut() = Some(states));
-}
-
-/// Resolve the settlement state for `order_ref` (fallback `None` → caller
-/// uses the passed state).
-pub fn routed_state(order_ref: &str) -> Option<Arc<InMemoryState>> {
-    FILL_ROUTER.with(|r| r.borrow().as_ref().and_then(|m| m.get(order_ref).cloned()))
-}
-
-/// Clear the router (run end).
-pub fn clear_fill_router() {
-    FILL_ROUTER.with(|r| *r.borrow_mut() = None);
-}
-
-/// Record a realized fill for the OWNING strategy's mailbox (pooled fills;
-/// the owning sleeve drains at its next flush).
-pub fn mailbox_push(owner: &str, f: MailFill) {
-    FILLED_MAILBOX.with(|m| m.borrow_mut().entry(owner.to_string()).or_default().push(f));
-}
-
-/// Drain ALL realized fills recorded for `name` (owning sleeve, next flush).
-pub fn mailbox_drain(name: &str) -> Vec<MailFill> {
-    FILLED_MAILBOX.with(|m| m.borrow_mut().remove(name).unwrap_or_default())
-}
-
-

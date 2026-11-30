@@ -10,7 +10,7 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 
-use trading_app::backtester::execution::fill_model::CommissionModel;
+use trading_app::backtester::helpers::fill_model::CommissionModel;
 use trading_app::backtester::setup::clock::BacktestClock;
 use trading_app::backtester::setup::config::{BacktestConfig, BacktestMode, BacktestPeriod};
 use trading_app::database::models::AssetType;

@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Duration, Utc};
 use ibapi::contracts::Contract;
 
-use crate::backtester::execution::fill_model::CommissionModel;
+use crate::backtester::helpers::fill_model::CommissionModel;
 use crate::contract::build_contract_from_stock;
 use crate::strategy::StrategySpec;
 

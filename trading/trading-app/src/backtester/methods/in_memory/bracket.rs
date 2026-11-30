@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ibapi::orders::Action;
 use ibapi::prelude::Contract;
 
-use crate::backtester::execution::fill_model::{
+use crate::backtester::helpers::fill_model::{
     FillModel, LimitFillModel, MarketFillModel, OptimisticLimitFillModel, StopLimitFillModel,
     StopMarketFillModel, optimistic_limits,
 };

@@ -11,8 +11,8 @@
 use chrono::{TimeZone, Utc};
 use ibapi::orders::{Action, Order};
 use rust_decimal::Decimal;
-use trading_app::backtester::execution::execution_report::synthetic_execution;
-use trading_app::backtester::execution::fill_model::{
+use trading_app::backtester::helpers::synthetic_executions::synthetic_execution;
+use trading_app::backtester::helpers::fill_model::{
     CommissionModel, FillEval, FillModel, ForexFillModel, LimitFillModel, MarketFillModel,
     MidPriceFillModel, OptimisticLimitFillModel, StopLimitFillModel, StopMarketFillModel, evaluate,
     fill_model_for_order, forex_commission,

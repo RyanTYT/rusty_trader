@@ -69,7 +69,7 @@ impl EquityCurve {
 /// `1.2713` when the pair cannot be priced.
 ///
 /// When the `backtest` feature is on and the replay thread has installed its
-/// [`InMemoryState`](crate::backtester::methods::in_memory::state::InMemoryState),
+/// [`InMemoryState`](crate::backtester::client::accounts::InMemoryState),
 /// the positions come from that state instead of the DB.
 ///
 /// # Limitations
@@ -88,7 +88,9 @@ pub async fn compute_snapshot(
     // (InMemoryReplay mode), read positions from it instead of the DB.
     #[cfg(feature = "backtest")]
     {
-        if let Some(state) = crate::backtester::methods::in_memory::state::current() {
+        if let Some(state) = crate::backtester::session::current()
+            .and_then(|session| session.client().account(strategy_name))
+        {
             return compute_snapshot_from_positions(
                 state.current_positions_snapshot(),
                 prices,
@@ -102,7 +104,7 @@ pub async fn compute_snapshot(
     let mut cp_crud = db.current_positions(&AssetType::Stock);
     #[cfg(feature = "backtest")]
     let positions = match cp_crud
-        .get_pos_by_strat(strategy_name, BacktestMode::Db)
+        .get_pos_by_strat(strategy_name)
         .await
     {
         Ok(v) => v,
@@ -175,8 +177,8 @@ pub async fn compute_snapshot(
 /// call from the replay thread.
 pub fn compute_snapshot_from_positions(
     positions: Vec<(
-        crate::backtester::methods::in_memory::state::PositionKey,
-        crate::backtester::methods::in_memory::state::InMemoryPosition,
+        crate::backtester::client::accounts::PositionKey,
+        crate::backtester::client::accounts::InMemoryPosition,
     )>,
     prices: &dyn PriceSupplier,
     time: DateTime<Utc>,

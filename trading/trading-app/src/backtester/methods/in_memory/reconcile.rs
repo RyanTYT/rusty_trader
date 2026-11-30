@@ -18,6 +18,7 @@
 //!   in the contract currency, converted to SGD with the FX rate.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Timelike, Utc};
 use chrono_tz::America::New_York;
@@ -33,19 +34,22 @@ use std::sync::atomic::Ordering;
 use super::bracket::{
     NEXT_BRACKET_ID, OrderRole, RestingOrder, RestingStatus, build_resting_orders,
 };
-use super::state::{
-    InMemoryPosition, InMemoryState, InMemoryTransaction, MailFill, PositionKey, mailbox_push,
-    routed_state,
-};
-use crate::backtester::execution::{
-    execution_report::synthetic_execution,
-    fill_model::{FillEval, MarketFillModel, evaluate, fill_model_for_order, forex_commission},
+use super::mailbox::{MailFill, mailbox_push};
+use crate::backtester::client::accounts::{InMemoryPosition, InMemoryState, InMemoryTransaction, PositionKey};
+use crate::backtester::helpers::synthetic_executions::synthetic_execution;
+use crate::backtester::helpers::fill_model::{
+    FillEval, MarketFillModel, evaluate, fill_model_for_order, forex_commission,
 };
 use crate::backtester::setup::config::BacktestConfig;
 use crate::database::models::OpenStockOrdersFullKeys;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 use crate::database::models_crud::open_orders::open_orders::OpenOrdersFullKeys;
 use crate::contract::get_local_symbol;
+
+fn account_of(name: &str) -> Option<Arc<InMemoryState>> {
+    crate::backtester::session::current()
+        .and_then(|session| session.client().account(name))
+}
 use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::strategy::strategy::StrategyExecutor;
 use crate::strategy::strategy::{BarUpdateOutcome, StrategyEnum};
@@ -565,7 +569,7 @@ fn fx_funding_fee_sgd(
 /// (current positions, transactions, CASH:SGD with FX). No DB, no broker.
 /// Shared by both the `EmitOrders` + `PendingDbQuery` arms.
 ///
-/// [`FillModel`]: crate::backtester::execution::fill_model::FillModel
+/// [`FillModel`]: crate::backtester::helpers::fill_model::FillModel
 fn fill_order_in_memory<'a>(
     config: &BacktestConfig,
     strategy: Option<&'a mut StrategyEnum>,
@@ -612,7 +616,7 @@ fn fill_order_in_memory<'a>(
     // ── §8 ROUTED SETTLEMENT (same seam as `fill_order_at_price`): a
     // routed order_ref ≠ the passing reconciler's state settles into the
     // OWNING account + mailbox; pooled fills bypass every strategy hook.
-    let routed = routed_state(&order.order_ref).filter(|t| t.strategy_name != state.strategy_name);
+    let routed = account_of(&order.order_ref).filter(|t| t.strategy_name != state.strategy_name);
     if let Some(tgt) = routed {
         let key = PositionKey {
             strategy: tgt.strategy_name.clone(),
@@ -655,19 +659,6 @@ fn fill_order_in_memory<'a>(
             currency: "SGD".to_string(),
         };
         tgt.update_current_additive(cash_key, cash_sgd_delta, 1.0);
-        super::diag::diag_fill(
-            bar.get_time().timestamp_millis(),
-            bar.get_time().with_timezone(&New_York).date_naive(),
-            &state.strategy_name,
-            &order.order_ref,
-            Some(&tgt.strategy_name),
-            &key.stock,
-            &format!("{:?}", order.action),
-            fill_qty,
-            fill_price,
-            fees,
-            fx_rate,
-        );
         return Ok(strategy);
     }
 
@@ -1154,7 +1145,7 @@ fn fill_order_at_price<'a>(
     // peer fills into its severity streams). The router is only installed
     // by the multi replay runner; absence (or a self-named order) falls
     // through to the byte-exact legacy path below.
-    let routed = routed_state(order_ref).filter(|t| t.strategy_name != state.strategy_name);
+    let routed = account_of(order_ref).filter(|t| t.strategy_name != state.strategy_name);
     if let Some(tgt) = routed {
         let key = PositionKey {
             strategy: tgt.strategy_name.clone(),
@@ -1207,19 +1198,6 @@ fn fill_order_at_price<'a>(
             // notional (fee×fx; matches fill_order_in_memory + the Db broker settle).
             cash.quantity -= sgd_value + fees * fx_rate + fx_fee_sgd;
         }
-        super::diag::diag_fill(
-            bar_time.timestamp_millis(),
-            bar_time.with_timezone(&New_York).date_naive(),
-            &state.strategy_name,
-            order_ref,
-            Some(&tgt.strategy_name),
-            &key.stock,
-            &format!("{:?}", action),
-            signed_qty,
-            fill_price,
-            fees,
-            fx_rate,
-        );
         return Ok(strategy); // peer fills reach their own chain via the mailbox
     }
 
@@ -1255,19 +1233,6 @@ fn fill_order_at_price<'a>(
         if let Err(e) = strategy_inner.on_fill(execution_data) {
             tracing::warn!("backtest on_fill failed: {e:?}");
         }
-        super::diag::diag_fill(
-            bar_time.timestamp_millis(),
-            bar_time.with_timezone(&New_York).date_naive(),
-            &key.strategy,
-            order_ref,
-            None,
-            &key.stock,
-            &format!("{:?}", action),
-            signed_qty,
-            fill_price,
-            fees,
-            fx_rate,
-        );
         Some(strategy_inner)
     } else {
         None

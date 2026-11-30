@@ -78,10 +78,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::mpsc::{MpscRingBuffer, MpscRingBufferProducer};
-// DIAG seam — gated: the diag module lives in the backtest-only in-memory
-// engine. Live runs with it off (`diag_on()` helper below).
-#[cfg(feature = "backtest")]
-use crate::backtester::methods::in_memory::diag;
 #[cfg(feature = "backtest")]
 use crate::backtester::setup::config::BacktestMode;
 use crate::strategy_wrappers::gate::GateLogic;
@@ -99,13 +95,7 @@ pub const EOD_CAP: f64 = 1.95;
 /// Battery-exact intraday cap multiple (fund.py: intra 4.0).
 pub const INTRA_CAP: f64 = 4.0;
 
-/// DIAG seam (backtest-only; live = off).
-#[cfg(feature = "backtest")]
-fn diag_on() -> bool {
-    diag::diag_fills()
-}
-
-#[cfg(not(feature = "backtest"))]
+/// DIAG seam (off in both lanes).
 fn diag_on() -> bool {
     false
 }

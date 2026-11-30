@@ -5,11 +5,17 @@
 //! implements the prod `PriceSupplier` trait so equity / fill tests can run
 //! without a DB.
 
+use std::sync::{Arc, OnceLock};
+
 use chrono::{DateTime, TimeZone, Utc};
 use ibapi::contracts::Contract;
 use ibapi::prelude::SecurityType;
 use rust_decimal::Decimal;
 
+use trading_app::backtester::client::accounts::InMemoryState;
+use trading_app::backtester::client::BacktestClient;
+use trading_app::backtester::session::{SessionGuard, install, ReplaySession};
+use trading_app::backtester::setup::{clock::BacktestClock, config::BacktestConfig};
 use trading_app::database::models::HistoricalStockDataFullKeys;
 use trading_app::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 
@@ -123,4 +129,36 @@ pub fn assert_close(actual: f64, expected: f64, eps: f64) {
         "expected {expected} +/- {eps}, got {actual} (diff {})",
         (actual - expected).abs()
     );
+}
+
+static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn rt() -> &'static tokio::runtime::Runtime {
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+    })
+}
+
+fn lazy_pool() -> sqlx::PgPool {
+    let _enter = rt().enter();
+    sqlx::PgPool::connect_lazy("postgres://localhost/none").expect("lazy pool")
+}
+
+/// Install a replay session whose client owns `states`, so in-memory lanes
+/// resolve their accounts the way a real run does. Keep the guard alive.
+pub fn install_accounts(states: &[Arc<InMemoryState>]) -> (SessionGuard, Arc<BacktestClient>) {
+    let client = Arc::new(BacktestClient::new(
+        Arc::new(BacktestClock::new()),
+        rt().handle().clone(),
+        lazy_pool(),
+        &BacktestConfig::new(100_000.0),
+    ));
+    for state in states {
+        client.insert_account(state.strategy_name.clone(), state.clone());
+    }
+    let guard = install(Arc::new(ReplaySession::new(client.clone())));
+    (guard, client)
 }

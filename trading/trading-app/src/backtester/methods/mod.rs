@@ -2,7 +2,7 @@
 //! a `&BacktestContext` + produces an [`EquityCurve`].
 //!
 //! - [`HistoricalReplay`] — DB-backed (realistic, ~5-10 DB ops/bar).
-//! - [`InMemoryReplay`] — fast in-memory (mocked CRUDs + in-memory reconcile,
+//! - [`BacktestClient`](crate::backtester::client::BacktestClient) — fast in-memory (mocked CRUDs + in-memory reconcile,
 //!   ~0 DB ops/bar after the one-time [`load_bars`]).
 //!
 //! Shared helpers (e.g., [`load_bars`]) live here so both methods can reuse
@@ -14,7 +14,6 @@ pub mod in_memory;
 use std::collections::{BTreeSet, HashMap};
 
 pub use historical::HistoricalReplay;
-pub use in_memory::replay::InMemoryReplay;
 
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
@@ -38,7 +37,7 @@ pub trait BacktestMethod {
 
 /// Load the chronological bar stream for the configured contract + period.
 /// The ONLY DB query in the in-memory method (one-time, not per-bar). Shared
-/// by both `HistoricalReplay` + `InMemoryReplay`.
+/// by both `HistoricalReplay` + the in-memory client.
 ///
 /// One `market_data.historical_data` query per subscribed contract, run
 /// concurrently and returned in `config.subscribed_contracts` order:

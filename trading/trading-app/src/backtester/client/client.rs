@@ -37,17 +37,17 @@ use std::sync::{Arc, Mutex};
 use atomic_float::AtomicF64;
 use chrono::{DateTime, Utc};
 use ibapi::contracts::Contract;
-use ibapi::market_data::historical::Bar;
 use ibapi::orders::{Action, ExecutionData, Order};
 use ibapi::prelude::SecurityType;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 use sqlx::PgPool;
 
-use crate::broker::contract_broker::ContractBroker;
-use crate::broker::data_broker::DataBroker;
+use arc_swap::ArcSwapOption;
+
+use crate::backtester::client::accounts::{Accounts, InMemoryState};
+use crate::backtester::client::dataset::HistoricalData;
 use crate::broker::order_router::OrderRouter;
-use crate::broker::price_source::{HistoricalBarsRequest, PriceSource};
 use crate::contract::{HashContract, get_local_symbol};
 use crate::database::crud::CRUDTrait;
 use crate::database::models::{
@@ -66,8 +66,8 @@ use crate::database::tables::DbTables;
 use crate::execution::fx_backed_up_order::OrderStore;
 use crate::execution::order_engine::OrderIBKR;
 
-use crate::backtester::execution::execution_report::synthetic_execution;
-use crate::backtester::execution::fill_model::{
+use crate::backtester::helpers::synthetic_executions::synthetic_execution;
+use crate::backtester::helpers::fill_model::{
     FillEval, FillModel, ForexFillModel, evaluate, fill_model_for_order, forex_commission,
 };
 use crate::backtester::setup::clock::BacktestClock;
@@ -137,6 +137,10 @@ pub struct BacktestClient {
     /// Parked FX-funded orders, released after an FX fill. `None` in the
     /// in-memory lane, which settles FX from [`default_fx_map`] directly.
     order_store: Option<Arc<OrderStore>>,
+    /// The run's bars, installed once by the replayer before warm-up.
+    dataset: ArcSwapOption<HistoricalData>,
+    /// Per-strategy in-memory accounts (the replay's ledger).
+    accounts: Accounts,
 }
 
 impl BacktestClient {
@@ -188,7 +192,39 @@ impl BacktestClient {
             cash: AtomicF64::new(config.starting_capital_sgd),
             execution_backlog: Mutex::new(Vec::new()),
             order_store,
+            dataset: ArcSwapOption::empty(),
+            accounts: Accounts::new(),
         }
+    }
+
+    /// Installs the run's bars; the replayer calls this before warm-up.
+    /// The run's per-strategy accounts.
+    pub fn accounts(&self) -> &Accounts {
+        &self.accounts
+    }
+
+    /// Register one strategy's account for this run.
+    pub fn insert_account(&self, name: impl Into<String>, state: Arc<InMemoryState>) {
+        self.accounts.insert(name, state);
+    }
+
+    /// The account registered for `name`, if this run has one.
+    pub fn account(&self, name: &str) -> Option<Arc<InMemoryState>> {
+        self.accounts.get(name)
+    }
+
+    pub fn set_dataset(&self, dataset: HistoricalData) {
+        self.dataset.store(Some(Arc::new(dataset)));
+    }
+
+    /// The installed bars.
+    ///
+    /// # Panics
+    /// Panics when no dataset has been installed.
+    pub fn dataset(&self) -> Arc<HistoricalData> {
+        self.dataset
+            .load_full()
+            .expect("backtest dataset not installed")
     }
 
     /// Publishes the current bar's close for `contract`.
@@ -235,7 +271,7 @@ impl BacktestClient {
     ///
     /// Shared by the [`PriceSource`] impl and by [`BacktestClient::settle_fill`],
     /// which needs an FX rate while holding only `&self`.
-    fn price(&self, contract: &Contract) -> Result<f64, String> {
+    pub(crate) fn price(&self, contract: &Contract) -> Result<f64, String> {
         let key = HashContract::borrowed(contract);
         if let Some(&slot) = self.slot_map.get(&key) {
             let bits = self.cache[slot].load(Ordering::Acquire);
@@ -378,7 +414,7 @@ impl BacktestClient {
     }
 
     /// Allocate the next broker order id (monotonic from 1).
-    fn next_order_id(&self) -> i32 {
+    pub(crate) fn next_order_id(&self) -> i32 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
@@ -390,7 +426,7 @@ impl BacktestClient {
     /// order is recorded as an optimistic `(-1, order_id)` row and re-evaluated
     /// by [`BacktestClient::drain_parked_orders`]. Settlement failures are
     /// logged; submission never fails.
-    fn submit_order(&self, order_id: i32, order_ibkr: &OrderIBKR) {
+    pub(crate) fn submit_order(&self, order_id: i32, order_ibkr: &OrderIBKR) {
         let contract = &order_ibkr.contract;
         let order = &order_ibkr.order;
         let model = fill_model_for_order(order, self.config.slippage_bps);
@@ -483,7 +519,7 @@ impl BacktestClient {
     ///
     /// Cancelling an id that is not parked (already filled or unknown) is a
     /// successful no-op and touches no rows.
-    fn cancel_order(&self, order_id: i32) {
+    pub(crate) fn cancel_order(&self, order_id: i32) {
         // delete from parked intents first
         {
             let mut pending = self
@@ -570,96 +606,59 @@ impl BacktestClient {
         let handle = self.handle.clone();
         let contract_owned = contract.clone();
         handle.block_on(async move {
-            // 1. Write the transaction row (mirror prod on_execution_update).
+            let mut execution = synthetic_execution(
+                order_id,
+                &contract_owned,
+                &order.action,
+                fill_qty,
+                fill_price,
+                time,
+                &strat,
+            );
+            execution.execution.perm_id = order_id;
             let mut db = crate::database::db::DbDirect::connect(&pool);
-            let mut tx_crud = db.transactions(&asset_type);
-            let tx_fk = match asset_type {
-                AssetType::Stock | AssetType::Future | AssetType::CFD | AssetType::ForexPair => {
-                    TransactionsFullKeys::Stock(StockTransactionsFullKeys {
+            if let Err(e) = crate::execution::settlement::apply_execution(
+                &mut db,
+                &strat,
+                &execution,
+                time,
+                fees_decimal,
+                false,
+            )
+            .await
+            {
+                tracing::error!("BacktestClient: apply execution failed: {e:?}");
+            }
+            // The replay charges the commission in cash, as the in-memory
+            // lane does; the live lane leaves it to the staged trigger.
+            if fees_decimal != Decimal::ZERO {
+                let currency = contract_owned.currency.to_string();
+                let cash_pk =
+                    CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
                         strategy: strat.clone(),
-                        execution_id,
-                        order_perm_id: order_id,
-                        stock: get_local_symbol(&contract_owned),
-                        primary_exchange: contract_owned.primary_exchange.to_string(),
-                        currency: contract_owned.currency.to_string(),
-                        time,
-                        price: fill_price,
-                        quantity: fill_qty,
-                        fees: fees_decimal,
-                    })
+                        stock: format!("CASH:{currency}"),
+                        primary_exchange: String::new(),
+                        currency: currency.clone(),
+                    });
+                let cash_uk =
+                    CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
+                        quantity: Some(-fees_f64),
+                        avg_price: Some(0.0),
+                        last_updated: None,
+                    });
+                let mut db = crate::database::db::DbDirect::connect(&pool);
+                if let Err(e) = db
+                    .current_positions(&AssetType::Stock)
+                    .update_positions_additive(cash_pk, cash_uk)
+                    .await
+                {
+                    tracing::error!("BacktestClient: commission cash leg failed: {e:?}");
                 }
-                AssetType::Option => {
-                    tracing::warn!(
-                        "BacktestClient: option transaction write not yet implemented; skipping transaction row for {}",
-                        contract_owned.symbol
-                    );
-                    TransactionsFullKeys::Stock(StockTransactionsFullKeys {
-                        strategy: strat.clone(),
-                        execution_id,
-                        order_perm_id: order_id,
-                        stock: get_local_symbol(&contract_owned),
-                        primary_exchange: contract_owned.primary_exchange.to_string(),
-                        currency: contract_owned.currency.to_string(),
-                        time,
-                        price: fill_price,
-                        quantity: fill_qty,
-                        fees: fees_decimal,
-                    })
-                }
-                _ => return,
-            };
-            if let Err(e) = tx_crud.create(&tx_fk).await {
-                tracing::error!("BacktestClient: write transaction failed: {e:?}");
             }
             self.execution_backlog
                 .lock()
                 .expect("backtest execution backlog poisoned")
-                .push(synthetic_execution(
-                    order_id, &contract_owned, &order.action,
-                    fill_qty, fill_price, time, &strat,
-                ));
-
-            // 2. Update current_pos for asset
-            let mut db = crate::database::db::DbDirect::connect(&pool);
-            let mut cp_crud = db.current_positions(&asset_type);
-            let cp_pk =
-                CurrentPositionsPrimaryKeys::from_strat_and_contract(&strat, &contract_owned);
-            let cp_uk =
-                CurrentPositionsUpdateKeys::from(&asset_type, Some(fill_qty), Some(fill_price));
-            if let Err(e) = cp_crud
-                .update_positions_additive(
-                    cp_pk,
-                    cp_uk,
-                    BacktestMode::Db,
-                )
-                .await {
-                tracing::error!("BacktestClient: update_positions_additive failed: {e:?}");
-            }
-
-            // 3. Update current_pos for the cash leg, in the contract currency
-            let mut db = crate::database::db::DbDirect::connect(&pool);
-            let mut cash_cp_crud = db.current_positions(&AssetType::Stock);
-            let currency = contract_owned.currency.to_string();
-            let cash_pk = CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
-                strategy: strat.clone(),
-                stock: format!("CASH:{currency}"),
-                primary_exchange: "".to_string(),
-                currency: currency.clone(),
-            });
-            let cash_uk = CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
-                quantity: Some(cash_delta),
-                avg_price: Some(0.0),
-                last_updated: None,
-            });
-            if let Err(e) = cash_cp_crud
-                .update_positions_additive(
-                    cash_pk,
-                    cash_uk,
-                    BacktestMode::Db,
-                )
-                .await {
-                tracing::error!("BacktestClient: CASH:SGD update failed: {e:?}");
-            }
+                .push(execution);
         });
     }
 }
@@ -746,7 +745,7 @@ impl BacktestClient {
                     last_updated: None,
                 });
                 if let Err(e) = cp_crud
-                    .update_positions_additive(pk, uk, BacktestMode::Db)
+                    .update_positions_additive(pk, uk)
                     .await
                 {
                     tracing::error!("BacktestClient: CASH:{cash} FX leg failed: {e:?}");
@@ -826,47 +825,6 @@ fn signed_qty(order: &Order) -> f64 {
 fn strategy_name(order_ref: &str) -> &str {
     order_ref.split(':').next().unwrap_or(order_ref)
 }
-
-impl OrderRouter for BacktestClient {
-    fn place_local_order(&self, order_ibkr: &OrderIBKR) -> i32 {
-        let order_id = self.next_order_id();
-        self.submit_order(order_id, order_ibkr);
-        order_id
-    }
-
-    fn cancel_local_order(&self, order_id: i32) {
-        self.cancel_order(order_id);
-    }
-}
-
-impl PriceSource for Arc<BacktestClient> {
-    /// Returns the latest published close for `contract`, else a fixed FX
-    /// rate, else an error.
-    ///
-    /// `vwap` is ignored: the client always serves the replayed bar's close.
-    fn get_current_price(&self, contract: Contract, _vwap: bool) -> Result<f64, String> {
-        self.price(&contract)
-    }
-
-    /// Replay bars are seeded by the data-loader phase, not fetched per
-    /// request, so this port keeps the live shape and reports unavailability.
-    fn historical_bars(&self, _request: &HistoricalBarsRequest) -> Result<Vec<Bar>, String> {
-        Err("historical bars are not available from the replay client".to_string())
-    }
-}
-
-impl ContractBroker for Arc<BacktestClient> {
-    fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
-        Some(contract)
-    }
-
-    fn get_contract_details(&self, contract: Contract) -> Option<ibapi::contracts::ContractDetails> {
-        let _ = contract;
-        None
-    }
-}
-
-impl DataBroker for Arc<BacktestClient> {}
 
 /// Snapshot FX rates to SGD, ~2026-08-26 (source: exchange-rates.org).
 /// Key: `(base_symbol, "SGD")`, value: units of SGD per 1 unit of base.

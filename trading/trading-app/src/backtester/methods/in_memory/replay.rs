@@ -26,20 +26,18 @@ use crate::helpers::sentinel::Sentinel;
 use crate::market_data::consolidator::Consolidator;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum, StrategyExecutor};
 
-use crate::backtester::execution::client::BacktestClient;
+use crate::backtester::client::BacktestClient;
 use crate::backtester::output::equity::EquityCurve;
 use crate::backtester::setup::clock::BacktestClock;
 use crate::backtester::setup::config::BacktestConfig;
 #[cfg(feature = "backtest")]
 use crate::backtester::setup::config::BacktestPeriod;
+use crate::backtester::client::dataset::HistoricalData;
 use crate::backtester::setup::context::LightContext;
+use crate::backtester::session::{self, ReplaySession};
 
-use crate::backtester::methods::in_memory::bar_cache;
-use crate::backtester::methods::in_memory::reconcile::{
-    drain_resting_orders_fill_first, handle_bar_update_outcome_in_memory,
-};
-use crate::backtester::methods::in_memory::state;
-use crate::backtester::methods::in_memory::state::InMemoryState;
+use super::reconcile::{drain_resting_orders_fill_first, handle_bar_update_outcome_in_memory};
+use crate::backtester::client::accounts::InMemoryState;
 
 /// Lighter context for the in-memory run — only the pieces the bar loop
 /// needs (no broker/order_engine/order_store, which are unused in-memory +
@@ -62,11 +60,7 @@ pub struct InMemoryRunContext<'a> {
     pub strategy_details: &'a StrategyDetails,
 }
 
-/// In-memory backtest method. Unit struct — no state; the `InMemoryState` is
-/// created + threaded (via the thread-local) inside `run_with_bars`.
-pub struct InMemoryReplay;
-
-impl InMemoryReplay {
+impl BacktestClient {
     /// The full in-memory backtest flow (shared by the single route + the
     /// sweep): set the bar cache → `warm_up_data` (block_on) → trim the bars
     /// to post-warm-up (linear-scan the short prefix + take the suffix slice,
@@ -85,17 +79,15 @@ impl InMemoryReplay {
     ///
     /// A replay timestamp row contains no bars (`this_time.unwrap()`).
     pub fn run_with_warm_up(
-        &self,
+        self: &Arc<Self>,
         strategy: StrategyEnum,
         bars: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>,
         config: &BacktestConfig,
         handle: &tokio::runtime::Handle,
         light: &LightContext,
     ) -> Result<(EquityCurve, Arc<InMemoryState>), String> {
-        // Set the bar cache so warm_up_data's `read_last_n` reads from the
-        // cache (no DB) + tracks `max_end_time` for the post-warm-up trim.
-        let cache = Arc::new(bar_cache::BarCache::new(bars.clone()));
-        bar_cache::set(cache.clone());
+        self.set_dataset(HistoricalData::new(bars.clone()));
+        let _session = session::install(Arc::new(ReplaySession::new(self.clone())));
 
         // bar_time = the first TEST timestamp (config.start + warmup_bars_required
         // bars forward). warm_up_data reads its lookback FORWARD from the dataset
@@ -135,7 +127,7 @@ impl InMemoryReplay {
         // the warm-up window (bars <= max_end_time) is a short prefix —
         // linear-scan from the front (cache-friendly) + take the suffix as a
         // slice (no clone, no data leakage — the rolling fns saw the prefix).
-        let trimmed: &[Vec<Option<HistoricalDataFullKeys>>] = match cache.max_end_time() {
+        let trimmed: &[Vec<Option<HistoricalDataFullKeys>>] = match light.client.dataset().newest_returned() {
             Some(t) => {
                 let split = bars
                     .iter()
@@ -160,7 +152,6 @@ impl InMemoryReplay {
         };
         let result = self.run_with_bars(in_mem_ctx, trimmed);
 
-        bar_cache::clear();
         result
     }
 
@@ -191,9 +182,9 @@ impl InMemoryReplay {
             ctx.config.starting_capital_sgd,
         ));
 
-        // 2. Set the thread-local so the strategy's cfg-gated CRUD branches +
-        //    the Consolidator's read branch use the InMemoryState.
-        state::set(state.clone());
+        // 2. Register the account on the client so the strategy's cfg-gated
+        //    CRUD branches + the Consolidator's read branch find it by name.
+        ctx.client.insert_account(strat_name.clone(), state.clone());
 
         // 3. Replay.
         // let contract: Contract = ctx
@@ -295,9 +286,6 @@ impl InMemoryReplay {
             equity.push(snap);
         }
 
-        // 5. Clear the thread-locals (the Arc<InMemoryState> is returned, so the
-        //    sweep can still compute results from it).
-        state::clear();
         Ok((equity, state))
     }
 }
@@ -352,7 +340,7 @@ pub struct MultiRunOutput {
     pub rollup: EquityCurve,
 }
 
-impl InMemoryReplay {
+impl BacktestClient {
     /// The full multi-strategy flow (DB-path entry, mirrors
     /// [`InMemoryReplay::run_with_warm_up`]): set the bar cache → warm each
     /// strategy at its OWN warmup count → trim to post-warm-up →
@@ -371,7 +359,7 @@ impl InMemoryReplay {
     ///
     /// A replay timestamp row contains no bars.
     pub fn run_multi_with_warm_up(
-        &self,
+        self: &Arc<Self>,
         strategies: Vec<StrategyEnum>,
         seeds: Vec<f64>,
         bars: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>,
@@ -379,8 +367,8 @@ impl InMemoryReplay {
         handle: &tokio::runtime::Handle,
         light: &LightContext,
     ) -> Result<MultiRunOutput, String> {
-        let cache = Arc::new(bar_cache::BarCache::new(bars.clone()));
-        bar_cache::set(cache.clone());
+        self.set_dataset(HistoricalData::new(bars.clone()));
+        let _session = session::install(Arc::new(ReplaySession::new(self.clone())));
 
         // Per-strategy bar_time from each strategy's own warmup count (the
         // same hint the single-strategy path uses).
@@ -421,7 +409,7 @@ impl InMemoryReplay {
 
         // Trim to post-warm-up (same linear scan as the single path; the
         // shared cache's max_end_time covers every strategy's warm reads).
-        let trimmed: &[Vec<Option<HistoricalDataFullKeys>>] = match cache.max_end_time() {
+        let trimmed: &[Vec<Option<HistoricalDataFullKeys>>] = match light.client.dataset().newest_returned() {
             Some(t) => {
                 let split = bars
                     .iter()
@@ -445,7 +433,6 @@ impl InMemoryReplay {
             consolidator: &light.consolidator,
         };
         let result = self.run_multi_with_bars(ctx, trimmed);
-        bar_cache::clear();
         result
     }
 
@@ -504,11 +491,8 @@ impl InMemoryReplay {
         );
         let residual = residual.max(0.0);
 
-        // Install state router?
-        {
-            let router: std::collections::HashMap<String, Arc<InMemoryState>> =
-                names.iter().cloned().zip(states.iter().cloned()).collect();
-            state::set_fill_router(router);
+        for (name, state) in names.iter().zip(&states) {
+            ctx.client.insert_account(name.clone(), state.clone());
         }
 
         // 2. Replay. Per-strategy order_id counters (each starts at 0, exactly
@@ -520,7 +504,6 @@ impl InMemoryReplay {
 
         for slot in bars {
             for i in 0..ctx.strategies.len() {
-                state::set(states[i].clone());
                 if let Err(e) = drain_resting_orders_fill_first(
                     ctx.config,
                     details[i].hooks_execution.then_some(&mut ctx.strategies[i]),
@@ -549,8 +532,7 @@ impl InMemoryReplay {
                 ctx.client.publish_close(&contract, close);
 
                 for i in 0..ctx.strategies.len() {
-                    state::set(states[i].clone());
-                    let outcome = ctx.strategies[i]
+                        let outcome = ctx.strategies[i]
                         .on_bar_update(&contract, bar, ctx.consolidator, &ctx.consolidator.pool)
                         .unwrap_or_else(|e| {
                             tracing::error!("on_bar_update error [{}]: {e:?}", names[i]);
@@ -577,8 +559,7 @@ impl InMemoryReplay {
                 let sentinel_contract = Contract::sentinel();
                 let sentinel_bar = HistoricalDataFullKeys::sentinel();
                 for i in 0..ctx.strategies.len() {
-                    state::set(states[i].clone());
-                    let outcome = ctx.strategies[i]
+                        let outcome = ctx.strategies[i]
                         .on_bar_update(&sentinel_contract, &sentinel_bar, ctx.consolidator, &ctx.consolidator.pool)
                         .unwrap_or_else(|e| {
                             tracing::error!("on_bar_update error [{}]: {e:?}", names[i]);
@@ -626,13 +607,8 @@ impl InMemoryReplay {
                 equity: sum_eq,
             });
             // §8 diag seam: per-slot equity row (writer closed over env).
-            super::diag::diag_eq_row(t.timestamp_millis(), &cells_eq, sum_eq);
         }
 
-        // 4. Clear the thread-locals (the Arc states are returned in `output`).
-        state::clear();
-        state::clear_fill_router();
-        super::diag::diag_close();
         Ok(MultiRunOutput {
             names,
             curves,
@@ -640,5 +616,54 @@ impl InMemoryReplay {
             residual,
             rollup,
         })
+    }
+}
+
+/// The in-memory replay's entry points. Thin facade over the client so the
+/// run routes name the method rather than an arbitrary client instance.
+pub struct InMemoryReplay;
+
+impl InMemoryReplay {
+    /// See [`BacktestClient::run_with_warm_up`].
+    pub fn run_with_warm_up(
+        client: &Arc<BacktestClient>,
+        strategy: StrategyEnum,
+        bars: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>,
+        config: &BacktestConfig,
+        handle: &tokio::runtime::Handle,
+        light: &LightContext,
+    ) -> Result<(EquityCurve, Arc<InMemoryState>), String> {
+        client.run_with_warm_up(strategy, bars, config, handle, light)
+    }
+
+    /// See [`BacktestClient::run_with_bars`].
+    pub fn run_with_bars(
+        client: &BacktestClient,
+        ctx: InMemoryRunContext,
+        bars: &[Vec<Option<HistoricalDataFullKeys>>],
+    ) -> Result<(EquityCurve, Arc<InMemoryState>), String> {
+        client.run_with_bars(ctx, bars)
+    }
+
+    /// See [`BacktestClient::run_multi_with_warm_up`].
+    pub fn run_multi_with_warm_up(
+        client: &Arc<BacktestClient>,
+        strategies: Vec<StrategyEnum>,
+        seeds: Vec<f64>,
+        bars: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>,
+        config: &BacktestConfig,
+        handle: &tokio::runtime::Handle,
+        light: &LightContext,
+    ) -> Result<MultiRunOutput, String> {
+        client.run_multi_with_warm_up(strategies, seeds, bars, config, handle, light)
+    }
+
+    /// See [`BacktestClient::run_multi_with_bars`].
+    pub fn run_multi_with_bars(
+        client: &BacktestClient,
+        ctx: InMemoryMultiContext,
+        bars: &[Vec<Option<HistoricalDataFullKeys>>],
+    ) -> Result<MultiRunOutput, String> {
+        client.run_multi_with_bars(ctx, bars)
     }
 }

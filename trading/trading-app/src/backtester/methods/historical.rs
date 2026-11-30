@@ -18,7 +18,7 @@ use std::sync::Arc;
 use ibapi::contracts::Contract;
 use sqlx::PgPool;
 
-use crate::backtester::execution::client::BacktestClient;
+use crate::backtester::client::BacktestClient;
 use crate::backtester::setup::clock::BacktestClock;
 use crate::backtester::setup::config::BacktestConfig;
 use crate::execution::fx_backed_up_order::OrderStore;

@@ -24,10 +24,10 @@ use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use trading_app::backtester::methods::{load_bars, transpose};
-use trading_app::backtester::sweep::{SweepResult, run_one_backtest};
+use trading_app::backtester::{SweepResult, run_one};
 use trading_app::backtester::{BacktestConfig, BacktestPeriod, BacktestResults};
 use trading_app::strategy::strategy::StrategyExecutor;
-use trading_app::helpers::contract::get_local_symbol;
+use trading_app::contract::get_local_symbol;
 
 use crate::config::opt_config::OptConfig;
 use crate::config::param_spec::ParamSpec;
@@ -102,10 +102,10 @@ pub async fn run_optimization(
         let results: Vec<SweepResult> = batch
             .par_iter()
             .map(|params| {
-                run_one_backtest(
-                    strategy_name,
+                run_one(
                     pool_ref,
                     cfg_ref,
+                    strategy_name,
                     params,
                     bars_ref.clone(),
                     handle_ref,
@@ -140,10 +140,10 @@ pub async fn run_optimization(
         let neighborhood: Vec<BacktestResults> = neighbors
             .par_iter()
             .filter_map(|p| {
-                run_one_backtest(
-                    strategy_name,
+                run_one(
                     pool_ref,
                     cfg_ref,
+                    strategy_name,
                     p,
                     bars_ref.clone(),
                     handle_ref,
@@ -204,10 +204,10 @@ pub async fn run_optimization(
             let mut oos_results_res = None;
             rayon::scope(|s| {
                 s.spawn(|_| {
-                    oos_results_res = Some(run_one_backtest(
-                        &cfg.strategy_name,
+                    oos_results_res = Some(run_one(
                         &pool,
                         &oos_config,
+                        &cfg.strategy_name,
                         &best.params,
                         oos_bars,
                         handle,
