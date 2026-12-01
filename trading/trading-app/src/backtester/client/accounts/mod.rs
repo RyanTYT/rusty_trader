@@ -154,7 +154,15 @@ impl Accounts {
 
     /// Borrows the current-positions table of every account.
     pub fn current_positions(&self) -> MemCurrentPositions {
-        MemCurrentPositions(self.clone())
+        MemCurrentPositions(self.clone(), None)
+    }
+
+    /// Borrows the current-positions rows of one asset class.
+    pub fn current_positions_of(
+        &self,
+        asset: crate::database::models::AssetType,
+    ) -> MemCurrentPositions {
+        MemCurrentPositions(self.clone(), Some(asset))
     }
 
     /// Borrows the stock current-positions table of every account.

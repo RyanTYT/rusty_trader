@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 
 use crate::database::models::{
-    CurrentOptionPositionsFullKeys, CurrentOptionPositionsPrimaryKeys,
+    AssetType, CurrentOptionPositionsFullKeys, CurrentOptionPositionsPrimaryKeys,
     CurrentOptionPositionsUpdateKeys, CurrentStockPositionsFullKeys,
     CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys, OptionType,
 };
@@ -20,7 +20,19 @@ use crate::database::models_crud::current_positions::current_positions::{
 use super::{Accounts, OptionKey, PositionKey, implement_mem_crud};
 
 /// Borrowed handle to every account's current-position rows.
-pub struct MemCurrentPositions(pub(crate) Accounts);
+///
+/// `None` reads both tables; `Some(asset)` mirrors the CRUD enum's table choice.
+pub struct MemCurrentPositions(pub(crate) Accounts, pub(crate) Option<AssetType>);
+
+impl MemCurrentPositions {
+    fn includes(&self, stock: bool) -> bool {
+        match &self.1 {
+            None => true,
+            Some(AssetType::Option) => !stock,
+            Some(_) => stock,
+        }
+    }
+}
 
 /// Borrowed handle to every account's stock current-position rows.
 pub struct MemStockCurrentPositions(pub(crate) Accounts);
@@ -36,21 +48,27 @@ impl CurrentPositionsOps for MemCurrentPositions {
         strategy: &str,
     ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
         let account = self.0.read(strategy)?;
-        let mut out: Vec<CurrentPositionsFullKeys> = account
-            .current_positions
-            .read()
-            .expect("account positions poisoned")
-            .values()
-            .map(|row| CurrentPositionsFullKeys::Stock(row.clone()))
-            .collect();
-        out.extend(
-            account
-                .option_positions
-                .read()
-                .expect("account option positions poisoned")
-                .values()
-                .map(|row| CurrentPositionsFullKeys::Options(row.clone())),
-        );
+        let mut out: Vec<CurrentPositionsFullKeys> = Vec::new();
+        if self.includes(true) {
+            out.extend(
+                account
+                    .current_positions
+                    .read()
+                    .expect("account positions poisoned")
+                    .values()
+                    .map(|row| CurrentPositionsFullKeys::Stock(row.clone())),
+            );
+        }
+        if self.includes(false) {
+            out.extend(
+                account
+                    .option_positions
+                    .read()
+                    .expect("account option positions poisoned")
+                    .values()
+                    .map(|row| CurrentPositionsFullKeys::Options(row.clone())),
+            );
+        }
         out.sort_by_key(position_sort_key);
         Ok(out)
     }
@@ -109,14 +127,14 @@ impl CurrentPositionsOps for MemCurrentPositions {
 
     /// Every instrument across every strategy, summed and weighted by quantity.
     async fn get_all_pos_grouped(&mut self) -> Result<Vec<CurrentPositionsFullKeys>, String> {
-        grouped(&self.0, false)
+        grouped(&self.0, false, &self.1)
     }
 
     /// Every instrument per strategy, summed and weighted by quantity.
     async fn get_all_pos_grouped_by_strat(
         &mut self,
     ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
-        grouped(&self.0, true)
+        grouped(&self.0, true, &self.1)
     }
 
     /// Adds `uk.quantity` to the row, applying the SQL average-price rules.
@@ -246,7 +264,10 @@ fn additive(current: f64, current_avg: f64, quantity: f64, price: f64) -> (f64, 
 fn grouped(
     accounts: &Accounts,
     by_strategy: bool,
+    asset: &Option<AssetType>,
 ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
+    let skip_stock = matches!(asset, Some(AssetType::Option));
+    let skip_options = matches!(asset, Some(AssetType::Stock));
     struct Group {
         strategy: String,
         quantity: f64,
@@ -255,7 +276,7 @@ fn grouped(
     }
 
     let mut stock_groups: HashMap<(String, String, String, String), Group> = HashMap::new();
-    for (_, account) in accounts.snapshot() {
+    for (_, account) in accounts.snapshot().iter().filter(|_| !skip_stock) {
         let rows = account
             .current_positions
             .read()
@@ -324,7 +345,7 @@ fn grouped(
         .collect();
 
     let mut option_groups: HashMap<(String, OptionKey), Group> = HashMap::new();
-    for (_, account) in accounts.snapshot() {
+    for (_, account) in accounts.snapshot().iter().filter(|_| !skip_options) {
         let rows = account
             .option_positions
             .read()
