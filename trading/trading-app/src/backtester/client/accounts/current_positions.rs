@@ -20,16 +20,16 @@ use crate::database::models_crud::current_positions::current_positions::{
 use super::{Accounts, OptionKey, PositionKey, implement_mem_crud};
 
 /// Borrowed handle to every account's current-position rows.
-pub struct MemCurrentPositions<'a>(pub(crate) &'a Accounts);
+pub struct MemCurrentPositions(pub(crate) Accounts);
 
 /// Borrowed handle to every account's stock current-position rows.
-pub struct MemStockCurrentPositions<'a>(pub(crate) &'a Accounts);
+pub struct MemStockCurrentPositions(pub(crate) Accounts);
 
 /// Borrowed handle to every account's option current-position rows.
-pub struct MemOptionCurrentPositions<'a>(pub(crate) &'a Accounts);
+pub struct MemOptionCurrentPositions(pub(crate) Accounts);
 
 #[async_trait::async_trait]
-impl CurrentPositionsOps for MemCurrentPositions<'_> {
+impl CurrentPositionsOps for MemCurrentPositions {
     /// Every position of `strategy`, sorted by key.
     async fn get_pos_by_strat(
         &mut self,
@@ -109,14 +109,14 @@ impl CurrentPositionsOps for MemCurrentPositions<'_> {
 
     /// Every instrument across every strategy, summed and weighted by quantity.
     async fn get_all_pos_grouped(&mut self) -> Result<Vec<CurrentPositionsFullKeys>, String> {
-        grouped(self.0, false)
+        grouped(&self.0, false)
     }
 
     /// Every instrument per strategy, summed and weighted by quantity.
     async fn get_all_pos_grouped_by_strat(
         &mut self,
     ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
-        grouped(self.0, true)
+        grouped(&self.0, true)
     }
 
     /// Adds `uk.quantity` to the row, applying the SQL average-price rules.

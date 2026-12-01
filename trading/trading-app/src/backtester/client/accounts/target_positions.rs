@@ -22,16 +22,16 @@ use crate::database::models_crud::target_positions::target_stock_positions::Targ
 use super::{Accounts, OptionKey, PositionKey, implement_mem_crud};
 
 /// Borrowed handle to every account's target-position rows.
-pub struct MemTargetPositions<'a>(pub(crate) &'a Accounts);
+pub struct MemTargetPositions(pub(crate) Accounts);
 
 /// Borrowed handle to every account's stock target-position rows.
-pub struct MemStockTargetPositions<'a>(pub(crate) &'a Accounts);
+pub struct MemStockTargetPositions(pub(crate) Accounts);
 
 /// Borrowed handle to every account's option target-position rows.
-pub struct MemOptionTargetPositions<'a>(pub(crate) &'a Accounts);
+pub struct MemOptionTargetPositions(pub(crate) Accounts);
 
 #[async_trait::async_trait]
-impl TargetPositionsOps for MemTargetPositions<'_> {
+impl TargetPositionsOps for MemTargetPositions {
     /// Signed `target - current` for the one instrument named by `pk`.
     async fn get_target_pos_diff_by_pk(
         &mut self,
