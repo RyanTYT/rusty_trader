@@ -37,10 +37,10 @@ use ibapi::{contracts::Contract, market_data::realtime::WhatToShow};
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferConsumer;
 use sqlx::PgPool;
 
-use crate::helpers::sentinel::Sentinel;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 use crate::execution::fx_backed_up_order::OrderStore;
 use crate::execution::order_engine::OrderEngine;
+use crate::helpers::sentinel::Sentinel;
 use crate::market_data::consolidator::Consolidator;
 use crate::market_data::feed::consumer::helper::{aggregate_bars, align_and_prime_schedule};
 use crate::schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler};

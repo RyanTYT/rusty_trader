@@ -46,11 +46,16 @@ const CLOSE_K: i32 = 2;
 /// Install the calendar from bar SLOTS (the replay slice). Call BEFORE the
 /// replay starts. The calendar is pure schedule metadata and `is_day_last`
 /// (the flush-on-sentinel day-last source) needs it in every mode.
-pub fn install_from_slots(slots: &[Vec<Option<crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys>>]) {
+pub fn install_from_slots(
+    slots: &[Vec<
+        Option<
+            crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys,
+        >,
+    >],
+) {
     let ts = slots.iter().flat_map(|slot| {
-        slot.iter().filter_map(|b| {
-            b.as_ref().map(|bar| bar.get_time())
-        })
+        slot.iter()
+            .filter_map(|b| b.as_ref().map(|bar| bar.get_time()))
     });
     install_from_timestamps(ts);
 }
@@ -186,7 +191,10 @@ mod tests {
         let day2 = chrono::NaiveDate::from_ymd_opt(2026, 1, 6).unwrap();
         assert_eq!(
             CALENDAR.get().unwrap().get(&day1),
-            Some(&SessionEnd { last_mso: 30, step: 5 })
+            Some(&SessionEnd {
+                last_mso: 30,
+                step: 5
+            })
         );
         assert!(!is_close_window_installed(day1, 20));
         assert!(is_close_window_installed(day1, 25));
@@ -195,7 +203,10 @@ mod tests {
         assert!(is_close_window_installed(day2, 20));
         assert!(!is_close_window_installed(day2, 15));
         // Foreign date → false.
-        assert!(!is_close_window_installed(chrono::NaiveDate::from_ymd_opt(2025, 3, 4).unwrap(), 30));
+        assert!(!is_close_window_installed(
+            chrono::NaiveDate::from_ymd_opt(2025, 3, 4).unwrap(),
+            30
+        ));
     }
 
     #[test]
@@ -203,6 +214,9 @@ mod tests {
         // Foreign date not in any installed session → false (same containment
         // as the is_close_window_installed assertions above; the OnceLock
         // calendar may or may not be installed by the sibling test).
-        assert!(!is_close_window(chrono::NaiveDate::from_ymd_opt(2025, 3, 4).unwrap(), 30));
+        assert!(!is_close_window(
+            chrono::NaiveDate::from_ymd_opt(2025, 3, 4).unwrap(),
+            30
+        ));
     }
 }

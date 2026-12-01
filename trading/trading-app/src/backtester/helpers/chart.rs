@@ -33,14 +33,16 @@ pub fn render_values(label: &str, values: impl Iterator<Item = f64>) -> String {
         points
     };
     let y0 = plotted.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
-    let y1 = plotted.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+    let y1 = plotted
+        .iter()
+        .map(|p| p.1)
+        .fold(f32::NEG_INFINITY, f32::max);
     let x1 = plotted.last().map(|p| p.0).unwrap_or(1.0);
     let axis = if log_scale { "equity (ln)" } else { "equity" };
     let mut out = format!("{label} — {axis}\n");
     out.push_str(&format!(
         "{}",
-        Chart::new_with_y_range(120, 30, 0.0, x1, y0, y1)
-            .lineplot(&Shape::Lines(&plotted))
+        Chart::new_with_y_range(120, 30, 0.0, x1, y0, y1).lineplot(&Shape::Lines(&plotted))
     ));
     out
 }

@@ -138,7 +138,10 @@ fn csv_starts_with_a_utf8_bom_but_data_rows_do_not() {
 
     let rows = table();
     let header = &rows[0];
-    assert_eq!(header[MIC_COL], "MIC", "BOM must not leak into the MIC header");
+    assert_eq!(
+        header[MIC_COL], "MIC",
+        "BOM must not leak into the MIC header"
+    );
     assert_eq!(header[ACRONYM_COL], "ACRONYM");
     assert_eq!(
         rows[1][MIC_COL], "XZIM",
@@ -219,11 +222,7 @@ fn mic_keys_are_four_uppercase_alphanumerics() {
 #[test]
 fn operating_mic_aliases_resolve_to_a_real_mic() {
     let rows = table();
-    let keys: HashSet<&str> = rows
-        .iter()
-        .skip(1)
-        .map(|r| r[MIC_COL].as_str())
-        .collect();
+    let keys: HashSet<&str> = rows.iter().skip(1).map(|r| r[MIC_COL].as_str()).collect();
     for (i, row) in rows.iter().enumerate().skip(1) {
         let op = &row[OPERATING_MIC_COL];
         assert!(
@@ -319,7 +318,11 @@ fn unknown_and_non_mic_tokens_are_absent() {
     let map = mic_to_acronym();
 
     for token in ["ZZZZ", "QQQQ", "ZZZ9", "0000", "0184", "SMART", "IDEALPRO"] {
-        assert_eq!(map.get(token), None, "token {token:?} must not be a MIC key");
+        assert_eq!(
+            map.get(token),
+            None,
+            "token {token:?} must not be a MIC key"
+        );
     }
     // The fallback token itself is not a MIC in this table.
     assert_eq!(map.get("NASDAQ"), None);
@@ -365,12 +368,18 @@ fn mic_to_acronym_arcx_is_iso_data_not_an_ibkr_code() {
 fn consumer_fallback_returns_nasdaq_for_unknown_mics() {
     let map = mic_to_acronym();
     let resolve = |mic: &str| -> String {
-        map.get(mic).cloned().unwrap_or_else(|| "NASDAQ".to_string())
+        map.get(mic)
+            .cloned()
+            .unwrap_or_else(|| "NASDAQ".to_string())
     };
 
     assert_eq!(resolve("XNAS"), "NASDAQ");
     assert_eq!(resolve("XNYS"), "NYSE");
     assert_eq!(resolve("ZZZZ"), "NASDAQ");
     assert_eq!(resolve("xnas"), "NASDAQ");
-    assert_eq!(resolve("XSHE"), "", "known MIC with a blank acronym wins over fallback");
+    assert_eq!(
+        resolve("XSHE"),
+        "",
+        "known MIC with a blank acronym wins over fallback"
+    );
 }

@@ -12,20 +12,23 @@ use trading_app::contract::build_contract_from_stock;
 use trading_app::market_data::consolidator::Consolidator;
 use trading_app::market_data::feed::MarketDataHandler;
 
+use crate::common::TestDb;
 use crate::common::fake_client::FakeClient;
 use crate::common::fake_scheduler::FakeScheduler;
-use crate::common::TestDb;
 
 const SYMBOL: &str = "AAPL";
 
 fn contract() -> ibapi::contracts::Contract {
-    build_contract_from_stock(&SYMBOL.to_string(), &"NASDAQ".to_string(), &"USD".to_string())
+    build_contract_from_stock(
+        &SYMBOL.to_string(),
+        &"NASDAQ".to_string(),
+        &"USD".to_string(),
+    )
 }
 
 /// 78 five-minute bars for each of the last two business days.
 fn two_trading_days_of_bars() -> Vec<Bar> {
-    let mut day: OffsetDateTime = OffsetDateTime::now_utc()
-        .replace_time(time::Time::MIDNIGHT);
+    let mut day: OffsetDateTime = OffsetDateTime::now_utc().replace_time(time::Time::MIDNIGHT);
     while day.weekday().number_days_from_monday() > 4 {
         day -= Duration::days(1);
     }

@@ -13,8 +13,8 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use trading_app::backtester::helpers::fill_model::CommissionModel;
 use trading_app::backtester::setup::clock::BacktestClock;
 use trading_app::backtester::setup::config::{BacktestConfig, BacktestMode, BacktestPeriod};
-use trading_app::database::models::AssetType;
 use trading_app::contract::{build_contract_from_stock, get_local_symbol};
+use trading_app::database::models::AssetType;
 use trading_app::strategy::StrategySpec;
 
 use crate::support::{assert_close, utc};

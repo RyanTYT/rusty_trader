@@ -22,19 +22,17 @@ use std::sync::Arc;
 
 use chrono::{Duration, TimeZone, Utc};
 use ibapi::orders::{Action, Order};
+use trading_app::backtester::client::accounts::{InMemoryPosition, InMemoryState, PositionKey};
+use trading_app::backtester::client::dataset::HistoricalData;
 use trading_app::backtester::helpers::fill_model::{
     CommissionModel, FillModel, LimitFillModel, MarketFillModel, forex_commission,
 };
-use trading_app::backtester::client::dataset::HistoricalData;
 use trading_app::backtester::methods::in_memory::bracket::{
     CloseReason, OrderRole, RestingOrder, RestingStatus, build_resting_orders, parse_brackets,
 };
+use trading_app::backtester::methods::in_memory::mailbox::{self as mailbox, MailFill};
 use trading_app::backtester::methods::in_memory::reconcile::{
     drain_resting_orders_fill_first, handle_bar_update_outcome_in_memory,
-};
-use trading_app::backtester::client::accounts::{InMemoryPosition, InMemoryState, PositionKey};
-use trading_app::backtester::methods::in_memory::mailbox::{
-    self as mailbox, MailFill,
 };
 use trading_app::backtester::setup::config::BacktestConfig;
 use trading_app::database::models::{AssetType, HistoricalStockDataPrimaryKeysWoTime};
@@ -44,8 +42,8 @@ use trading_app::database::models_crud::historical_data::historical_data::{
 use trading_app::execution::order_engine::OrderIBKR;
 use trading_app::strategy::strategy::BarUpdateOutcome;
 
-use trading_app::backtester::client::accounts::Accounts;
 use crate::support::{assert_close, bar, bar_full, install_accounts, stock, usd_sgd, utc};
+use trading_app::backtester::client::accounts::Accounts;
 
 fn t(min: i64) -> chrono::DateTime<Utc> {
     utc(2024, 6, 14, 14, 0, 0) + Duration::minutes(min)
@@ -221,8 +219,20 @@ fn dataset_limit_larger_than_available_returns_everything() {
 #[test]
 fn dataset_miss_returns_none_and_does_not_advance_max_end_time() {
     let cache = cache_with_n_bars(2);
-    assert!(cache.read_last_n(&pk_for("AAPL"), 5, 10, None).unwrap().full.is_empty());
-    assert!(cache.read_last_n(&qqq_pk(), 5, 10, Some(t(0))).unwrap().full.is_empty());
+    assert!(
+        cache
+            .read_last_n(&pk_for("AAPL"), 5, 10, None)
+            .unwrap()
+            .full
+            .is_empty()
+    );
+    assert!(
+        cache
+            .read_last_n(&qqq_pk(), 5, 10, Some(t(0)))
+            .unwrap()
+            .full
+            .is_empty()
+    );
     assert_eq!(cache.newest_returned(), None);
 }
 
@@ -272,7 +282,10 @@ fn dataset_picks_the_matching_contract_out_of_a_multi_contract_row() {
     assert_eq!(qqq[0].get_price(), 100.0);
     assert_eq!(qqq[1].get_price(), 101.0);
 
-    let aapl = cache.read_last_n(&pk_for("AAPL"), 5, 10, None).unwrap().full;
+    let aapl = cache
+        .read_last_n(&pk_for("AAPL"), 5, 10, None)
+        .unwrap()
+        .full;
     assert_eq!(aapl[0].get_price(), 200.0);
     assert_eq!(aapl[1].get_price(), 201.0);
 }
@@ -291,7 +304,13 @@ fn dataset_forex_pk_matches_by_pair_string() {
     let wrong = HistoricalDataPrimaryKeysWoTime::Forex(HistoricalForexDataPrimaryKeysWoTime {
         pair: "FX:GBP/USD".to_string(),
     });
-    assert!(cache.read_last_n(&wrong, 5, 1, None).unwrap().full.is_empty());
+    assert!(
+        cache
+            .read_last_n(&wrong, 5, 1, None)
+            .unwrap()
+            .full
+            .is_empty()
+    );
 }
 
 // ── InMemoryState ─────────────────────────────────────────────────────────
@@ -404,7 +423,11 @@ fn accounts_resolve_known_owners_and_snapshot_sorted() {
     assert!(Arc::ptr_eq(&accounts.get("b").unwrap(), &b));
     assert!(accounts.get("nobody").is_none());
     assert_eq!(
-        accounts.snapshot().iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        accounts
+            .snapshot()
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>(),
         ["a", "b"]
     );
 }
@@ -1242,7 +1265,6 @@ fn pooled_order_fills_settle_into_the_owning_account_and_mailbox() {
         chrono::NaiveDate::from_ymd_opt(2024, 6, 14).unwrap()
     );
     assert_eq!(oid, 1);
-
 }
 
 // ── drain_resting_orders_fill_first ──────────────────────────────────────

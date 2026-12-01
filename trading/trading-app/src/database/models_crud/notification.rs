@@ -48,10 +48,11 @@ pub struct NotificationCRUD<'a> {
 impl<'a> NotificationCRUD<'a> {
     pub fn new(exec: Exec<'a>) -> Self {
         Self {
-            crud: CRUD::<NotificationFullKeys, NotificationPrimaryKeys, NotificationUpdateKeys>::new(
-                exec,
-                "trading.notifications",
-            ),
+            crud:
+                CRUD::<NotificationFullKeys, NotificationPrimaryKeys, NotificationUpdateKeys>::new(
+                    exec,
+                    "trading.notifications",
+                ),
         }
     }
 

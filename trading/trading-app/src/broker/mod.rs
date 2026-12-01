@@ -28,5 +28,5 @@ pub mod data_broker;
 pub mod market_data_feed;
 pub mod order_feed;
 pub mod order_router;
-pub mod price_source;
 pub mod positions;
+pub mod price_source;

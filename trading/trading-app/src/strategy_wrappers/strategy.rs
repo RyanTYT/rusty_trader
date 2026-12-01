@@ -73,7 +73,11 @@ pub trait BasicStrategy: Send + Sync + std::any::Any {
     ///
     /// Implementation-specific; an error aborts the chain for this tick and
     /// the sleeve logs it without emitting orders.
-    fn on_row(&mut self, frame: &BarFrame, ctx: &ClockCtx) -> Result<crate::strategy_wrappers::intent::IntentMap, String>;
+    fn on_row(
+        &mut self,
+        frame: &BarFrame,
+        ctx: &ClockCtx,
+    ) -> Result<crate::strategy_wrappers::intent::IntentMap, String>;
 
     /// Fill feedback (default no-op).
     ///

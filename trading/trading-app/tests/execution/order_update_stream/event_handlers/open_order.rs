@@ -20,8 +20,8 @@ use trading_app::database::tables::DbTables;
 use trading_app::execution::order_update_stream::event_handlers::open_order;
 
 use crate::common::TestDb;
-use crate::common::scenario::{self, FromJson, arr, assert_exact, read};
 use crate::common::fake_client::{FakeClient, FakeConsolidator};
+use crate::common::scenario::{self, FromJson, arr, assert_exact, read};
 
 // ---------------------------------------------------------------------------
 // JSON scenario runner (`tests/execution/order_update_stream/event_handlers/open_order.json`)
@@ -61,10 +61,7 @@ async fn run_scenario(case: &Value) -> Result<(), String> {
         .get("validates")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let dead = market
-        .get("dead")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let dead = market.get("dead").and_then(Value::as_bool).unwrap_or(false);
 
     for (index, event) in arr(case, "events").iter().enumerate() {
         let prefix = format!("events[{index}]");
@@ -72,8 +69,7 @@ async fn run_scenario(case: &Value) -> Result<(), String> {
             Some("submitted") => {
                 let contract = ibapi::prelude::Contract::from_json(event)
                     .map_err(|e| e.prefix(&prefix).to_string())?;
-                let order =
-                    Order::from_json(event).map_err(|e| e.prefix(&prefix).to_string())?;
+                let order = Order::from_json(event).map_err(|e| e.prefix(&prefix).to_string())?;
                 let client = FakeClient::new().with_default_price(price);
                 let client = if validates {
                     client
@@ -100,17 +96,14 @@ async fn run_scenario(case: &Value) -> Result<(), String> {
                 let order_id = event
                     .get("order_id")
                     .and_then(Value::as_i64)
-                    .ok_or_else(|| format!("{prefix}: missing order_id"))? as i32;
+                    .ok_or_else(|| format!("{prefix}: missing order_id"))?
+                    as i32;
                 let perm_id = event
                     .get("perm_id")
                     .and_then(Value::as_i64)
-                    .ok_or_else(|| format!("{prefix}: missing perm_id"))? as i32;
-                open_order::cancelled(
-                    db.pool.clone(),
-                    order_id,
-                    perm_id,
-                    &contract.security_type,
-                );
+                    .ok_or_else(|| format!("{prefix}: missing perm_id"))?
+                    as i32;
+                open_order::cancelled(db.pool.clone(), order_id, perm_id, &contract.security_type);
             }
             other => return Err(format!("event with unknown type {other:?}: {event}")),
         }

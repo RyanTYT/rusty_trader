@@ -188,10 +188,16 @@ pub fn build_resting_orders(
                         Box::new(LimitFillModel { limit: lp, is_buy })
                     }
                 }
-                _ => Box::new(MarketFillModel { slippage_bps, is_buy }),
+                _ => Box::new(MarketFillModel {
+                    slippage_bps,
+                    is_buy,
+                }),
             }
         } else {
-            Box::new(MarketFillModel { slippage_bps, is_buy })
+            Box::new(MarketFillModel {
+                slippage_bps,
+                is_buy,
+            })
         };
         out.push(RestingOrder {
             order_id: 0,
@@ -219,11 +225,19 @@ pub fn build_resting_orders(
                     let stop = child.order.aux_price.unwrap_or(0.0);
                     let model: Box<dyn FillModel> = match child.order.limit_price {
                         // STP with a limit = stop-limit (vp_touch).
-                        Some(limit) if limit > 0.0 => {
-                            Box::new(StopLimitFillModel { stop, limit, is_buy: child_is_buy, triggered: false, rest_bars: 0 })
-                        }
+                        Some(limit) if limit > 0.0 => Box::new(StopLimitFillModel {
+                            stop,
+                            limit,
+                            is_buy: child_is_buy,
+                            triggered: false,
+                            rest_bars: 0,
+                        }),
                         // plain STP = market stop (orb_general legacy).
-                        _ => Box::new(StopMarketFillModel { stop, pct_of_bar: stop_pct_of_bar, is_buy: child_is_buy }),
+                        _ => Box::new(StopMarketFillModel {
+                            stop,
+                            pct_of_bar: stop_pct_of_bar,
+                            is_buy: child_is_buy,
+                        }),
                     };
                     out.push(RestingOrder {
                         order_id: 0,
@@ -255,11 +269,15 @@ pub fn build_resting_orders(
                             role: OrderRole::Exit(CloseReason::TakeProfit),
                             active: false,
                             fill_model: Some(if optimistic_limits() {
-                                Box::new(OptimisticLimitFillModel { limit: tp, is_buy: child_is_buy })
-                                    as Box<dyn FillModel>
+                                Box::new(OptimisticLimitFillModel {
+                                    limit: tp,
+                                    is_buy: child_is_buy,
+                                }) as Box<dyn FillModel>
                             } else {
-                                Box::new(LimitFillModel { limit: tp, is_buy: child_is_buy })
-                                    as Box<dyn FillModel>
+                                Box::new(LimitFillModel {
+                                    limit: tp,
+                                    is_buy: child_is_buy,
+                                }) as Box<dyn FillModel>
                             }),
                             close_mso: None,
                             close_is_mid: false,
@@ -336,10 +354,16 @@ pub fn resting_from_order(
                         Box::new(LimitFillModel { limit: lp, is_buy })
                     }
                 }
-                _ => Box::new(MarketFillModel { slippage_bps, is_buy }),
+                _ => Box::new(MarketFillModel {
+                    slippage_bps,
+                    is_buy,
+                }),
             }
         } else {
-            Box::new(MarketFillModel { slippage_bps, is_buy })
+            Box::new(MarketFillModel {
+                slippage_bps,
+                is_buy,
+            })
         };
         return Some(RestingOrder {
             fill_model: Some(fill_model),

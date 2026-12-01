@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use ibapi::orders::{CommissionReport, ExecutionData};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use trading_app::database::crud::CRUDTrait;
@@ -24,9 +24,9 @@ use trading_app::execution::order_update_stream::event_handlers::commission_repo
 use trading_app::execution::order_update_stream::event_handlers::execution::on_execution_update;
 use trading_app::strategy::strategy::StrategyDetails;
 
-use crate::common::scenario::{self, arr, assert_exact, read, FromJson, ToJson};
 use crate::common::TestDb;
 use crate::common::fake_client::{FakeClient, FakeConsolidator};
+use crate::common::scenario::{self, FromJson, ToJson, arr, assert_exact, read};
 use crate::support::open_store;
 
 const STRATEGY: &str = "manual";

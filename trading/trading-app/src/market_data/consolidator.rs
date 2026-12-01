@@ -45,13 +45,13 @@ use sqlx::PgPool;
 use crate::broker::data_broker::{DataBroker, DefaultDataBroker};
 
 use crate::{
+    contract::HashContract,
     database::{
         models::AssetType,
         models_crud::historical_data::historical_data::{
             HistoricalDataOps, HistoricalDataPrimaryKeysWoTime,
         },
     },
-    contract::HashContract,
     helpers::memoise::{AnyMemoized, Memoized},
     market_data::{
         feed::MarketDataHandler,
@@ -85,7 +85,10 @@ pub enum MemoisedConsolidatorFns {
 }
 
 /// Shared read facade over live market data, caches and the database.
-pub struct Consolidator<B: DataBroker = DefaultDataBroker, S: ContractScheduler + Send + Sync = IbkrContractScheduler> {
+pub struct Consolidator<
+    B: DataBroker = DefaultDataBroker,
+    S: ContractScheduler + Send + Sync = IbkrContractScheduler,
+> {
     /// Pool used for bar reads and strategy-value computation.
     pub pool: PgPool,
     /// Owns the live subscription threads; shut down via [`Consolidator::async_drop`].
@@ -132,7 +135,9 @@ impl<B: DataBroker, S: ContractScheduler + Send + Sync> Drop for Consolidator<B,
 }
 
 #[cfg(not(feature = "backtest"))]
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+    Consolidator<B, S>
+{
     /// Builds the live consolidator and installs the memoised lookups.
     ///
     /// Memoiser keys:
@@ -221,7 +226,6 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
             contract_scheduler,
         }
     }
-
 }
 
 #[cfg(feature = "backtest")]

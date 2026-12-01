@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use trading_app::database::models::{
-    HistoricalOptionsDataFullKeys, HistoricalOptionsDataPrimaryKeys, HistoricalOptionsDataUpdateKeys,
-    OptionType,
+    HistoricalOptionsDataFullKeys, HistoricalOptionsDataPrimaryKeys,
+    HistoricalOptionsDataUpdateKeys, OptionType,
 };
 
 const EXCHANGE: &str = "NASDAQ";
@@ -132,7 +132,10 @@ pub fn check_updated(uk: &HistoricalOptionsDataUpdateKeys, got: &HistoricalOptio
 }
 
 pub fn matches(pk: &HistoricalOptionsDataFullKeys, row: &HistoricalOptionsDataFullKeys) -> bool {
-    pk.stock == row.stock && pk.expiry == row.expiry && pk.strike == row.strike && pk.time == row.time
+    pk.stock == row.stock
+        && pk.expiry == row.expiry
+        && pk.strike == row.strike
+        && pk.time == row.time
 }
 
 pub async fn setup(_s: &mut crate::common::TestSession) {}

@@ -14,7 +14,7 @@
 //! `(order_perm_id = -1)` convention documented in
 //! [`crate::execution::order_engine`].
 
-use crate::{database::tables::DbTables, broker::contract_broker::ContractBroker};
+use crate::{broker::contract_broker::ContractBroker, database::tables::DbTables};
 use std::sync::Weak;
 
 use ibapi::{

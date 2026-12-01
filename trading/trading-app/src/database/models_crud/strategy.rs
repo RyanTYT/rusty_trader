@@ -72,7 +72,10 @@ impl<'a> StrategyCRUD<'a> {
     /// awaited.
     pub fn new(exec: Exec<'a>) -> Self {
         Self {
-            crud: CRUD::<StrategyFullKeys, StrategyPrimaryKeys, StrategyUpdateKeys>::new(exec, "trading.strategy"),
+            crud: CRUD::<StrategyFullKeys, StrategyPrimaryKeys, StrategyUpdateKeys>::new(
+                exec,
+                "trading.strategy",
+            ),
         }
     }
 }

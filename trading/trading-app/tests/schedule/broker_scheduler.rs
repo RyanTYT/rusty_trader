@@ -152,16 +152,8 @@ fn is_in_maintenance_exact_utc_boundaries() {
             utc(2025, 1, 11, 17, 0, 0),
             false,
         ),
-        (
-            "Sun 02:00:00 ET — Sunday",
-            utc(2025, 1, 12, 7, 0, 0),
-            false,
-        ),
-        (
-            "Mon 02:00:00 ET — Monday",
-            utc(2025, 1, 13, 7, 0, 0),
-            false,
-        ),
+        ("Sun 02:00:00 ET — Sunday", utc(2025, 1, 12, 7, 0, 0), false),
+        ("Mon 02:00:00 ET — Monday", utc(2025, 1, 13, 7, 0, 0), false),
         // ── EDT (UTC-4), week of 2025-07-07 ──
         (
             "Fri 22:59:59 EDT — 1s before start",
@@ -256,25 +248,13 @@ fn is_in_maintenance_uses_eastern_weekday_not_utc_weekday() {
 fn is_in_maintenance_around_dst_transitions() {
     let cases: &[(&str, DateTime<Utc>, bool)] = &[
         // Spring forward on Sun 2025-03-09; the preceding Fri/Sat are still EST.
-        (
-            "Fri 2025-03-07 23:00 EST",
-            utc(2025, 3, 8, 4, 0, 0),
-            true,
-        ),
+        ("Fri 2025-03-07 23:00 EST", utc(2025, 3, 8, 4, 0, 0), true),
         ("Sat 2025-03-08 03:00 EST", utc(2025, 3, 8, 8, 0, 0), false),
         // Fall back on Sun 2025-11-02; the preceding Fri/Sat are still EDT.
-        (
-            "Fri 2025-10-31 23:00 EDT",
-            utc(2025, 11, 1, 3, 0, 0),
-            true,
-        ),
+        ("Fri 2025-10-31 23:00 EDT", utc(2025, 11, 1, 3, 0, 0), true),
         ("Sat 2025-11-01 03:00 EDT", utc(2025, 11, 1, 7, 0, 0), false),
         // The following weekend is EST again: same wall clock, +1h UTC.
-        (
-            "Fri 2025-11-07 23:00 EST",
-            utc(2025, 11, 8, 4, 0, 0),
-            true,
-        ),
+        ("Fri 2025-11-07 23:00 EST", utc(2025, 11, 8, 4, 0, 0), true),
         ("Sat 2025-11-08 03:00 EST", utc(2025, 11, 8, 8, 0, 0), false),
     ];
 
@@ -296,11 +276,7 @@ fn is_in_maintenance_subsecond_edges() {
     let end = et_utc(2025, 1, 11, 3, 0, 0);
 
     let cases: &[(&str, DateTime<Utc>, bool)] = &[
-        (
-            "start - 1ns",
-            start - TimeDelta::nanoseconds(1),
-            false,
-        ),
+        ("start - 1ns", start - TimeDelta::nanoseconds(1), false),
         ("start exactly", start, true),
         ("start + 1ns", start + TimeDelta::nanoseconds(1), true),
         ("end - 1ns", end - TimeDelta::nanoseconds(1), true),
@@ -381,7 +357,11 @@ fn next_broker_available_is_always_0300_et() {
             } else {
                 weekday_before
             };
-            assert_eq!(local.weekday(), expected, "[{region:?}] {next} (now {after})");
+            assert_eq!(
+                local.weekday(),
+                expected,
+                "[{region:?}] {next} (now {after})"
+            );
         }
 
         // Same-day 03:00 can be up to ~21h behind; Friday's start can be up to

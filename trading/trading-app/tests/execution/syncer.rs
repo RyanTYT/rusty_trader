@@ -22,8 +22,8 @@ use trading_app::strategy::manual::Manual;
 use trading_app::strategy::strategy::StrategyEnum;
 
 use crate::common::TestDb;
-use crate::common::scenario::{self, FromJson, arr, assert_exact, normalize, read, s};
 use crate::common::fake_client::{FakeClient, FakeConsolidator};
+use crate::common::scenario::{self, FromJson, arr, assert_exact, normalize, read, s};
 use crate::support::open_store;
 
 const SCENARIO_STRATEGY: &str = "manual";

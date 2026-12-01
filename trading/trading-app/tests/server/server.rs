@@ -117,8 +117,8 @@ struct TestServer {
 impl TestServer {
     fn start() -> Self {
         let (state_tx, state_rx) = mpsc::channel(8);
-        let handle = init_server("127.0.0.1:0", state_rx)
-            .expect("binding 127.0.0.1:0 must always succeed");
+        let handle =
+            init_server("127.0.0.1:0", state_rx).expect("binding 127.0.0.1:0 must always succeed");
         let addr = handle.local_addr();
         Self {
             handle,
@@ -268,7 +268,13 @@ fn unknown_paths_return_404() {
     let server = TestServer::start();
 
     // Note the hyphen: `/check_health` is NOT a route.
-    for path in ["/", "/nope", "/check_health", "/check-health/", "/Check-Health"] {
+    for path in [
+        "/",
+        "/nope",
+        "/check_health",
+        "/check-health/",
+        "/Check-Health",
+    ] {
         let response = get(server.addr(), path);
         assert_eq!(response.status, 404, "path {path} should be 404");
         assert_eq!(response.body, "", "404 body should be empty for {path}");
@@ -297,7 +303,10 @@ fn missing_query_params_are_rejected_before_state_is_needed() {
     let cases = [
         // ContractDetails field names, in declaration order.
         ("/contract/price", "missing field `stock`"),
-        ("/contract/price?stock=AAPL", "missing field `primary_exchange`"),
+        (
+            "/contract/price?stock=AAPL",
+            "missing field `primary_exchange`",
+        ),
         (
             "/contract/price?stock=AAPL&primary_exchange=NASDAQ",
             "missing field `currency`",

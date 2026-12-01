@@ -27,7 +27,9 @@ use crate::{
     },
     helpers::sync_timeout::timeout,
     init_app::ApplicationState,
-    market_data::traits::{historical_data_supplier::PriceSupplier, strategy_value::GetStrategyValue},
+    market_data::traits::{
+        historical_data_supplier::PriceSupplier, strategy_value::GetStrategyValue,
+    },
 };
 use axum::{
     Json, Router,

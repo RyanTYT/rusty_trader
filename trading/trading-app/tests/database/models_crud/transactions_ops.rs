@@ -63,7 +63,9 @@ fn option_underlying(row: &OptionTransactionsFullKeys) -> TransactionsUnderlying
 #[ignore = "requires a live database"]
 async fn read_last_transaction_stock_returns_none_then_latest() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct).await.unwrap();
+    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
+        .await
+        .unwrap();
     let strategy = tag("tx_last_stock");
     seed_strategy(&mut s, &strategy).await;
 
@@ -111,7 +113,9 @@ async fn read_last_transaction_stock_returns_none_then_latest() {
 #[ignore = "requires a live database"]
 async fn read_last_transaction_option_returns_none_then_row() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct).await.unwrap();
+    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
+        .await
+        .unwrap();
     let strategy = tag("tx_last_option");
     seed_strategy(&mut s, &strategy).await;
 
@@ -141,7 +145,9 @@ async fn read_last_transaction_option_returns_none_then_row() {
 #[ignore = "requires a live database"]
 async fn read_all_transactions_of_strat_filters_and_orders() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct).await.unwrap();
+    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
+        .await
+        .unwrap();
     let strategy = tag("tx_all_a");
     let other = tag("tx_all_b");
     seed_strategy(&mut s, &strategy).await;
@@ -169,7 +175,10 @@ async fn read_all_transactions_of_strat_filters_and_orders() {
             TransactionsFullKeys::Options(_) => panic!("expected stock transactions"),
         })
         .collect();
-    assert_eq!(ids, vec![first.execution_id.clone(), second.execution_id.clone()]);
+    assert_eq!(
+        ids,
+        vec![first.execution_id.clone(), second.execution_id.clone()]
+    );
 
     let since = Utc::now() - Duration::seconds(7);
     let recent = s

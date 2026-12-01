@@ -220,14 +220,7 @@ pub struct MismatchedPosition {
     pub fix: f64,
 }
 
-#[derive(
-    Debug, PartialEq,
-    Clone,
-    Serialize,
-    Deserialize,
-    DeriveInsertable,
-    FromRow,
-)]
+#[derive(Debug, PartialEq, Clone, Serialize, Deserialize, DeriveInsertable, FromRow)]
 /// A user-facing notification row (append-only; the table owns the identity id).
 pub struct Notification {
     /// Notification title.
@@ -271,7 +264,8 @@ pub struct NotificationUpdateKeys {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -290,7 +284,8 @@ pub struct Strategy {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -319,7 +314,8 @@ pub struct CurrentStockPositions {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -356,7 +352,8 @@ pub struct CurrentOptionPositions {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -384,7 +381,8 @@ pub struct TargetStockPositions {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -419,7 +417,8 @@ pub struct TargetOptionPositions {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -457,7 +456,8 @@ pub struct OpenStockOrders {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -503,7 +503,8 @@ pub struct OpenOptionOrders {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -538,7 +539,8 @@ pub struct StockTransactions {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -581,7 +583,8 @@ pub struct OptionTransactions {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -600,7 +603,8 @@ pub struct StagedCommissions {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -634,7 +638,8 @@ pub struct HistoricalStockData {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -668,7 +673,8 @@ pub struct DailyHistoricalStockData {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -729,7 +735,8 @@ pub struct HistoricalForexDataFullKeys {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -756,7 +763,8 @@ pub struct HistoricalVolatilityData {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -797,14 +805,7 @@ pub struct HistoricalOptionsData {
     pub volume: Option<Decimal>,
 }
 
-#[derive(
-    Debug, PartialEq,
-    Clone,
-    Serialize,
-    Deserialize,
-    DeriveInsertable,
-    FromRow,
-)]
+#[derive(Debug, PartialEq, Clone, Serialize, Deserialize, DeriveInsertable, FromRow)]
 /// An application log row (append-only; the table owns the identity id).
 pub struct Logs {
     /// Event/bar timestamp in UTC.
@@ -854,7 +855,8 @@ pub struct LogsUpdateKeys {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -894,7 +896,8 @@ pub struct CancelledOrders {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,
@@ -915,7 +918,8 @@ pub struct FractionalMomentumWeeklyPositions {
 }
 
 #[derive(
-    Debug, PartialEq,
+    Debug,
+    PartialEq,
     Clone,
     Serialize,
     Deserialize,

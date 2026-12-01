@@ -34,9 +34,9 @@ use trading_app::database::tables::DbTables;
 use trading_app::execution::order_update_stream::controller::OrderUpdateStreamController;
 use trading_app::strategy::strategy::StrategyDetails;
 
-use crate::common::scenario::FromJson;
-use crate::common::fake_client::FakeClient;
 use crate::common::TestDb;
+use crate::common::fake_client::FakeClient;
+use crate::common::scenario::FromJson;
 use crate::support::open_store;
 
 /// One test's controller plus the database it writes to.
@@ -158,7 +158,14 @@ fn status(order_id: i32, perm_id: i32, state: &str, filled: f64, remaining: f64)
     })
 }
 
-fn execution(id: &str, order_id: i32, perm_id: i32, shares: f64, price: f64, strategy: &str) -> ExecutionData {
+fn execution(
+    id: &str,
+    order_id: i32,
+    perm_id: i32,
+    shares: f64,
+    price: f64,
+    strategy: &str,
+) -> ExecutionData {
     ExecutionData::from_json(&json!({
         "id": id,
         "order_id": order_id,
@@ -180,7 +187,11 @@ fn commission(execution_id: &str, amount: f64) -> OrderUpdate {
 }
 
 fn optimistic_row(strategy: &str, order_id: i32, quantity: f64) -> OpenOrdersFullKeys {
-    OpenOrdersFullKeys::from_contract_and_order(&contract(), &broker_order(order_id, -1, quantity, strategy), 0.0)
+    OpenOrdersFullKeys::from_contract_and_order(
+        &contract(),
+        &broker_order(order_id, -1, quantity, strategy),
+        0.0,
+    )
 }
 
 async fn wait_for_open_order(rig: &Rig, pk: &OpenOrdersPrimaryKeys) -> OpenOrdersFullKeys {
@@ -239,7 +250,10 @@ async fn open_order_submitted_replaces_the_optimistic_row() {
     let acknowledged = OpenOrdersPrimaryKeys::new(&AssetType::Stock, 410, 41);
     let row = wait_for_open_order(&rig, &acknowledged).await;
     let optimistic = OpenOrdersPrimaryKeys::new(&AssetType::Stock, -1, 41);
-    assert!(rig.open_order(&optimistic).await.is_none(), "optimistic row replaced");
+    assert!(
+        rig.open_order(&optimistic).await.is_none(),
+        "optimistic row replaced"
+    );
 
     let OpenOrdersFullKeys::Stock(row) = row else {
         panic!("AAPL is a stock order");
@@ -334,10 +348,11 @@ async fn message_updates_write_nothing() {
     }));
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let position_key = match CurrentPositionsPrimaryKeys::from_strat_and_contract(&rig.strategy, &contract()) {
-        CurrentPositionsPrimaryKeys::Stock(key) => key,
-        CurrentPositionsPrimaryKeys::Options(_) => panic!("AAPL is not an option"),
-    };
+    let position_key =
+        match CurrentPositionsPrimaryKeys::from_strat_and_contract(&rig.strategy, &contract()) {
+            CurrentPositionsPrimaryKeys::Stock(key) => key,
+            CurrentPositionsPrimaryKeys::Options(_) => panic!("AAPL is not an option"),
+        };
     let mut db = DbDirect::connect(&rig.db.pool);
     let positions = db
         .current_stock_positions()

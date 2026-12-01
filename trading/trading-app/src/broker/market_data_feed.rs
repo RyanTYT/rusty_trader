@@ -23,13 +23,13 @@
 use std::{sync::Arc, time::Duration};
 
 use ibapi::{
+    Client, Error,
     client::Subscription,
     contracts::{Contract, SecurityType},
     market_data::{
         TradingHours,
         realtime::{Bar, BarSize, WhatToShow},
     },
-    Client, Error,
 };
 
 use crate::schedule::contract_scheduler::ContractScheduler;
@@ -80,21 +80,17 @@ impl MarketDataFeed for Arc<Client> {
             TradingHours::Extended
         };
         let api: &Client = &client;
-        let mut subscription = match api.realtime_bars(
-            &contract,
-            BarSize::Sec5,
-            what_to_show,
-            trading_hours,
-        ) {
-            Ok(subscription) => Some(subscription),
-            Err(error) => {
-                tracing::warn!(
-                    "Failed to create realtime bar subscription for {}: {error:?}",
-                    contract.symbol
-                );
-                None
-            }
-        };
+        let mut subscription =
+            match api.realtime_bars(&contract, BarSize::Sec5, what_to_show, trading_hours) {
+                Ok(subscription) => Some(subscription),
+                Err(error) => {
+                    tracing::warn!(
+                        "Failed to create realtime bar subscription for {}: {error:?}",
+                        contract.symbol
+                    );
+                    None
+                }
+            };
         let mut pending_error = None;
         let mut last_seen = chrono::Utc::now().timestamp();
 
@@ -113,12 +109,7 @@ impl MarketDataFeed for Arc<Client> {
 
             if subscription.is_none() {
                 let api: &Client = &client;
-                match api.realtime_bars(
-                    &contract,
-                    BarSize::Sec5,
-                    what_to_show,
-                    trading_hours,
-                ) {
+                match api.realtime_bars(&contract, BarSize::Sec5, what_to_show, trading_hours) {
                     Ok(fresh) => subscription = Some(fresh),
                     Err(error) => {
                         tracing::warn!(

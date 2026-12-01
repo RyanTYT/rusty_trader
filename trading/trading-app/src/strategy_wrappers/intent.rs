@@ -60,17 +60,47 @@ pub struct Intent {
 impl Intent {
     /// Entry intent, dollars path (`n_base` notional, weights applied later).
     pub const fn long(n_base: f64, w: f64) -> Self {
-        Self { side: 1, n_base, w, per_share: false, sc: 1.0, unscaled: false, strategy: None, limit_px: None, oca_group: None }
+        Self {
+            side: 1,
+            n_base,
+            w,
+            per_share: false,
+            sc: 1.0,
+            unscaled: false,
+            strategy: None,
+            limit_px: None,
+            oca_group: None,
+        }
     }
 
     /// Short entry intent on the dollars path (`side = -1`).
     pub const fn short(n_base: f64, w: f64) -> Self {
-        Self { side: -1, n_base, w, per_share: false, sc: 1.0, unscaled: false, strategy: None, limit_px: None, oca_group: None }
+        Self {
+            side: -1,
+            n_base,
+            w,
+            per_share: false,
+            sc: 1.0,
+            unscaled: false,
+            strategy: None,
+            limit_px: None,
+            oca_group: None,
+        }
     }
 
     /// Explicit flatten target (zero notional — sc/w irrelevant).
     pub const fn flat() -> Self {
-        Self { side: 0, n_base: 0.0, w: 1.0, per_share: false, sc: 1.0, unscaled: false, strategy: None, limit_px: None, oca_group: None }
+        Self {
+            side: 0,
+            n_base: 0.0,
+            w: 1.0,
+            per_share: false,
+            sc: 1.0,
+            unscaled: false,
+            strategy: None,
+            limit_px: None,
+            oca_group: None,
+        }
     }
 
     /// Vol-target intent (`n_base` = vt size; raw = (vt*|w|)*sc, no px).
@@ -78,7 +108,17 @@ impl Intent {
     /// `side` is +1 long / -1 short / 0 flat; `vt` is the per-share target
     /// size and `w` the weight accumulated so far.
     pub const fn per_share(side: i32, vt: f64, w: f64) -> Self {
-        Self { side, n_base: vt, w, per_share: true, sc: 1.0, unscaled: false, strategy: None, limit_px: None, oca_group: None }
+        Self {
+            side,
+            n_base: vt,
+            w,
+            per_share: true,
+            sc: 1.0,
+            unscaled: false,
+            strategy: None,
+            limit_px: None,
+            oca_group: None,
+        }
     }
 
     /// Battery SigStrat dollars-fallback: plain notional, NEVER eq-stamped
@@ -86,7 +126,17 @@ impl Intent {
     ///
     /// Use for fallbacks that must not be scaled by the fund's `sc`.
     pub const fn unscaled(side: i32, n_base: f64, w: f64) -> Self {
-        Self { side, n_base, w, per_share: false, sc: 1.0, unscaled: true, strategy: None, limit_px: None, oca_group: None }
+        Self {
+            side,
+            n_base,
+            w,
+            per_share: false,
+            sc: 1.0,
+            unscaled: true,
+            strategy: None,
+            limit_px: None,
+            oca_group: None,
+        }
     }
 }
 
@@ -107,11 +157,21 @@ pub type IntentMap = Vec<(String, Intent)>;
 /// Attribution is stamped at the CONSUMER ([`SharesGate`](crate::strategy_wrappers::gates::impls::shares) + pooled sheet):
 /// own intents → `ShareOut.strategy = None`; the single share-count
 /// arithmetic stays here.
-pub fn shares_from_intents(intents: &IntentMap, bars: &BarFrame, zero_is_flat: bool) -> Vec<ShareOut> {
+pub fn shares_from_intents(
+    intents: &IntentMap,
+    bars: &BarFrame,
+    zero_is_flat: bool,
+) -> Vec<ShareOut> {
     let mut out: Vec<ShareOut> = Vec::with_capacity(intents.len());
     for (sym, it) in intents {
         if let Some(q) = intent_share(sym, it, bars, zero_is_flat) {
-            out.push(ShareOut::new(sym.clone(), q, None, it.limit_px, it.oca_group.clone()));
+            out.push(ShareOut::new(
+                sym.clone(),
+                q,
+                None,
+                it.limit_px,
+                it.oca_group.clone(),
+            ));
         }
     }
     out
@@ -125,7 +185,11 @@ pub fn intent_share(sym: &str, it: &Intent, bars: &BarFrame, zero_is_flat: bool)
     if it.side == 0 {
         // explicit flatten — SharesGate emits (sym, 0) iff printable;
         // unprintable → omitted → carry stands.
-        return if bars.contains_key(sym) { Some(0) } else { None };
+        return if bars.contains_key(sym) {
+            Some(0)
+        } else {
+            None
+        };
     }
     if it.per_share {
         // px = 1.0, never used (battery SH 438-441)
@@ -146,7 +210,10 @@ pub fn intent_share(sym: &str, it: &Intent, bars: &BarFrame, zero_is_flat: bool)
         Some(q as i64 * it.side as i64)
     } else {
         // Native app bar (`HistoricalDataFullKeys`); absent key = unprintable = skip.
-        let px = bars.get(sym).map(|b| b.get_price()).filter(|p| p.is_finite() && *p > 0.0)?;
+        let px = bars
+            .get(sym)
+            .map(|b| b.get_price())
+            .filter(|p| p.is_finite() && *p > 0.0)?;
         let raw = (it.n_base * it.sc) * it.w; // battery association: (N*sc)*w
         if !raw.is_finite() || raw <= 0.0 {
             return None;

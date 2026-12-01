@@ -75,7 +75,9 @@
 // opposite direction we want to go in - i.e. under "unknown", position to go to 0 is also fine -
 // just maybe different order types but that is fine - should be minimal impact)
 use crate::broker::order_router::OrderRouter;
-use crate::{database::tables::DbTables, market_data::traits::historical_data_supplier::PriceSupplier};
+use crate::{
+    database::tables::DbTables, market_data::traits::historical_data_supplier::PriceSupplier,
+};
 #[cfg(not(feature = "backtest"))]
 use ibapi::Client;
 use ibapi::{
@@ -91,18 +93,16 @@ use std::sync::Weak;
 use crate::database::models_crud::open_orders::open_orders::OpenOrdersUpdateKeys;
 
 use crate::{
+    contract::{HashContract, LocalContractTypes, get_contract_from},
     database::{
         crud::CRUDTrait,
         models::{AssetType, OpenOptionOrdersFullKeys, OpenStockOrdersFullKeys},
         models_crud::{
-            open_orders::open_orders::{
-                OpenOrdersFullKeys, OpenOrdersOps, OpenOrdersPrimaryKeys,
-            },
+            open_orders::open_orders::{OpenOrdersFullKeys, OpenOrdersOps, OpenOrdersPrimaryKeys},
             target_positions::target_positions::{TargetPositionsOps, TargetPositionsQtyDiff},
         },
     },
     execution::{fx_backed_up_order::OrderStore, fx_organiser::FxFundingPlan},
-    contract::{HashContract, LocalContractTypes, get_contract_from},
     strategy::strategy::{BarUpdateOutcome, StrategyDetails, StrategyEnum},
 };
 
@@ -355,7 +355,8 @@ impl OrderEngine {
         {
             let asset_type = AssetType::from_str(&order_ibkr.contract.security_type);
             let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
-            let uk = OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
+            let uk =
+                OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
             handle.spawn(hotpath::future!(
                 async move {
                     let mut db = crate::database::db::DbDirect::connect(&pool);
@@ -397,8 +398,7 @@ impl OrderEngine {
                 order_ibkr.order.parent_id = order_ids[order_ibkr.references_parent_order as usize];
             }
 
-            let order_id =
-                Self::place_order(handle.clone(), pool.clone(), weak_client, order_ibkr);
+            let order_id = Self::place_order(handle.clone(), pool.clone(), weak_client, order_ibkr);
             if order_id == -1 {
                 if idx == 0 {
                     break;
@@ -486,7 +486,9 @@ impl OrderEngine {
                             let mut db = crate::database::db::DbDirect::connect(&spawn_pool);
                             let mut open_orders_crud = db.open_orders(&spawn_asset_type);
                             if let Err(e) = open_orders_crud.delete(&open_order_pk).await {
-                                tracing::error!("Error trying to delete OpenOptionOrder entry: {e:?}")
+                                tracing::error!(
+                                    "Error trying to delete OpenOptionOrder entry: {e:?}"
+                                )
                             };
                         },
                         label = "delete_open_order"
@@ -554,10 +556,7 @@ impl OrderEngine {
     /// Uses [`tokio::runtime::Handle::block_on`] for its database reads, so it
     /// must not be called from inside an async task; the driver calls it on a
     /// blocking thread.
-    pub fn handle_bar_update_outcome<
-        R: LocalOrderBroker,
-        MarketBroker: PriceSupplier,
-    >(
+    pub fn handle_bar_update_outcome<R: LocalOrderBroker, MarketBroker: PriceSupplier>(
         &self,
         weak_client: &Weak<R>,
         consolidator: &Weak<MarketBroker>,
@@ -649,9 +648,8 @@ impl OrderEngine {
                         let orders = self
                             .tokio_handle
                             .block_on(async move {
-                                let res = open_orders_crud
-                                    .get_orders_for_strat(&strategy_name)
-                                    .await;
+                                let res =
+                                    open_orders_crud.get_orders_for_strat(&strategy_name).await;
                                 res
                             })
                             .map_err(|e| format!("{e:?}"))?;

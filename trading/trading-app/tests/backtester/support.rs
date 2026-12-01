@@ -12,9 +12,9 @@ use ibapi::contracts::Contract;
 use ibapi::prelude::SecurityType;
 use rust_decimal::Decimal;
 
-use trading_app::backtester::client::accounts::InMemoryState;
 use trading_app::backtester::client::BacktestClient;
-use trading_app::backtester::session::{SessionGuard, install, ReplaySession};
+use trading_app::backtester::client::accounts::InMemoryState;
+use trading_app::backtester::session::{ReplaySession, SessionGuard, install};
 use trading_app::backtester::setup::{clock::BacktestClock, config::BacktestConfig};
 use trading_app::database::models::HistoricalStockDataFullKeys;
 use trading_app::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;

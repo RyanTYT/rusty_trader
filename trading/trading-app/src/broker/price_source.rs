@@ -49,8 +49,10 @@ pub trait PriceSource {
     /// This is the transport half only: no caching, no batching and no database
     /// writes. The supplier layer decides which legs to request and how to
     /// persist the bars.
-    fn historical_bars(&self, request: &HistoricalBarsRequest)
-        -> Result<Vec<HistoricalBar>, String>;
+    fn historical_bars(
+        &self,
+        request: &HistoricalBarsRequest,
+    ) -> Result<Vec<HistoricalBar>, String>;
 }
 
 /// One historical-bar request.
@@ -106,71 +108,71 @@ fn snapshot_price(
     is_second_try: bool,
     is_delayed_retry: bool,
 ) -> Result<f64, String> {
-        let generic_ticks: &[&str] = if vwap { &["233"] } else { &[] };
+    let generic_ticks: &[&str] = if vwap { &["233"] } else { &[] };
 
-        let subscription = client
-            .market_data(contract)
-            .generic_ticks(generic_ticks)
-            .snapshot()
-            .subscribe()
-            .map_err(|e| {
-                tracing::error!("Failed to request current price from IBKR: {e:?}");
-                format!("Failed to request current price from IBKR: {e:?}")
-            })?;
+    let subscription = client
+        .market_data(contract)
+        .generic_ticks(generic_ticks)
+        .snapshot()
+        .subscribe()
+        .map_err(|e| {
+            tracing::error!("Failed to request current price from IBKR: {e:?}");
+            format!("Failed to request current price from IBKR: {e:?}")
+        })?;
 
-        let mut cum_err = Vec::new();
-        for attempt in 1..=10 {
-            let Some(tick) = subscription.next_timeout(Duration::from_secs(5)) else {
-                cum_err.push("Timed out!".to_string());
-                continue;
-            };
+    let mut cum_err = Vec::new();
+    for attempt in 1..=10 {
+        let Some(tick) = subscription.next_timeout(Duration::from_secs(5)) else {
+            cum_err.push("Timed out!".to_string());
+            continue;
+        };
 
-            let err = match _extract_price(tick, contract, &subscription) {
-                PriceExtraction::Price(price) => return Ok(price),
-                PriceExtraction::DelayedDataConfirmed => {
-                    tracing::debug!(
-                        "Delayed market data confirmed for {}, awaiting tick",
-                        contract.symbol
-                    );
-                    continue;
-                }
-                PriceExtraction::Err(e) => e,
-            };
-
-            if !is_delayed_retry && err.contains("Delayed market data is available") {
-                tracing::warn!(
-                    "Live market data unavailable for {}, switching to delayed data: {err}",
+        let err = match _extract_price(tick, contract, &subscription) {
+            PriceExtraction::Price(price) => return Ok(price),
+            PriceExtraction::DelayedDataConfirmed => {
+                tracing::debug!(
+                    "Delayed market data confirmed for {}, awaiting tick",
                     contract.symbol
                 );
-                client
-                    .switch_market_data_type(MarketDataType::Delayed)
-                    .map_err(|e| format!("Failed to switch to delayed market data: {e:?}"))?;
-                return snapshot_price(client, contract, vwap, is_second_try, true);
+                continue;
             }
+            PriceExtraction::Err(e) => e,
+        };
 
-            if is_ibkr_market_data_error(&err)
-                && contract.security_type == SecurityType::ForexPair
-                && !is_second_try
-            {
-                let inverted = Contract {
-                    symbol: contract.currency.to_string().into(),
-                    currency: contract.symbol.to_string().into(),
-                    ..contract.clone()
-                };
-                return snapshot_price(client, &inverted, vwap, true, is_delayed_retry)
-                    .map(|v| 1.0 / v);
-            }
-
-            cum_err.push(format!(
-                "{attempt}th try for price data for {} failed due to {err}",
+        if !is_delayed_retry && err.contains("Delayed market data is available") {
+            tracing::warn!(
+                "Live market data unavailable for {}, switching to delayed data: {err}",
                 contract.symbol
-            ));
+            );
+            client
+                .switch_market_data_type(MarketDataType::Delayed)
+                .map_err(|e| format!("Failed to switch to delayed market data: {e:?}"))?;
+            return snapshot_price(client, contract, vwap, is_second_try, true);
+        }
+
+        if is_ibkr_market_data_error(&err)
+            && contract.security_type == SecurityType::ForexPair
+            && !is_second_try
+        {
+            let inverted = Contract {
+                symbol: contract.currency.to_string().into(),
+                currency: contract.symbol.to_string().into(),
+                ..contract.clone()
+            };
+            return snapshot_price(client, &inverted, vwap, true, is_delayed_retry)
+                .map(|v| 1.0 / v);
         }
 
         cum_err.push(format!(
-            "Final try for price data for {} failed. Function has failed and is returning Error!",
+            "{attempt}th try for price data for {} failed due to {err}",
             contract.symbol
         ));
+    }
+
+    cum_err.push(format!(
+        "Final try for price data for {} failed. Function has failed and is returning Error!",
+        contract.symbol
+    ));
     Err(cum_err.join("\n"))
 }
 
@@ -204,9 +206,7 @@ pub fn _extract_price(
             "Got string from request for market data: {}",
             msg.value
         )),
-        TickTypes::Notice(notice) if notice.code == 10167 => {
-            PriceExtraction::DelayedDataConfirmed
-        }
+        TickTypes::Notice(notice) if notice.code == 10167 => PriceExtraction::DelayedDataConfirmed,
         TickTypes::Notice(notice) => PriceExtraction::Err(format!(
             "Got notice {} from request for market data: {}: {}",
             notice.code, contract.symbol, notice.message

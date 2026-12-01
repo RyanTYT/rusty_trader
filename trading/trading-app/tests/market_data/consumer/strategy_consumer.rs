@@ -73,7 +73,8 @@ fn make_consumer(
     IbkrBarConsumer::new(
         contract(symbol, security_type, currency, pe),
         what,
-        ring.get_new_consumer().expect("fresh ring has a consumer slot"),
+        ring.get_new_consumer()
+            .expect("fresh ring has a consumer slot"),
     )
 }
 
@@ -84,14 +85,20 @@ fn pair(
     currency: &str,
     pe: &str,
     what: WhatToShow,
-) -> (IbkrBarConsumer<CAP, NC>, SpmcRingBufferProducer<Bar, CAP, NC>) {
+) -> (
+    IbkrBarConsumer<CAP, NC>,
+    SpmcRingBufferProducer<Bar, CAP, NC>,
+) {
     let ring = new_ring();
     let consumer = IbkrBarConsumer::new(
         contract(symbol, security_type, currency, pe),
         what,
-        ring.get_new_consumer().expect("fresh ring has a consumer slot"),
+        ring.get_new_consumer()
+            .expect("fresh ring has a consumer slot"),
     );
-    let producer = ring.get_new_producer().expect("fresh ring has a producer slot");
+    let producer = ring
+        .get_new_producer()
+        .expect("fresh ring has a producer slot");
     (consumer, producer)
 }
 
@@ -132,12 +139,28 @@ fn get_bar_type_table() {
         (SecurityType::Stock, WhatToShow::Trades, IbkrBarType::Normal),
         (SecurityType::Stock, WhatToShow::Bid, IbkrBarType::Normal),
         (SecurityType::Stock, WhatToShow::Ask, IbkrBarType::Normal),
-        (SecurityType::Stock, WhatToShow::MidPoint, IbkrBarType::Normal),
-        (SecurityType::Option, WhatToShow::Trades, IbkrBarType::Normal),
+        (
+            SecurityType::Stock,
+            WhatToShow::MidPoint,
+            IbkrBarType::Normal,
+        ),
+        (
+            SecurityType::Option,
+            WhatToShow::Trades,
+            IbkrBarType::Normal,
+        ),
         (SecurityType::Future, WhatToShow::Bid, IbkrBarType::Normal),
         (SecurityType::CFD, WhatToShow::Ask, IbkrBarType::Normal),
-        (SecurityType::ForexPair, WhatToShow::Bid, IbkrBarType::ForexBid),
-        (SecurityType::ForexPair, WhatToShow::Ask, IbkrBarType::ForexAsk),
+        (
+            SecurityType::ForexPair,
+            WhatToShow::Bid,
+            IbkrBarType::ForexBid,
+        ),
+        (
+            SecurityType::ForexPair,
+            WhatToShow::Ask,
+            IbkrBarType::ForexAsk,
+        ),
     ];
 
     for (security_type, what, expected) in cases {
@@ -153,14 +176,26 @@ fn get_bar_type_table() {
 #[test]
 #[should_panic(expected = "ForexPair Security subscribing to data that is not bid or ask")]
 fn get_bar_type_forex_trades_panics() {
-    let c = make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Trades);
+    let c = make_consumer(
+        "EUR",
+        SecurityType::ForexPair,
+        "USD",
+        "IDEALPRO",
+        WhatToShow::Trades,
+    );
     let _ = c.get_bar_type();
 }
 
 #[test]
 #[should_panic(expected = "ForexPair Security subscribing to data that is not bid or ask")]
 fn get_bar_type_forex_midpoint_panics() {
-    let c = make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::MidPoint);
+    let c = make_consumer(
+        "EUR",
+        SecurityType::ForexPair,
+        "USD",
+        "IDEALPRO",
+        WhatToShow::MidPoint,
+    );
     let _ = c.get_bar_type();
 }
 
@@ -168,7 +203,13 @@ fn get_bar_type_forex_midpoint_panics() {
 
 #[test]
 fn try_pop_delegates_to_ring_in_order() {
-    let (consumer, producer) = pair("AAPL", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades);
+    let (consumer, producer) = pair(
+        "AAPL",
+        SecurityType::Stock,
+        "USD",
+        "NASDAQ",
+        WhatToShow::Trades,
+    );
     assert_eq!(consumer.try_pop(), None);
 
     let sent = vec![bar(0, 10.0), bar(5, 11.0), bar(10, 12.0)];
@@ -186,7 +227,13 @@ fn try_pop_delegates_to_ring_in_order() {
 
 #[test]
 fn new_preserves_contract_and_what_to_show() {
-    let c = make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Ask);
+    let c = make_consumer(
+        "EUR",
+        SecurityType::ForexPair,
+        "USD",
+        "IDEALPRO",
+        WhatToShow::Ask,
+    );
     assert_eq!(c.contract.symbol.as_str(), "EUR");
     assert_eq!(c.contract.currency.as_str(), "USD");
     assert_eq!(c.contract.primary_exchange.as_str(), "IDEALPRO");
@@ -200,13 +247,34 @@ fn new_preserves_contract_and_what_to_show() {
 fn sort_puts_forex_pairs_before_equities() {
     // Forex "ZZZ" must still precede stock "AAA": the FX tier dominates.
     let mut v = vec![
-        make_consumer("AAA", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades),
-        make_consumer("ZZZ", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Bid),
-        make_consumer("BBB", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades),
+        make_consumer(
+            "AAA",
+            SecurityType::Stock,
+            "USD",
+            "NASDAQ",
+            WhatToShow::Trades,
+        ),
+        make_consumer(
+            "ZZZ",
+            SecurityType::ForexPair,
+            "USD",
+            "IDEALPRO",
+            WhatToShow::Bid,
+        ),
+        make_consumer(
+            "BBB",
+            SecurityType::Stock,
+            "USD",
+            "NASDAQ",
+            WhatToShow::Trades,
+        ),
     ];
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut v);
 
-    let syms: Vec<String> = v.iter().map(|c| c.contract.symbol.as_str().to_string()).collect();
+    let syms: Vec<String> = v
+        .iter()
+        .map(|c| c.contract.symbol.as_str().to_string())
+        .collect();
     assert_eq!(syms, vec!["ZZZ", "AAA", "BBB"]);
     assert_eq!(v[0].contract.security_type, SecurityType::ForexPair);
 }
@@ -214,11 +282,41 @@ fn sort_puts_forex_pairs_before_equities() {
 #[test]
 fn sort_orders_forex_by_symbol_then_currency_then_exchange_then_side() {
     let mut v = vec![
-        make_consumer("GBP", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Bid),
-        make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Ask),
-        make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Bid),
-        make_consumer("EUR", SecurityType::ForexPair, "GBP", "IDEALPRO", WhatToShow::Bid),
-        make_consumer("EUR", SecurityType::ForexPair, "USD", "ARCA", WhatToShow::Bid),
+        make_consumer(
+            "GBP",
+            SecurityType::ForexPair,
+            "USD",
+            "IDEALPRO",
+            WhatToShow::Bid,
+        ),
+        make_consumer(
+            "EUR",
+            SecurityType::ForexPair,
+            "USD",
+            "IDEALPRO",
+            WhatToShow::Ask,
+        ),
+        make_consumer(
+            "EUR",
+            SecurityType::ForexPair,
+            "USD",
+            "IDEALPRO",
+            WhatToShow::Bid,
+        ),
+        make_consumer(
+            "EUR",
+            SecurityType::ForexPair,
+            "GBP",
+            "IDEALPRO",
+            WhatToShow::Bid,
+        ),
+        make_consumer(
+            "EUR",
+            SecurityType::ForexPair,
+            "USD",
+            "ARCA",
+            WhatToShow::Bid,
+        ),
     ];
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut v);
 
@@ -245,16 +343,47 @@ fn sort_orders_forex_by_symbol_then_currency_then_exchange_then_side() {
 #[test]
 fn sort_orders_bid_before_ask_before_other() {
     let mut v = vec![
-        make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Trades),
-        make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Ask),
-        make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Bid),
-        make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::MidPoint),
+        make_consumer(
+            "EUR",
+            SecurityType::ForexPair,
+            "USD",
+            "IDEALPRO",
+            WhatToShow::Trades,
+        ),
+        make_consumer(
+            "EUR",
+            SecurityType::ForexPair,
+            "USD",
+            "IDEALPRO",
+            WhatToShow::Ask,
+        ),
+        make_consumer(
+            "EUR",
+            SecurityType::ForexPair,
+            "USD",
+            "IDEALPRO",
+            WhatToShow::Bid,
+        ),
+        make_consumer(
+            "EUR",
+            SecurityType::ForexPair,
+            "USD",
+            "IDEALPRO",
+            WhatToShow::MidPoint,
+        ),
     ];
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut v);
 
     let ranks: Vec<u8> = v.iter().map(rank).collect();
-    assert_eq!(ranks, vec![0, 1, 2, 2], "Bid < Ask < Trades/MidPoint (ties stable)");
-    assert!(matches!(v[2].what_to_show, WhatToShow::Trades), "Trades came first in the input");
+    assert_eq!(
+        ranks,
+        vec![0, 1, 2, 2],
+        "Bid < Ask < Trades/MidPoint (ties stable)"
+    );
+    assert!(
+        matches!(v[2].what_to_show, WhatToShow::Trades),
+        "Trades came first in the input"
+    );
     assert!(matches!(v[3].what_to_show, WhatToShow::MidPoint));
 }
 
@@ -262,9 +391,27 @@ fn sort_orders_bid_before_ask_before_other() {
 fn sort_what_to_show_rank_applies_to_equities_too() {
     // The rank tier is not FX-gated: Bid/Ask sort ahead of Trades for stocks.
     let mut v = vec![
-        make_consumer("AAPL", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades),
-        make_consumer("AAPL", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Ask),
-        make_consumer("AAPL", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Bid),
+        make_consumer(
+            "AAPL",
+            SecurityType::Stock,
+            "USD",
+            "NASDAQ",
+            WhatToShow::Trades,
+        ),
+        make_consumer(
+            "AAPL",
+            SecurityType::Stock,
+            "USD",
+            "NASDAQ",
+            WhatToShow::Ask,
+        ),
+        make_consumer(
+            "AAPL",
+            SecurityType::Stock,
+            "USD",
+            "NASDAQ",
+            WhatToShow::Bid,
+        ),
     ];
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut v);
 
@@ -275,13 +422,34 @@ fn sort_what_to_show_rank_applies_to_equities_too() {
 #[test]
 fn sort_orders_symbols_alphabetically_within_a_tier() {
     let mut v = vec![
-        make_consumer("MSFT", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades),
-        make_consumer("AAPL", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades),
-        make_consumer("GOOG", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades),
+        make_consumer(
+            "MSFT",
+            SecurityType::Stock,
+            "USD",
+            "NASDAQ",
+            WhatToShow::Trades,
+        ),
+        make_consumer(
+            "AAPL",
+            SecurityType::Stock,
+            "USD",
+            "NASDAQ",
+            WhatToShow::Trades,
+        ),
+        make_consumer(
+            "GOOG",
+            SecurityType::Stock,
+            "USD",
+            "NASDAQ",
+            WhatToShow::Trades,
+        ),
     ];
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut v);
 
-    let syms: Vec<String> = v.iter().map(|c| c.contract.symbol.as_str().to_string()).collect();
+    let syms: Vec<String> = v
+        .iter()
+        .map(|c| c.contract.symbol.as_str().to_string())
+        .collect();
     assert_eq!(syms, vec!["AAPL", "GOOG", "MSFT"]);
 }
 
@@ -311,7 +479,10 @@ fn sort_is_stable_for_full_key_ties() {
     ];
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut v);
 
-    assert_eq!(v[0].contract.contract_id, 99, "sort_by is stable: input order kept");
+    assert_eq!(
+        v[0].contract.contract_id, 99,
+        "sort_by is stable: input order kept"
+    );
     assert_eq!(v[1].contract.contract_id, 7);
 }
 
@@ -319,23 +490,57 @@ fn sort_is_stable_for_full_key_ties() {
 fn sort_is_deterministic_and_idempotent() {
     let build = || {
         vec![
-            make_consumer("MSFT", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades),
-            make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Ask),
-            make_consumer("AAPL", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Bid),
-            make_consumer("EUR", SecurityType::ForexPair, "USD", "IDEALPRO", WhatToShow::Bid),
+            make_consumer(
+                "MSFT",
+                SecurityType::Stock,
+                "USD",
+                "NASDAQ",
+                WhatToShow::Trades,
+            ),
+            make_consumer(
+                "EUR",
+                SecurityType::ForexPair,
+                "USD",
+                "IDEALPRO",
+                WhatToShow::Ask,
+            ),
+            make_consumer(
+                "AAPL",
+                SecurityType::Stock,
+                "USD",
+                "NASDAQ",
+                WhatToShow::Bid,
+            ),
+            make_consumer(
+                "EUR",
+                SecurityType::ForexPair,
+                "USD",
+                "IDEALPRO",
+                WhatToShow::Bid,
+            ),
         ]
     };
 
     let mut a = build();
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut a);
-    let once: Vec<(String, String, String, u8)> =
-        a.iter().map(|c| { let (s, cur, pe) = label(c); (s, cur, pe, rank(c)) }).collect();
+    let once: Vec<(String, String, String, u8)> = a
+        .iter()
+        .map(|c| {
+            let (s, cur, pe) = label(c);
+            (s, cur, pe, rank(c))
+        })
+        .collect();
 
     let mut b = build();
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut b);
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut b);
-    let twice: Vec<(String, String, String, u8)> =
-        b.iter().map(|c| { let (s, cur, pe) = label(c); (s, cur, pe, rank(c)) }).collect();
+    let twice: Vec<(String, String, String, u8)> = b
+        .iter()
+        .map(|c| {
+            let (s, cur, pe) = label(c);
+            (s, cur, pe, rank(c))
+        })
+        .collect();
 
     assert_eq!(once, twice);
     assert_eq!(
@@ -355,7 +560,13 @@ fn sort_empty_and_single_are_noops() {
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut empty);
     assert!(empty.is_empty());
 
-    let mut one = vec![make_consumer("AAPL", SecurityType::Stock, "USD", "NASDAQ", WhatToShow::Trades)];
+    let mut one = vec![make_consumer(
+        "AAPL",
+        SecurityType::Stock,
+        "USD",
+        "NASDAQ",
+        WhatToShow::Trades,
+    )];
     StrategyDataBundler::<CAP, NC>::sort_consumers(&mut one);
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].contract.symbol.as_str(), "AAPL");

@@ -485,9 +485,11 @@ impl RollingMean {
             }
             self.push_slot(None)
         } else {
-            self.push_dec(Decimal::from_f64(value_f64).expect(
-                "Expected to be able to represent value in rust decimal for rolling_sum",
-            ))
+            self.push_dec(
+                Decimal::from_f64(value_f64).expect(
+                    "Expected to be able to represent value in rust decimal for rolling_sum",
+                ),
+            )
         }
         .map(|dec_val| {
             dec_val
@@ -550,21 +552,19 @@ impl RollingMean {
                         in rust decimal for rolling_sum",
             ))
         };
-        self.replace_last_slot(slot)
-            .map(|dec_val| {
-                dec_val
-                    .to_f64()
-                    .expect("Expected to be able to represent rolling_sum as f64")
-            })
+        self.replace_last_slot(slot).map(|dec_val| {
+            dec_val
+                .to_f64()
+                .expect("Expected to be able to represent rolling_sum as f64")
+        })
     }
 
     pub fn rolling_mean(&self) -> Option<f64> {
-        self.rolling_mean_dec()
-            .map(|dec_val| {
-                dec_val
-                    .to_f64()
-                    .expect("Expected to be able to represent rolling_sum in f64")
-            })
+        self.rolling_mean_dec().map(|dec_val| {
+            dec_val
+                .to_f64()
+                .expect("Expected to be able to represent rolling_sum in f64")
+        })
     }
 
     /// Mean over the OBSERVED (non-NaN) cells, gated at min_periods observed.
@@ -1032,9 +1032,8 @@ impl EwmMean {
                 self.old_wt *= self.old_wt_factor;
                 if is_obs {
                     if w != x {
-                        self.weighted = Some(
-                            (self.old_wt * w + self.new_wt * x) / (self.old_wt + self.new_wt),
-                        );
+                        self.weighted =
+                            Some((self.old_wt * w + self.new_wt * x) / (self.old_wt + self.new_wt));
                     }
                     if self.adjust {
                         self.old_wt += self.new_wt;
@@ -1525,7 +1524,9 @@ mod rolling_mean_flag_tests {
 
     /// Legacy default: NaN push panics (the original from_f64 expect).
     #[test]
-    #[should_panic(expected = "Expected to be able to represent value in rust decimal for rolling_sum")]
+    #[should_panic(
+        expected = "Expected to be able to represent value in rust decimal for rolling_sum"
+    )]
     fn legacy_nan_push_panics() {
         let mut rm = RollingMean::new(3);
         rm.push(1.0);
@@ -1563,22 +1564,47 @@ mod pandas_ewm_tests {
     /// x = [1, 2, NaN, 4, 5, NaN, NaN, 8, 9, 10], alpha = 1/14.
     #[test]
     fn pandas_gap_semantics_pinned() {
-        let xs = [1.0, 2.0, f64::NAN, 4.0, 5.0, f64::NAN, f64::NAN, 8.0, 9.0, 10.0];
+        let xs = [
+            1.0,
+            2.0,
+            f64::NAN,
+            4.0,
+            5.0,
+            f64::NAN,
+            f64::NAN,
+            8.0,
+            9.0,
+            10.0,
+        ];
         let mut af = EwmMean::pandas_alpha(1.0 / 14.0, false, 1);
         let mut at = EwmMean::pandas_alpha(1.0 / 14.0, true, 1);
         let mut at3 = EwmMean::pandas_alpha(1.0 / 14.0, true, 3);
         let af_pin: Vec<Option<f64>> = [
-            "1.0", "1.0714285714285714", "1.0714285714285714", "1.295472287275566",
-            "1.5600814096130255", "1.5600814096130255", "1.5600814096130255",
-            "2.0875465344420463", "2.5812932105533286", "3.111200838370948",
+            "1.0",
+            "1.0714285714285714",
+            "1.0714285714285714",
+            "1.295472287275566",
+            "1.5600814096130255",
+            "1.5600814096130255",
+            "1.5600814096130255",
+            "2.0875465344420463",
+            "2.5812932105533286",
+            "3.111200838370948",
         ]
         .iter()
         .map(|s| Some(s.parse::<f64>().unwrap()))
         .collect();
         let at_pin: Vec<Option<f64>> = [
-            "1.0", "1.5185185185185186", "1.5185185185185186", "2.450390036950869",
-            "3.1845780206435945", "3.1845780206435945", "3.1845780206435945",
-            "4.458353287624601", "5.46528054048467", "6.339320255579501",
+            "1.0",
+            "1.5185185185185186",
+            "1.5185185185185186",
+            "2.450390036950869",
+            "3.1845780206435945",
+            "3.1845780206435945",
+            "3.1845780206435945",
+            "4.458353287624601",
+            "5.46528054048467",
+            "6.339320255579501",
         ]
         .iter()
         .map(|s| Some(s.parse::<f64>().unwrap()))
@@ -1587,8 +1613,16 @@ mod pandas_ewm_tests {
             let y_af = af.push_pandas(x);
             let y_at = at.push_pandas(x);
             let y_at3 = at3.push_pandas(x);
-            assert_eq!(y_af.map(|v| v.to_string()), af_pin[i].map(|v| v.to_string()), "adjust=false @{i}");
-            assert_eq!(y_at.map(|v| v.to_string()), at_pin[i].map(|v| v.to_string()), "adjust=true @{i}");
+            assert_eq!(
+                y_af.map(|v| v.to_string()),
+                af_pin[i].map(|v| v.to_string()),
+                "adjust=false @{i}"
+            );
+            assert_eq!(
+                y_at.map(|v| v.to_string()),
+                at_pin[i].map(|v| v.to_string()),
+                "adjust=true @{i}"
+            );
             let want3 = if i < 3 { None } else { y_at };
             assert_eq!(y_at3, want3, "min_periods=3 @{i}");
         }
@@ -1598,9 +1632,17 @@ mod pandas_ewm_tests {
     fn rolling_median_pinned() {
         let xs = [5.0, 3.0, 8.0, 1.0, 9.0, 2.0, 7.0];
         let mut m = RollingMedian::new(3, 3);
-        let want: Vec<Option<f64>> = [None, None, Some(5.0), Some(3.0), Some(8.0), Some(2.0), Some(7.0)]
-            .into_iter()
-            .collect();
+        let want: Vec<Option<f64>> = [
+            None,
+            None,
+            Some(5.0),
+            Some(3.0),
+            Some(8.0),
+            Some(2.0),
+            Some(7.0),
+        ]
+        .into_iter()
+        .collect();
         for (i, x) in xs.iter().enumerate() {
             assert_eq!(m.push(*x), want[i], "median @{i}");
         }

@@ -17,9 +17,9 @@
 use std::sync::Arc;
 
 use trading_app::backtester::client::BacktestClient;
+use trading_app::backtester::session::{self, ReplaySession};
 use trading_app::backtester::setup::clock::BacktestClock;
 use trading_app::backtester::setup::config::BacktestConfig;
-use trading_app::backtester::session::{self, ReplaySession};
 use trading_app::broker::price_source::PriceSource;
 
 use crate::support::{assert_close, forex, stock, stock_full};

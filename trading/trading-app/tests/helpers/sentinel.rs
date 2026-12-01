@@ -17,7 +17,11 @@ fn epoch() -> DateTime<Utc> {
     DateTime::<Utc>::UNIX_EPOCH
 }
 
-fn bar(contract: &Contract, what_to_show: &WhatToShow, time: DateTime<Utc>) -> HistoricalDataFullKeys {
+fn bar(
+    contract: &Contract,
+    what_to_show: &WhatToShow,
+    time: DateTime<Utc>,
+) -> HistoricalDataFullKeys {
     HistoricalDataFullKeys::from_data(contract, what_to_show, time, 1.0, 2.0, 0.5, 1.5, 100.0)
 }
 
@@ -102,7 +106,10 @@ fn historical_sentinel_is_a_stock_bar_at_unix_epoch() {
     let HistoricalDataFullKeys::Stock(key) = sentinel else {
         panic!("Contract::sentinel() is a stock, so the bar must be Stock");
     };
-    assert_eq!(key.stock, "__SENTINEL__", "local symbol comes from get_local_symbol");
+    assert_eq!(
+        key.stock, "__SENTINEL__",
+        "local symbol comes from get_local_symbol"
+    );
     assert_eq!(key.primary_exchange, "");
     assert_eq!(key.currency, "USD");
     assert_eq!(key.time, epoch());
@@ -115,7 +122,11 @@ fn historical_is_sentinel_is_an_exact_epoch_comparison() {
     let stock_contract = stock("AAPL", "SMART", "NASDAQ", "USD");
 
     // A real bar at a non-epoch time is not a sentinel.
-    let real = bar(&stock_contract, &WhatToShow::Trades, epoch() + TimeDelta::seconds(1));
+    let real = bar(
+        &stock_contract,
+        &WhatToShow::Trades,
+        epoch() + TimeDelta::seconds(1),
+    );
     assert!(!HistoricalDataFullKeys::is_sentinel(&real));
 
     // The sentinel predicate ignores the symbol and the prices.

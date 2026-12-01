@@ -1,7 +1,7 @@
 use chrono::Utc;
 use trading_app::database::models::{
-    CurrentStockPositionsFullKeys, CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys,
-    Status, StrategyFullKeys,
+    CurrentStockPositionsFullKeys, CurrentStockPositionsPrimaryKeys,
+    CurrentStockPositionsUpdateKeys, Status, StrategyFullKeys,
 };
 
 const STRATEGY: &str = "test_current_stock_positions";

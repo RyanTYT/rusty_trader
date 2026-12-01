@@ -120,7 +120,10 @@ fn strategy_query_missing_param_is_rejected_with_400() {
 
 #[test]
 fn strategy_query_repeated_param_is_rejected_as_duplicate() {
-    let body = assert_rejected(parse_strategy("strategy=a&strategy=b"), "duplicate field `strategy`");
+    let body = assert_rejected(
+        parse_strategy("strategy=a&strategy=b"),
+        "duplicate field `strategy`",
+    );
     assert!(
         body.starts_with("Failed to deserialize query string:"),
         "{body}"
@@ -144,28 +147,19 @@ fn strategy_query_tolerates_empty_pairs_and_trailing_ampersands() {
 #[test]
 fn currencies_plain_pair() {
     let q = parse_currencies("currency=SGD&quote=USD").unwrap();
-    assert_eq!(
-        json_of(&q.0),
-        r#"{"currency":"SGD","quote":"USD"}"#
-    );
+    assert_eq!(json_of(&q.0), r#"{"currency":"SGD","quote":"USD"}"#);
 }
 
 #[test]
 fn currencies_param_order_does_not_matter() {
     let q = parse_currencies("quote=USD&currency=SGD").unwrap();
-    assert_eq!(
-        json_of(&q.0),
-        r#"{"currency":"SGD","quote":"USD"}"#
-    );
+    assert_eq!(json_of(&q.0), r#"{"currency":"SGD","quote":"USD"}"#);
 }
 
 #[test]
 fn currencies_percent_decoding() {
     let q = parse_currencies("currency=S%47D&quote=U%53D").unwrap();
-    assert_eq!(
-        json_of(&q.0),
-        r#"{"currency":"SGD","quote":"USD"}"#
-    );
+    assert_eq!(json_of(&q.0), r#"{"currency":"SGD","quote":"USD"}"#);
 }
 
 #[test]

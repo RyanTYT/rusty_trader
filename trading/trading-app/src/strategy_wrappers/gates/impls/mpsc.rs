@@ -198,12 +198,7 @@ impl<T, const CAPACITY: usize, const NUM_PRODUCERS: usize>
     /// so `bucket = minutes_since_open / 5` spans 0..=77 (< CAPACITY 128,
     /// injective — one flush per bucket). mso = 90 → bucket = 18. Callers
     /// must never map two different eras onto one bucket position.
-    pub fn push(
-        &self,
-        value: T,
-        bucket: u32,
-        days_from_year_start: u32,
-    ) -> Option<Vec<T>> {
+    pub fn push(&self, value: T, bucket: u32, days_from_year_start: u32) -> Option<Vec<T>> {
         let participation_idx = bucket & (CAPACITY as u32 - 1);
         let participation_ptr =
             unsafe { self.participation_buffer.add(participation_idx as usize) };

@@ -49,7 +49,10 @@ fn currency_val_is_an_object_not_a_bare_number() {
 #[test]
 fn currency_val_integer_input_serializes_as_float() {
     // The field is f64, so a JSON integer comes back out as `1.0`.
-    assert_eq!(round_trip::<CurrencyVal>(r#"{"price":1}"#), r#"{"price":1.0}"#);
+    assert_eq!(
+        round_trip::<CurrencyVal>(r#"{"price":1}"#),
+        r#"{"price":1.0}"#
+    );
 }
 
 #[test]

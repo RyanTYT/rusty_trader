@@ -21,7 +21,8 @@ use crate::{
 /// Full [`CRUDTrait`](crate::database::crud::CRUDTrait) surface.
 pub struct OptionTransactionsCRUD<'a> {
     /// Generic CRUD bound to `trading.option_transactions`.
-    pub(super) crud: CRUD<'a, 
+    pub(super) crud: CRUD<
+        'a,
         OptionTransactionsFullKeys,
         OptionTransactionsPrimaryKeys,
         OptionTransactionsUpdateKeys,

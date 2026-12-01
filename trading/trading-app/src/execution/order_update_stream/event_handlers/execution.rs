@@ -33,9 +33,8 @@
 //! past the read fails the primary key on insert and rolls the transaction back.
 
 use crate::{
+    broker::contract_broker::ContractBroker, broker::order_router::OrderRouter,
     database::tables::DbTables,
-    broker::order_router::OrderRouter,
-    broker::contract_broker::ContractBroker,
 };
 use std::{
     collections::HashMap,
@@ -64,14 +63,14 @@ use crate::{
                 OpenOrdersFullKeys, OpenOrdersPrimaryKeys, OpenOrdersUpdateKeys,
             },
             transactions::transactions::{
-                execution_time_from, TransactionsFullKeys, TransactionsPrimaryKeys,
+                TransactionsFullKeys, TransactionsPrimaryKeys, execution_time_from,
             },
         },
     },
     execution::{
         fx_backed_up_order::OrderStore,
-        settlement::apply_execution,
         order_engine::{OrderEngine, OrderIBKR},
+        settlement::apply_execution,
     },
     strategy::strategy::StrategyDetails,
 };

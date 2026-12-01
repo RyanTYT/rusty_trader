@@ -125,7 +125,10 @@ fn producer_new_does_not_consume_ring_slots_twice() {
     let p = IbkrBarProducer::<CAP, NC>::new(stock(), WhatToShow::Trades, producer(&ring));
     assert!(ring.get_new_producer().is_none());
     drop(p);
-    assert!(ring.get_new_producer().is_none(), "ring keeps its producer slot taken for its lifetime");
+    assert!(
+        ring.get_new_producer().is_none(),
+        "ring keeps its producer slot taken for its lifetime"
+    );
 }
 
 // ──────────────── producer → consumer delivery ────────────────
@@ -138,11 +141,7 @@ async fn producer_group_delivers_feed_bars_into_the_ring() {
     feed.push_bar(&contract, px_bar(100, 101.0));
     feed.push_bar(&contract, px_bar(105, 102.0));
 
-    let c = IbkrBarConsumer::<CAP, NC>::new(
-        contract.clone(),
-        WhatToShow::Trades,
-        consumer(&ring),
-    );
+    let c = IbkrBarConsumer::<CAP, NC>::new(contract.clone(), WhatToShow::Trades, consumer(&ring));
     let mut group = begin_producer_thread_grouped(
         feed,
         Arc::new(crate::common::fake_scheduler::FakeScheduler::new()),
@@ -207,7 +206,10 @@ async fn producer_group_delivers_a_fast_bar_sequence_in_order() {
     group.async_drop().await;
 
     assert_eq!(closes.len(), bars.len(), "no bar is dropped");
-    assert!(closes.windows(2).all(|pair| pair[1] == pair[0] + 1.0), "order is preserved");
+    assert!(
+        closes.windows(2).all(|pair| pair[1] == pair[0] + 1.0),
+        "order is preserved"
+    );
 }
 
 /// A producer group whose feed is empty still shuts down on request.
@@ -300,7 +302,8 @@ fn ring_full_push_returns_item_unchanged() {
     let raw = producer(&ring);
 
     for i in 0..CAP {
-        raw.try_push(px_bar(i as i64, 100.0)).expect("within capacity");
+        raw.try_push(px_bar(i as i64, 100.0))
+            .expect("within capacity");
     }
 
     let overflow = px_bar(99, 42.0);
@@ -317,7 +320,9 @@ fn ring_pop_frees_exactly_one_slot() {
     let c = consumer(&ring);
     let raw = producer(&ring);
 
-    let pushed: Vec<Bar> = (0..CAP).map(|i| px_bar(i as i64, 100.0 + i as f64)).collect();
+    let pushed: Vec<Bar> = (0..CAP)
+        .map(|i| px_bar(i as i64, 100.0 + i as f64))
+        .collect();
     for b in &pushed {
         raw.try_push(b.clone()).expect("within capacity");
     }
@@ -327,9 +332,17 @@ fn ring_pop_frees_exactly_one_slot() {
 
     assert_eq!(c.try_pop(), Some(pushed[0].clone()));
 
-    assert_eq!(raw.try_push(extra.clone()), Ok(()), "one pop frees one slot");
+    assert_eq!(
+        raw.try_push(extra.clone()),
+        Ok(()),
+        "one pop frees one slot"
+    );
 
-    let expected: Vec<Bar> = pushed[1..].iter().cloned().chain(std::iter::once(extra)).collect();
+    let expected: Vec<Bar> = pushed[1..]
+        .iter()
+        .cloned()
+        .chain(std::iter::once(extra))
+        .collect();
     let mut got = Vec::new();
     while let Some(b) = c.try_pop() {
         got.push(b);
@@ -344,7 +357,9 @@ fn ring_wraparound_preserves_fifo_order() {
     let raw = producer(&ring);
 
     // Fill, drain half, then push twice more: tail indices wrap past CAP.
-    let first: Vec<Bar> = (0..CAP).map(|i| px_bar(i as i64, 10.0 + i as f64)).collect();
+    let first: Vec<Bar> = (0..CAP)
+        .map(|i| px_bar(i as i64, 10.0 + i as f64))
+        .collect();
     for b in &first {
         raw.try_push(b.clone()).expect("within capacity");
     }
@@ -403,7 +418,10 @@ fn ring_two_consumers_each_see_every_item_in_order() {
         got1.push(b);
     }
     assert_eq!(got0, pushed);
-    assert_eq!(got1, pushed, "spmc = each consumer observes the full stream");
+    assert_eq!(
+        got1, pushed,
+        "spmc = each consumer observes the full stream"
+    );
 }
 
 #[test]
@@ -414,7 +432,8 @@ fn ring_fullness_is_governed_by_the_slowest_consumer() {
     let raw = producer(&ring);
 
     for i in 0..CAP {
-        raw.try_push(px_bar(i as i64, 1.0)).expect("within capacity");
+        raw.try_push(px_bar(i as i64, 1.0))
+            .expect("within capacity");
     }
     // Drain only the fast consumer: the slow head still pins the tail.
     for _ in 0..CAP {
@@ -439,13 +458,19 @@ fn ring_rejects_second_producer() {
 fn ring_rejects_consumer_beyond_num_consumers() {
     let ring = ring();
     for i in 0..NC {
-        assert!(ring.get_new_consumer().is_some(), "consumer {i} within limit");
+        assert!(
+            ring.get_new_consumer().is_some(),
+            "consumer {i} within limit"
+        );
     }
     assert!(ring.get_new_consumer().is_none(), "NC={NC} consumers max");
 
     let single = Arc::new(SpmcRingBuffer::<Bar, CAP, 1>::new());
     assert!(single.get_new_consumer().is_some());
-    assert!(single.get_new_consumer().is_none(), "NUM_CONSUMERS=1 -> second is None");
+    assert!(
+        single.get_new_consumer().is_none(),
+        "NUM_CONSUMERS=1 -> second is None"
+    );
 }
 
 #[test]

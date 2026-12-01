@@ -8,5 +8,5 @@ pub use fill_model::CommissionModel;
 pub mod brackets;
 #[cfg(feature = "chart")]
 pub mod chart;
-pub mod results;
 pub mod equity;
+pub mod results;

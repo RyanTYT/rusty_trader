@@ -85,7 +85,10 @@ fn timeout_reports_a_slow_worker_as_timeout() {
 
 #[test]
 fn timeout_error_display_strings() {
-    assert_eq!(TimeoutError::<Boom>::Timeout.to_string(), "operation timed out");
+    assert_eq!(
+        TimeoutError::<Boom>::Timeout.to_string(),
+        "operation timed out"
+    );
     assert_eq!(
         TimeoutError::Function(Boom("bad")).to_string(),
         "function error: bad"
@@ -125,5 +128,3 @@ fn timeout_reports_a_panicking_worker_as_worker_panic() {
         1
     );
 }
-
-

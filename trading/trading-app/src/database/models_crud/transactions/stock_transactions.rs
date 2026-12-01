@@ -37,8 +37,12 @@ pub fn get_stock_transactions_crud<'a>(
 /// Full [`CRUDTrait`](crate::database::crud::CRUDTrait) surface.
 pub struct StockTransactionsCRUD<'a> {
     /// Generic CRUD bound to `trading.stock_transactions`.
-    pub(super) crud:
-        CRUD<'a, StockTransactionsFullKeys, StockTransactionsPrimaryKeys, StockTransactionsUpdateKeys>,
+    pub(super) crud: CRUD<
+        'a,
+        StockTransactionsFullKeys,
+        StockTransactionsPrimaryKeys,
+        StockTransactionsUpdateKeys,
+    >,
 }
 
 /// Instrument identity used by the latest-transaction query.

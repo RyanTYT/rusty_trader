@@ -45,7 +45,10 @@ mod fx {
 
     pub fn check(expected: &StrategyFullKeys, got: &StrategyFullKeys) {
         assert_eq!(got.strategy, expected.strategy);
-        assert_eq!(format!("{:?}", got.status), format!("{:?}", expected.status));
+        assert_eq!(
+            format!("{:?}", got.status),
+            format!("{:?}", expected.status)
+        );
     }
 
     pub fn check_updated(uk: &StrategyUpdateKeys, got: &StrategyFullKeys) {

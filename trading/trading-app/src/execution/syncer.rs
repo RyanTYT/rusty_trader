@@ -28,9 +28,9 @@
 //! streams end after ten seconds of idling.
 
 use crate::{
-    database::tables::DbTables,
-    broker::{order_router::OrderRouter, positions::PositionsTracker},
     broker::contract_broker::ContractBroker,
+    broker::{order_router::OrderRouter, positions::PositionsTracker},
+    database::tables::DbTables,
 };
 use std::{
     collections::HashMap,
@@ -50,6 +50,7 @@ use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 use sqlx::PgPool;
 
 use crate::{
+    contract::{HashContract, LocalContractTypes, get_contract_from},
     database::{
         crud::CRUDTrait,
         models::{
@@ -65,7 +66,6 @@ use crate::{
         },
     },
     execution::{fx_backed_up_order::OrderStore, order_update_stream},
-    contract::{HashContract, LocalContractTypes, get_contract_from},
     init_app::StrategyParameters,
     market_data::traits::historical_data_supplier::PriceSupplier,
     strategy::strategy::{StrategyDetails, StrategyExecutor},
@@ -744,9 +744,9 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
     }
 
     /// Writes the additive correction for one instrument.
-///
-/// A zero discrepancy is a no-op. The write is spawned; failures are logged.
-fn reconcile_position(
+    ///
+    /// A zero discrepancy is a no-op. The write is spawned; failures are logged.
+    fn reconcile_position(
         pool: PgPool,
         contract: &Contract,
         local_position: (f64, f64),
@@ -783,10 +783,7 @@ fn reconcile_position(
             let mut current_positions_crud = db.current_positions(&asset_type);
             #[cfg(feature = "backtest")]
             let res = current_positions_crud
-                .update_positions_additive(
-                    current_positions_pk,
-                    current_positions_uk,
-                )
+                .update_positions_additive(current_positions_pk, current_positions_uk)
                 .await;
             #[cfg(not(feature = "backtest"))]
             let res = current_positions_crud

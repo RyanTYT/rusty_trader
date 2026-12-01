@@ -56,7 +56,14 @@ fn series(start: i64, count: i64, base: f64) -> Vec<Bar> {
     (0..count)
         .map(|i| {
             let b = base + i as f64;
-            bar(start + 5 * i, b, b + 100.0, b - 100.0, b + 50.0, 1.0 + i as f64)
+            bar(
+                start + 5 * i,
+                b,
+                b + 100.0,
+                b - 100.0,
+                b + 50.0,
+                1.0 + i as f64,
+            )
         })
         .collect()
 }
@@ -99,7 +106,9 @@ fn option() -> Contract {
 }
 
 fn stamp(secs: i64) -> DateTime<Utc> {
-    Utc.timestamp_opt(secs, 0).single().expect("valid timestamp")
+    Utc.timestamp_opt(secs, 0)
+        .single()
+        .expect("valid timestamp")
 }
 
 fn run(
@@ -119,16 +128,16 @@ fn run(
 fn next_boundary_table() {
     // (from_nanos, interval_nanos, expected_nanos)
     let cases: &[(u64, u64, u64)] = &[
-        (0, 1_000, 0),                       // exactly on boundary
-        (1, 1_000, 1_000),                   // 1ns past → next
-        (999, 1_000, 1_000),                 // 1ns before → next
-        (1_000, 1_000, 1_000),               // exactly on boundary
-        (1_001, 1_000, 2_000),               // just past
+        (0, 1_000, 0),                                 // exactly on boundary
+        (1, 1_000, 1_000),                             // 1ns past → next
+        (999, 1_000, 1_000),                           // 1ns before → next
+        (1_000, 1_000, 1_000),                         // exactly on boundary
+        (1_001, 1_000, 2_000),                         // just past
         (3_500_000_000, 1_000_000_000, 4_000_000_000), // 3.5s → 4s
         (120_000_000_000, 60_000_000_000, 120_000_000_000),
         (121_000_000_000, 60_000_000_000, 180_000_000_000),
         (5_000_000_000, 5_000_000_000, 5_000_000_000), // BAR_INTERVAL
-        (4_000, 3_000, 6_000),               // interval does not divide the second
+        (4_000, 3_000, 6_000),                         // interval does not divide the second
         (10, 7, 14),
         (1, 5, 5),
     ];
@@ -153,10 +162,16 @@ fn next_boundary_result_is_always_a_multiple_of_the_interval() {
             UNIX_EPOCH + Duration::from_millis(from_ms),
             Duration::from_secs(5),
         );
-        let got_ms = got.duration_since(UNIX_EPOCH).expect("post-epoch").as_millis() as u64;
+        let got_ms = got
+            .duration_since(UNIX_EPOCH)
+            .expect("post-epoch")
+            .as_millis() as u64;
         assert_eq!(got_ms % 5_000, 0, "from_ms={from_ms} -> {got_ms}ms");
         assert!(got_ms >= from_ms, "rounds up, never down");
-        assert!(got_ms - from_ms < 5_000, "rounds to the *next* boundary only");
+        assert!(
+            got_ms - from_ms < 5_000,
+            "rounds to the *next* boundary only"
+        );
     }
 }
 
@@ -210,7 +225,12 @@ fn aggregate_bars_guard_table() {
     ];
 
     for &(width, ts, expected) in cases {
-        let (out, left) = run(&stock(), &WhatToShow::Trades, vec![bar(ts, 1.0, 2.0, 0.5, 1.5, 1.0)], width);
+        let (out, left) = run(
+            &stock(),
+            &WhatToShow::Trades,
+            vec![bar(ts, 1.0, 2.0, 0.5, 1.5, 1.0)],
+            width,
+        );
         assert_eq!(out.len(), expected, "width={width} ts={ts}");
         if expected == 0 {
             assert_eq!(left, 1, "guard must not consume bars");
@@ -231,7 +251,10 @@ fn aggregate_bars_does_not_emit_partial_trailing_bucket() {
     let mut deque: VecDeque<Bar> = bars.into();
     let out = aggregate_bars(&stock(), &WhatToShow::Trades, &mut deque, 60);
 
-    assert!(out.is_empty(), "no complete bucket at the tail -> no emission");
+    assert!(
+        out.is_empty(),
+        "no complete bucket at the tail -> no emission"
+    );
     assert_eq!(deque.len(), 14);
     let dates: Vec<i64> = deque.iter().map(|b| b.date.unix_timestamp()).collect();
     assert_eq!(dates, expected_dates, "bars must be preserved in order");
@@ -291,7 +314,10 @@ fn aggregate_bars_two_buckets_in_one_call() {
     // Bucket 1: base 500 → open 500, close 561, high 611, low 400.
     match &out[1] {
         HistoricalDataFullKeys::Stock(s) => {
-            assert_eq!((s.open, s.high, s.low, s.close), (500.0, 611.0, 400.0, 561.0));
+            assert_eq!(
+                (s.open, s.high, s.low, s.close),
+                (500.0, 611.0, 400.0, 561.0)
+            );
             assert_eq!(s.volume, Decimal::new(78, 0));
         }
         other => panic!("expected Stock, got {other:?}"),
@@ -426,7 +452,10 @@ fn aggregate_bars_uses_the_instant_not_the_clock_offset() {
     let (out, _) = run(&stock(), &WhatToShow::Trades, bars, 60);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].get_time(), stamp(0));
-    assert_eq!(out[0].get_time(), DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+    assert_eq!(
+        out[0].get_time(),
+        DateTime::<Utc>::from_timestamp(0, 0).unwrap()
+    );
 }
 
 // ────────────────────── aggregate_bars: asset types ──────────────────────
@@ -533,7 +562,11 @@ fn aggregated_forex_price_prefers_ask_then_bid() {
     let bid_bars = series(0, 60, 100.0);
     let (bid_out, _) = run(&forex("EUR", "USD"), &WhatToShow::Bid, bid_bars, 300);
     let bid = &bid_out[0];
-    assert_eq!(bid.get_price(), 209.0, "bid-only bar falls back to bid_close");
+    assert_eq!(
+        bid.get_price(),
+        209.0,
+        "bid-only bar falls back to bid_close"
+    );
 
     let ask_bars = series(0, 60, 300.0);
     let (ask_out, _) = run(&forex("EUR", "USD"), &WhatToShow::Ask, ask_bars, 300);
