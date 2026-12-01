@@ -127,16 +127,43 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     {
         let pool = pool.clone();
         let strategy = strategy.to_string();
-        let positions = handle
-            .block_on(async move {
+        let read = move || {
+            let pool = pool.clone();
+            let strategy = strategy.clone();
+            async move {
                 let mut db = crate::database::db::DbDirect::connect(&pool);
                 let mut positions = Vec::new();
                 for asset in [AssetType::Stock, AssetType::Option] {
                     positions.extend(db.current_positions(&asset).get_pos_by_strat(&strategy).await?);
                 }
                 Ok::<_, String>(positions)
+            }
+        };
+        // Inside a runtime (the replay's warm-up) blocking on the caller's
+        // handle would panic; an installed session answers without waiting, and
+        // SQL gets its own runtime on a scratch thread.
+        #[cfg(feature = "backtest")]
+        let positions = if crate::backtester::session::current().is_some() {
+            futures::executor::block_on(read())
+        } else if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .expect("valuation runtime")
+                            .block_on(read())
+                    })
+                    .join()
+                    .expect("valuation thread panicked")
             })
-            .map_err(|e| format!("failed to read positions: {e:?}"))?;
+        } else {
+            handle.block_on(read())
+        };
+        #[cfg(not(feature = "backtest"))]
+        let positions = handle.block_on(read());
+        let positions = positions.map_err(|e| format!("failed to read positions: {e:?}"))?;
 
         Self::_get_positions_value(
             call_price,
