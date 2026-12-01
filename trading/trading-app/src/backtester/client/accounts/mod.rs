@@ -57,12 +57,13 @@ pub struct Account {
 }
 
 /// Every account in a run, keyed by strategy name.
-pub struct Accounts(RwLock<HashMap<String, Arc<Account>>>);
+#[derive(Clone)]
+pub struct Accounts(Arc<RwLock<HashMap<String, Arc<Account>>>>);
 
 impl Accounts {
     /// Opens an empty registry.
     pub fn new() -> Self {
-        Self(RwLock::new(HashMap::new()))
+        Self(Arc::new(RwLock::new(HashMap::new())))
     }
 
     /// Rebuilds the registry with one account per `(strategy, cash)` seed.
@@ -151,63 +152,63 @@ impl Accounts {
     }
 
     /// Borrows the current-positions table of every account.
-    pub fn current_positions(&self) -> MemCurrentPositions<'_> {
-        MemCurrentPositions(self)
+    pub fn current_positions(&self) -> MemCurrentPositions {
+        MemCurrentPositions(self.clone())
     }
 
     /// Borrows the stock current-positions table of every account.
-    pub fn stock_current_positions(&self) -> MemStockCurrentPositions<'_> {
-        MemStockCurrentPositions(self)
+    pub fn stock_current_positions(&self) -> MemStockCurrentPositions {
+        MemStockCurrentPositions(self.clone())
     }
 
     /// Borrows the option current-positions table of every account.
-    pub fn option_current_positions(&self) -> MemOptionCurrentPositions<'_> {
-        MemOptionCurrentPositions(self)
+    pub fn option_current_positions(&self) -> MemOptionCurrentPositions {
+        MemOptionCurrentPositions(self.clone())
     }
 
     /// Borrows the target-positions table of every account.
-    pub fn target_positions(&self) -> MemTargetPositions<'_> {
-        MemTargetPositions(self)
+    pub fn target_positions(&self) -> MemTargetPositions {
+        MemTargetPositions(self.clone())
     }
 
     /// Borrows the stock target-positions table of every account.
-    pub fn stock_target_positions(&self) -> MemStockTargetPositions<'_> {
-        MemStockTargetPositions(self)
+    pub fn stock_target_positions(&self) -> MemStockTargetPositions {
+        MemStockTargetPositions(self.clone())
     }
 
     /// Borrows the option target-positions table of every account.
-    pub fn option_target_positions(&self) -> MemOptionTargetPositions<'_> {
-        MemOptionTargetPositions(self)
+    pub fn option_target_positions(&self) -> MemOptionTargetPositions {
+        MemOptionTargetPositions(self.clone())
     }
 
     /// Borrows the open-orders table of every account.
-    pub fn open_orders(&self) -> MemOpenOrders<'_> {
-        MemOpenOrders(self)
+    pub fn open_orders(&self) -> MemOpenOrders {
+        MemOpenOrders(self.clone())
     }
 
     /// Borrows the stock open-orders table of every account.
-    pub fn stock_open_orders(&self) -> MemStockOpenOrders<'_> {
-        MemStockOpenOrders(self)
+    pub fn stock_open_orders(&self) -> MemStockOpenOrders {
+        MemStockOpenOrders(self.clone())
     }
 
     /// Borrows the option open-orders table of every account.
-    pub fn option_open_orders(&self) -> MemOptionOpenOrders<'_> {
-        MemOptionOpenOrders(self)
+    pub fn option_open_orders(&self) -> MemOptionOpenOrders {
+        MemOptionOpenOrders(self.clone())
     }
 
     /// Borrows the transactions of every account.
-    pub fn transactions(&self) -> MemTransactions<'_> {
-        MemTransactions(self)
+    pub fn transactions(&self) -> MemTransactions {
+        MemTransactions(self.clone())
     }
 
     /// Borrows the stock transactions of every account.
-    pub fn stock_transactions(&self) -> MemStockTransactions<'_> {
-        MemStockTransactions(self)
+    pub fn stock_transactions(&self) -> MemStockTransactions {
+        MemStockTransactions(self.clone())
     }
 
     /// Borrows the option transactions of every account.
-    pub fn option_transactions(&self) -> MemOptionTransactions<'_> {
-        MemOptionTransactions(self)
+    pub fn option_transactions(&self) -> MemOptionTransactions {
+        MemOptionTransactions(self.clone())
     }
 }
 
@@ -239,7 +240,7 @@ macro_rules! implement_mem_crud {
         pk_strategy = $pk_strategy:expr,
         apply = $apply:expr $(,)?
     ) => {
-        impl<'a> $crate::backtester::client::accounts::$handle<'a> {
+        impl $crate::backtester::client::accounts::$handle {
             pub(crate) fn account(&self, strategy: &str) -> Result<std::sync::Arc<$crate::backtester::client::accounts::Account>, $crate::database::db::DbError> {
                 self.0.read(strategy).map_err($crate::database::db::DbError::InMemory)
             }
@@ -349,7 +350,7 @@ macro_rules! implement_mem_crud {
         pk_id = $pk_id:expr,
         apply = $apply:expr $(,)?
     ) => {
-        impl<'a> $crate::backtester::client::accounts::$handle<'a> {
+        impl $crate::backtester::client::accounts::$handle {
             pub(crate) fn account(&self, strategy: &str) -> Result<std::sync::Arc<$crate::backtester::client::accounts::Account>, $crate::database::db::DbError> {
                 self.0.read(strategy).map_err($crate::database::db::DbError::InMemory)
             }

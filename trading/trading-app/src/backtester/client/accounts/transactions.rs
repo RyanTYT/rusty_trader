@@ -21,13 +21,13 @@ use crate::database::models_crud::transactions::transactions::{
 use super::{Accounts, implement_mem_crud};
 
 /// Borrowed handle to every account's fills.
-pub struct MemTransactions<'a>(pub(crate) &'a Accounts);
+pub struct MemTransactions(pub(crate) Accounts);
 
 /// Borrowed handle to every account's stock fills.
-pub struct MemStockTransactions<'a>(pub(crate) &'a Accounts);
+pub struct MemStockTransactions(pub(crate) Accounts);
 
 /// Borrowed handle to every account's option fills.
-pub struct MemOptionTransactions<'a>(pub(crate) &'a Accounts);
+pub struct MemOptionTransactions(pub(crate) Accounts);
 
 /// Sort key spanning stock and option fills.
 fn transaction_sort_key(row: &TransactionsFullKeys) -> (DateTime<Utc>, u8, String) {
@@ -38,7 +38,7 @@ fn transaction_sort_key(row: &TransactionsFullKeys) -> (DateTime<Utc>, u8, Strin
 }
 
 #[async_trait::async_trait]
-impl TransactionsOps for MemTransactions<'_> {
+impl TransactionsOps for MemTransactions {
     /// The most recent fill of one instrument, across every strategy.
     async fn read_last_transaction(
         &mut self,

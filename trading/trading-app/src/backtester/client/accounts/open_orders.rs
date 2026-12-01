@@ -15,16 +15,16 @@ use crate::database::models_crud::open_orders::open_orders::{OpenOrdersFullKeys,
 use super::{Accounts, OrderKey, implement_mem_crud};
 
 /// Borrowed handle to every account's open-order rows.
-pub struct MemOpenOrders<'a>(pub(crate) &'a Accounts);
+pub struct MemOpenOrders(pub(crate) Accounts);
 
 /// Borrowed handle to every account's stock open-order rows.
-pub struct MemStockOpenOrders<'a>(pub(crate) &'a Accounts);
+pub struct MemStockOpenOrders(pub(crate) Accounts);
 
 /// Borrowed handle to every account's option open-order rows.
-pub struct MemOptionOpenOrders<'a>(pub(crate) &'a Accounts);
+pub struct MemOptionOpenOrders(pub(crate) Accounts);
 
 #[async_trait::async_trait]
-impl OpenOrdersOps for MemOpenOrders<'_> {
+impl OpenOrdersOps for MemOpenOrders {
     /// Every working order of `strategy`, sorted by `(order_perm_id, order_id)`.
     async fn get_orders_for_strat(
         &mut self,

@@ -607,9 +607,11 @@ impl<
 #[macro_export]
 macro_rules! in_mem {
     ($accessor:expr, |$mem:ident| $call:expr) => {
-        if let Some(session) = $crate::backtester::session::current() {
+        if let Some(accounts) = $crate::backtester::session::current().map(|session| {
             session.assert_local();
-            let $mem = ($accessor)(session.client().accounts());
+            session.client().accounts().clone()
+        }) {
+            let mut $mem = ($accessor)(&accounts);
             return $call;
         }
     };
