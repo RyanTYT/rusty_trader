@@ -133,6 +133,7 @@ pub fn run(
             .ok_or("backtest: the dataset has no bars")?,
     };
     dataset.publish(start);
+    crate::schedule::session_calendar::install_from_slots(dataset.grid().as_ref());
     let count = strategies.len() as f64;
     let capital = config.starting_capital_sgd;
     let share = capital / count;
