@@ -91,6 +91,8 @@ pub struct Consolidator<
 > {
     /// Pool used for bar reads and strategy-value computation.
     pub pool: PgPool,
+    /// Runtime driving synchronous reads (replay has no memoised entries to call into).
+    pub(crate) handle: tokio::runtime::Handle,
     /// Owns the live subscription threads; shut down via [`Consolidator::async_drop`].
     pub(crate) market_data_handler: MarketDataHandler,
     /// Type-erased memoised functions keyed by [`MemoisedConsolidatorFns`].
@@ -200,12 +202,24 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                 // so it's Send + 'static and can go through the type-erased map.
                 |input: &String| input.clone(),
                 move |input: &String| {
-                    Self::_get_strategy_sgd_value(
-                        &cloned_broker,
-                        &*get_price_fn,
+                    let price_fn = get_price_fn.clone();
+                    let broker = cloned_broker.clone();
+                    Self::_strategy_sgd_value(
                         &cloned_handle,
                         &cloned_pool,
                         &input.clone(),
+                        |contract| {
+                            let boxed = price_fn.call_any(Box::new((
+                                broker.clone(),
+                                contract,
+                                false,
+                                Vec::<String>::new(),
+                                false,
+                            )))?;
+                            boxed.downcast::<f64>().map(|v| *v).map_err(|_| {
+                                "GetPrice memoiser: unexpected return type".to_string()
+                            })
+                        },
                     )
                 },
             ))),
@@ -213,6 +227,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
 
         Self {
             pool: pool.clone(),
+            handle: handle.clone(),
             broker,
             market_data_handler: market_data_handler,
             // contract_coordinator: Arc::new(IbkrContractScheduler::new(client)),
@@ -236,11 +251,13 @@ impl Consolidator<Arc<crate::backtester::client::BacktestClient>> {
     /// strategy-value functions (`memoisers` is empty); every read reaches the
     /// replay client. That keeps backtests deterministic and replayable.
     pub fn new_for_backtest(
+        handle: tokio::runtime::Handle,
         pool: PgPool,
         broker: Arc<crate::backtester::client::BacktestClient>,
         market_data_handler: MarketDataHandler,
     ) -> Self {
         Self {
+            handle,
             pool,
             market_data_handler,
             memoisers: Arc::new(HashMap::new()),

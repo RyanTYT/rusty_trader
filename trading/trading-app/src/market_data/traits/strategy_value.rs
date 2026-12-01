@@ -10,10 +10,10 @@
 //!    and a non-SGD instrument is converted through `<currency>/SGD` on
 //!    IDEALPRO.
 //!
-//! Prices come from the memoised `GetPrice` function in the live path (15-minute
-//! TTL) and the strategy value itself is memoised for 60 seconds. Under
-//! `feature = "backtest"` the memoised path is bypassed and positions come from
-//! the replay client's account, priced through its [`PriceSource`].
+//! Live, the whole result is memoised for 60 seconds and prices come from the
+//! memoised `GetPrice` function (15-minute TTL). A replay build bypasses both
+//! caches: positions come from the intercepted CRUD (account or SQL) and prices
+//! from the replay [`PriceSource`].
 //!
 //! FX rates are cached per contract for the duration of one valuation, so a book
 //! with many USD names performs one rate lookup.
@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use ibapi::{contracts::Contract, prelude::SecurityType};
 use sqlx::PgPool;
 
+use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::schedule::contract_scheduler::ContractScheduler;
 use crate::{
     contract::{HashContract, LocalContractTypes, get_contract_from},
@@ -36,7 +37,6 @@ use crate::{
             CurrentPositionsFullKeys, CurrentPositionsOps,
         },
     },
-    helpers::memoise::AnyMemoized,
     market_data::consolidator::{Consolidator, MemoisedConsolidatorFns},
 };
 
@@ -67,24 +67,15 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
 
             let result = entry.call_any(Box::new(strategy.to_string()))?;
 
-            Ok(*result
-                .downcast::<f64>()
-                .unwrap_or_else(|_| panic!("AnyMemoized: return type mismatch for GetPrice")))
+            Ok(*result.downcast::<f64>().unwrap_or_else(|_| {
+                panic!("AnyMemoized: return type mismatch for GetStrategyValue")
+            }))
         }
         #[cfg(feature = "backtest")]
         {
-            let positions = Self::_positions_from_account(strategy)?;
-
-            Self::_get_positions_value(
-                |contract| {
-                    crate::broker::price_source::PriceSource::get_current_price(
-                        &self.broker,
-                        contract,
-                        false,
-                    )
-                },
-                positions,
-            )
+            Self::_strategy_sgd_value(&self.handle, &self.pool, strategy, |contract| {
+                self.get_current_price(contract, false, &[])
+            })
         }
     }
 }
@@ -117,101 +108,43 @@ impl ValuationPosition {
             contract,
         }
     }
-
-    /// Builds a row from a replay account row.
-    #[cfg(feature = "backtest")]
-    fn from_replay(row: CurrentPositionsFullKeys) -> Self {
-        Self::from_current(row)
-    }
 }
 
 impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
     Consolidator<B, S>
 {
-    /// Live valuation body: reads the strategy's positions, then prices them.
-    ///
-    /// The database read runs on a spawned task and is awaited with
-    /// `futures::executor::block_on`, because this function is called from
-    /// synchronous strategy/gate code.
-    #[cfg(not(feature = "backtest"))]
-    pub(crate) fn _get_strategy_sgd_value(
-        broker: &B,
-        get_current_price_fn: &Box<dyn AnyMemoized>,
+    /// Reads the strategy's positions through the intercepted CRUD, then prices
+    /// them. Shared by both lanes: live reads Postgres, replay reads the
+    /// session's account (or Postgres when no session is installed).
+    pub(crate) fn _strategy_sgd_value<P>(
         handle: &tokio::runtime::Handle,
         pool: &PgPool,
         strategy: &str,
-    ) -> Result<f64, String> {
-        let positions = Self::_positions_from_db(handle, pool, strategy)?
-            .into_iter()
-            .map(ValuationPosition::from_current)
-            .collect();
-
-        Self::_get_positions_value(
-            |contract| {
-                let boxed = get_current_price_fn.call_any(Box::new((
-                    broker.clone(),
-                    contract,
-                    false,
-                    Vec::<String>::new(),
-                    false,
-                )))?;
-                boxed
-                    .downcast::<f64>()
-                    .map(|v| *v)
-                    .map_err(|_| "GetPrice memoiser: unexpected return type".to_string())
-            },
-            positions,
-        )
-    }
-
-    #[cfg(not(feature = "backtest"))]
-    fn _positions_from_db(
-        handle: &tokio::runtime::Handle,
-        pool: &PgPool,
-        strategy: &str,
-    ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
+        call_price: P,
+    ) -> Result<f64, String>
+    where
+        P: FnMut(Contract) -> Result<f64, String>,
+    {
         let pool = pool.clone();
         let strategy = strategy.to_string();
-        let join_handle = handle.spawn(async move {
-            let mut db = crate::database::db::DbDirect::connect(&pool);
-            let mut current_stock_positions_crud = db.current_positions(&AssetType::Stock);
-            current_stock_positions_crud
-                .get_pos_by_strat(&strategy)
-                .await
-        });
+        let positions = handle
+            .block_on(async move {
+                let mut db = crate::database::db::DbDirect::connect(&pool);
+                let mut positions = Vec::new();
+                for asset in [AssetType::Stock, AssetType::Option] {
+                    positions.extend(db.current_positions(&asset).get_pos_by_strat(&strategy).await?);
+                }
+                Ok::<_, String>(positions)
+            })
+            .map_err(|e| format!("failed to read positions: {e:?}"))?;
 
-        futures::executor::block_on(join_handle).map_err(|e| e.to_string())?
-    }
-
-    /// Replay positions come from the client's account for the strategy.
-    #[cfg(feature = "backtest")]
-    fn _positions_from_account(strategy: &str) -> Result<Vec<ValuationPosition>, String> {
-        let session = crate::backtester::session::current()
-            .ok_or_else(|| "strategy valuation requires an installed replay session".to_string())?;
-        let accounts = session.client().accounts().clone();
-        let account = accounts.read(strategy)?;
-        let mut positions = Vec::new();
-        for row in account
-            .current_positions
-            .read()
-            .map_err(|_| "positions poisoned")?
-            .values()
-        {
-            positions.push(ValuationPosition::from_replay(
-                CurrentPositionsFullKeys::Stock(row.clone()),
-            ));
-        }
-        for row in account
-            .option_positions
-            .read()
-            .map_err(|_| "option positions poisoned")?
-            .values()
-        {
-            positions.push(ValuationPosition::from_replay(
-                CurrentPositionsFullKeys::Options(row.clone()),
-            ));
-        }
-        Ok(positions)
+        Self::_get_positions_value(
+            call_price,
+            positions
+                .into_iter()
+                .map(ValuationPosition::from_current)
+                .collect(),
+        )
     }
 
     /// Prices a list of positions and returns their signed SGD value.
@@ -283,58 +216,34 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     }
 }
 
-#[cfg(not(feature = "backtest"))]
 impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
     Consolidator<B, S>
 {
     /// Valuates the **whole fund** (all strategies' grouped positions) in SGD.
     ///
-    /// Uses `get_all_pos_grouped` and the live `GetPrice` memoiser. Intended for
-    /// capital reporting, not per-strategy gating.
+    /// Uses `get_all_pos_grouped` through the intercepted CRUD — Postgres live,
+    /// the replay account (or Postgres) under the backtest feature.
     ///
     /// # Errors
     ///
     /// Fails when the grouped position read fails or a price lookup fails.
-    /// # Panics
-    ///
-    /// Panics if the `GetPrice` memoiser was never installed (live consolidators
-    /// always install it; a backtest consolidator should use
-    /// [`GetStrategyValue`] instead).
-    pub(crate) fn _get_fund_value(
-        &self,
-        handle: &tokio::runtime::Handle,
-        pool: &PgPool,
-    ) -> Result<f64, String> {
-        let pool = pool.clone();
+    pub(crate) fn _get_fund_value(&self) -> Result<f64, String> {
+        let pool = self.pool.clone();
 
-        let positions = handle
+        let positions = self
+            .handle
             .block_on(async move {
                 let mut db = crate::database::db::DbDirect::connect(&pool);
-                db.current_positions(&AssetType::Stock)
-                    .get_all_pos_grouped()
-                    .await
+                let mut positions = Vec::new();
+                for asset in [AssetType::Stock, AssetType::Option] {
+                    positions.extend(db.current_positions(&asset).get_all_pos_grouped().await?);
+                }
+                Ok::<_, String>(positions)
             })
             .map_err(|e| format!("failed to fetch all pos: {e:?}"))?;
 
-        let get_current_price_fn = self
-            .memoisers
-            .get(&MemoisedConsolidatorFns::GetPrice)
-            .unwrap();
-
         Self::_get_positions_value(
-            |contract| {
-                let boxed = get_current_price_fn.call_any(Box::new((
-                    self.broker.clone(),
-                    contract,
-                    false,
-                    Vec::<String>::new(),
-                    false,
-                )))?;
-                boxed
-                    .downcast::<f64>()
-                    .map(|v| *v)
-                    .map_err(|_| "GetPrice memoiser: unexpected return type".to_string())
-            },
+            |contract| self.get_current_price(contract, false, &[]),
             positions
                 .into_iter()
                 .map(ValuationPosition::from_current)
