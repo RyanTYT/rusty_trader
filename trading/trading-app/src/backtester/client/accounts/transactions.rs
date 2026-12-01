@@ -10,7 +10,8 @@ use chrono::{DateTime, Utc};
 
 use crate::database::models::{
     OptionTransactionsFullKeys, OptionTransactionsPrimaryKeys, OptionTransactionsUpdateKeys,
-    StockTransactionsFullKeys, StockTransactionsPrimaryKeys, StockTransactionsUpdateKeys,
+    OptionType, StockTransactionsFullKeys, StockTransactionsPrimaryKeys,
+    StockTransactionsUpdateKeys,
 };
 use crate::database::models_crud::transactions::option_transactions::OptionTransactionsUnderlyingPrimaryKeys;
 use crate::database::models_crud::transactions::stock_transactions::StockTransactionsUnderlyingPrimaryKeys;
@@ -146,6 +147,20 @@ implement_mem_crud!(
     StockTransactionsUpdateKeys,
     row_id = |row: &StockTransactionsFullKeys| row.execution_id.clone(),
     pk_id = |pk: &StockTransactionsPrimaryKeys| pk.execution_id.clone(),
+    make = |pk: &StockTransactionsPrimaryKeys, uk: &StockTransactionsUpdateKeys| {
+        StockTransactionsFullKeys {
+            execution_id: pk.execution_id.clone(),
+            strategy: uk.strategy.clone().unwrap_or_default(),
+            stock: uk.stock.clone().unwrap_or_default(),
+            primary_exchange: uk.primary_exchange.clone().unwrap_or_default(),
+            currency: uk.currency.clone().unwrap_or_default(),
+            order_perm_id: uk.order_perm_id.unwrap_or(-1),
+            time: uk.time.unwrap_or_else(chrono::Utc::now),
+            price: uk.price.unwrap_or(0.0),
+            quantity: uk.quantity.unwrap_or(0.0),
+            fees: uk.fees.unwrap_or_default(),
+        }
+    },
     apply = |row: &mut StockTransactionsFullKeys, uk: &StockTransactionsUpdateKeys| {
         if let Some(strategy) = &uk.strategy {
             row.strategy = strategy.clone();
@@ -186,6 +201,24 @@ implement_mem_crud!(
     OptionTransactionsUpdateKeys,
     row_id = |row: &OptionTransactionsFullKeys| row.execution_id.clone(),
     pk_id = |pk: &OptionTransactionsPrimaryKeys| pk.execution_id.clone(),
+    make = |pk: &OptionTransactionsPrimaryKeys, uk: &OptionTransactionsUpdateKeys| {
+        OptionTransactionsFullKeys {
+            execution_id: pk.execution_id.clone(),
+            strategy: uk.strategy.clone().unwrap_or_default(),
+            stock: uk.stock.clone().unwrap_or_default(),
+            primary_exchange: uk.primary_exchange.clone().unwrap_or_default(),
+            currency: uk.currency.clone().unwrap_or_default(),
+            expiry: uk.expiry.clone().unwrap_or_default(),
+            strike: uk.strike.unwrap_or(0.0),
+            multiplier: uk.multiplier.clone().unwrap_or_default(),
+            option_type: uk.option_type.clone().unwrap_or(OptionType::Call),
+            order_perm_id: uk.order_perm_id.unwrap_or(-1),
+            time: uk.time.unwrap_or_else(chrono::Utc::now),
+            price: uk.price.unwrap_or(0.0),
+            quantity: uk.quantity.unwrap_or(0.0),
+            fees: uk.fees.unwrap_or_default(),
+        }
+    },
     apply = |row: &mut OptionTransactionsFullKeys, uk: &OptionTransactionsUpdateKeys| {
         if let Some(strategy) = &uk.strategy {
             row.strategy = strategy.clone();
