@@ -41,8 +41,8 @@ use ibapi::contracts::SecurityType;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::collections::HashMap;
 
-use crate::execution::order_engine::OrderIBKR;
 use crate::contract::HashContract;
+use crate::execution::order_engine::OrderIBKR;
 
 /// The single redb table: bare strategy name -> postcard-encoded parked orders.
 const ORDERS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("orders_by_FX");
@@ -93,6 +93,17 @@ impl OrderStore {
         let orders_file_path: String =
             std::env::var("ORDERS_FILE_PATH").expect("Expected ORDERS_FILE_PATH env var to be set");
 
+        Self::open_at(&orders_file_path)
+    }
+
+    /// Opens (or creates) the redb file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a context-rich `String` when the directory cannot be created,
+    /// the database cannot be opened (for example because another process holds
+    /// the file lock), or the table cannot be initialised.
+    pub fn open_at(orders_file_path: &str) -> Result<Self, String> {
         if let Some(parent) = std::path::Path::new(&orders_file_path).parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create orders directory: {e}"))?;
