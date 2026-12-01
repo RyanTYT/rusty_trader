@@ -464,6 +464,14 @@ impl CurrentPositionsUpdateKeys {
 
 #[hotpath::measure_all]
 impl<'a> CurrentPositionsCRUD<'a> {
+    /// The asset class this wrapper reads.
+    fn asset_type(&self) -> AssetType {
+        match self {
+            Self::Stock(_) => AssetType::Stock,
+            Self::Options(_) => AssetType::Option,
+        }
+    }
+
     /// Returns the live executor borrow so raw SQL can reuse this session.
     pub fn exec(&mut self) -> &mut Exec<'a> {
         match self {
@@ -1019,7 +1027,9 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
     ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
         #[cfg(feature = "backtest")]
         crate::in_mem!(
-            |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),
+            |accounts: &crate::backtester::client::accounts::Accounts| {
+                accounts.current_positions_of(self.asset_type())
+            },
             |mem| mem.get_pos_by_strat(strategy).await
         );
         // Db body — the live path, and BacktestMode::Db under backtest builds.
@@ -1193,7 +1203,9 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
     async fn get_all_pos_grouped(&mut self) -> Result<Vec<CurrentPositionsFullKeys>, String> {
         #[cfg(feature = "backtest")]
         crate::in_mem!(
-            |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),
+            |accounts: &crate::backtester::client::accounts::Accounts| {
+                accounts.current_positions_of(self.asset_type())
+            },
             |mem| mem.get_all_pos_grouped().await
         );
         let result = match self {
@@ -1274,7 +1286,9 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
     ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
         #[cfg(feature = "backtest")]
         crate::in_mem!(
-            |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),
+            |accounts: &crate::backtester::client::accounts::Accounts| {
+                accounts.current_positions_of(self.asset_type())
+            },
             |mem| mem.get_all_pos_grouped_by_strat().await
         );
         let result = match self {
