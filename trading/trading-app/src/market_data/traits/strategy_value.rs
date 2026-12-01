@@ -24,11 +24,10 @@
 use crate::database::tables::DbTables;
 use std::collections::HashMap;
 
-#[cfg(feature = "backtest")]
-use crate::backtester::client::accounts::{InMemoryPosition, PositionKey};
 use ibapi::{contracts::Contract, prelude::SecurityType};
 use sqlx::PgPool;
 
+use crate::schedule::contract_scheduler::ContractScheduler;
 use crate::{
     contract::{HashContract, LocalContractTypes, get_contract_from},
     database::{
@@ -40,7 +39,6 @@ use crate::{
     helpers::memoise::AnyMemoized,
     market_data::consolidator::{Consolidator, MemoisedConsolidatorFns},
 };
-use crate::schedule::contract_scheduler::ContractScheduler;
 
 /// Reads a strategy's signed market value in SGD.
 pub trait GetStrategyValue {
@@ -80,7 +78,9 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
             Self::_get_positions_value(
                 |contract| {
                     crate::broker::price_source::PriceSource::get_current_price(
-                        &self.broker, contract, false,
+                        &self.broker,
+                        contract,
+                        false,
                     )
                 },
                 positions,
@@ -103,9 +103,7 @@ impl ValuationPosition {
     /// [`LocalContractTypes::CurrentPosFk`] encodes.
     fn from_current(position: CurrentPositionsFullKeys) -> Self {
         let (stock, currency, quantity) = match &position {
-            CurrentPositionsFullKeys::Stock(v) => {
-                (v.stock.clone(), v.currency.clone(), v.quantity)
-            }
+            CurrentPositionsFullKeys::Stock(v) => (v.stock.clone(), v.currency.clone(), v.quantity),
             CurrentPositionsFullKeys::Options(v) => {
                 (v.stock.clone(), v.currency.clone(), v.quantity)
             }
@@ -120,40 +118,10 @@ impl ValuationPosition {
         }
     }
 
-    /// Builds a row from a replay account. `CASH:<ccy>` rows are the cash leg,
-    /// so they are priced as their IDEALPRO pair against SGD.
+    /// Builds a row from a replay account row.
     #[cfg(feature = "backtest")]
-    fn from_account(key: PositionKey, position: InMemoryPosition) -> Self {
-        let contract = if key.stock == "CASH:SGD" {
-            Contract {
-                symbol: "SGD".into(),
-                security_type: SecurityType::ForexPair,
-                exchange: "IDEALPRO".into(),
-                currency: "SGD".into(),
-                ..Default::default()
-            }
-        } else if let Some(currency) = key.stock.strip_prefix("CASH:") {
-            Contract {
-                symbol: currency.to_string().into(),
-                security_type: SecurityType::ForexPair,
-                exchange: "IDEALPRO".into(),
-                currency: "SGD".into(),
-                ..Default::default()
-            }
-        } else {
-            crate::contract::build_contract_from_stock(
-                &key.stock,
-                &key.primary_exchange,
-                &key.currency,
-            )
-        };
-
-        Self {
-            stock: key.stock,
-            currency: key.currency,
-            quantity: position.quantity,
-            contract,
-        }
+    fn from_replay(row: CurrentPositionsFullKeys) -> Self {
+        Self::from_current(row)
     }
 }
 
@@ -165,6 +133,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     /// The database read runs on a spawned task and is awaited with
     /// `futures::executor::block_on`, because this function is called from
     /// synchronous strategy/gate code.
+    #[cfg(not(feature = "backtest"))]
     pub(crate) fn _get_strategy_sgd_value(
         broker: &B,
         get_current_price_fn: &Box<dyn AnyMemoized>,
@@ -206,7 +175,9 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
         let join_handle = handle.spawn(async move {
             let mut db = crate::database::db::DbDirect::connect(&pool);
             let mut current_stock_positions_crud = db.current_positions(&AssetType::Stock);
-            current_stock_positions_crud.get_pos_by_strat(&strategy).await
+            current_stock_positions_crud
+                .get_pos_by_strat(&strategy)
+                .await
         });
 
         futures::executor::block_on(join_handle).map_err(|e| e.to_string())?
@@ -215,19 +186,32 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     /// Replay positions come from the client's account for the strategy.
     #[cfg(feature = "backtest")]
     fn _positions_from_account(strategy: &str) -> Result<Vec<ValuationPosition>, String> {
-        let session = crate::backtester::session::current().ok_or_else(|| {
-            "strategy valuation requires an installed replay session".to_string()
-        })?;
-        let account = session
-            .client()
-            .account(strategy)
-            .ok_or_else(|| format!("no account registered for '{strategy}'"))?;
-
-        Ok(account
-            .current_positions_snapshot()
-            .into_iter()
-            .map(|(key, position)| ValuationPosition::from_account(key, position))
-            .collect())
+        let session = crate::backtester::session::current()
+            .ok_or_else(|| "strategy valuation requires an installed replay session".to_string())?;
+        let accounts = session.client().accounts().clone();
+        let account = accounts.read(strategy)?;
+        let mut positions = Vec::new();
+        for row in account
+            .current_positions
+            .read()
+            .map_err(|_| "positions poisoned")?
+            .values()
+        {
+            positions.push(ValuationPosition::from_replay(
+                CurrentPositionsFullKeys::Stock(row.clone()),
+            ));
+        }
+        for row in account
+            .option_positions
+            .read()
+            .map_err(|_| "option positions poisoned")?
+            .values()
+        {
+            positions.push(ValuationPosition::from_replay(
+                CurrentPositionsFullKeys::Options(row.clone()),
+            ));
+        }
+        Ok(positions)
     }
 
     /// Prices a list of positions and returns their signed SGD value.
@@ -241,7 +225,10 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     ///
     /// Propagates price lookup failures. A missing `CASH:<ccy>` conversion pair
     /// surfaces as an error from the price request.
-    fn _get_positions_value<P>(mut call_price: P, positions: Vec<ValuationPosition>) -> Result<f64, String>
+    fn _get_positions_value<P>(
+        mut call_price: P,
+        positions: Vec<ValuationPosition>,
+    ) -> Result<f64, String>
     where
         P: FnMut(Contract) -> Result<f64, String>,
     {
@@ -296,6 +283,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     }
 }
 
+#[cfg(not(feature = "backtest"))]
 impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
     Consolidator<B, S>
 {
