@@ -70,6 +70,8 @@ pub enum RestingStatus {
 /// A single open (resting or immediate-fill) order in the book.
 #[derive(Clone)]
 pub struct RestingOrder {
+    /// The broker order id this entry was placed under.
+    pub order_id: i32,
     /// The instrument traded.
     pub contract: Contract,
     /// The side this order transacts (Buy or Sell).
@@ -192,6 +194,7 @@ pub fn build_resting_orders(
             Box::new(MarketFillModel { slippage_bps, is_buy })
         };
         out.push(RestingOrder {
+            order_id: 0,
             contract: contract.clone(),
             action: entry_action,
             qty,
@@ -223,6 +226,7 @@ pub fn build_resting_orders(
                         _ => Box::new(StopMarketFillModel { stop, pct_of_bar: stop_pct_of_bar, is_buy: child_is_buy }),
                     };
                     out.push(RestingOrder {
+                        order_id: 0,
                         contract: contract.clone(),
                         action: child.order.action,
                         qty: child.order.total_quantity,
@@ -241,6 +245,7 @@ pub fn build_resting_orders(
                     let tp = child.order.limit_price.unwrap_or(0.0);
                     if tp > 0.0 {
                         out.push(RestingOrder {
+                            order_id: 0,
                             contract: contract.clone(),
                             action: child.order.action,
                             qty: child.order.total_quantity,
@@ -265,6 +270,7 @@ pub fn build_resting_orders(
                 "MIDPRICE" | "MIDCLOSE" => {
                     let close_is_mid = child.order.order_type == "MIDCLOSE";
                     out.push(RestingOrder {
+                        order_id: 0,
                         contract: contract.clone(),
                         action: child.order.action,
                         qty: child.order.total_quantity,
@@ -284,6 +290,113 @@ pub fn build_resting_orders(
         }
     }
     out
+}
+
+/// Turn one routed order into its book entry.
+///
+/// The engine places each leg through [`OrderRouter`](crate::broker::order_router::OrderRouter),
+/// so the bracket link arrives as `order.parent_id` (0 for an entry). Exits stay
+/// inactive until their entry fills, exactly as [`build_resting_orders`] does for
+/// a whole batch.
+pub fn resting_from_order(
+    order_ibkr: &OrderIBKR,
+    order_id: i32,
+    bracket_id: usize,
+    slippage_bps: f64,
+    stop_pct_of_bar: f64,
+) -> Option<RestingOrder> {
+    let order = &order_ibkr.order;
+    let contract = order_ibkr.contract.clone();
+    let action = order.action;
+    let qty = order.total_quantity;
+    let is_buy = matches!(action, Action::Buy);
+    let base = RestingOrder {
+        order_id,
+        contract,
+        action,
+        qty,
+        order_ref: order.order_ref.clone(),
+        oca_group: order.oca_group.clone(),
+        bracket_id,
+        role: OrderRole::Entry,
+        active: true,
+        fill_model: None,
+        close_mso: None,
+        close_is_mid: false,
+        status: RestingStatus::Resting,
+    };
+
+    if order.parent_id == 0 {
+        let fill_model: Box<dyn FillModel> = if order.order_type == "LMT" {
+            match order.limit_price {
+                Some(lp) if lp > 0.0 => {
+                    if optimistic_limits() {
+                        Box::new(OptimisticLimitFillModel { limit: lp, is_buy })
+                    } else {
+                        Box::new(LimitFillModel { limit: lp, is_buy })
+                    }
+                }
+                _ => Box::new(MarketFillModel { slippage_bps, is_buy }),
+            }
+        } else {
+            Box::new(MarketFillModel { slippage_bps, is_buy })
+        };
+        return Some(RestingOrder {
+            fill_model: Some(fill_model),
+            ..base
+        });
+    }
+
+    match order.order_type.as_str() {
+        "STP" => {
+            let stop = order.aux_price.unwrap_or(0.0);
+            let model: Box<dyn FillModel> = match order.limit_price {
+                Some(limit) if limit > 0.0 => Box::new(StopLimitFillModel {
+                    stop,
+                    limit,
+                    is_buy,
+                    triggered: false,
+                    rest_bars: 0,
+                }),
+                _ => Box::new(StopMarketFillModel {
+                    stop,
+                    pct_of_bar: stop_pct_of_bar,
+                    is_buy,
+                }),
+            };
+            Some(RestingOrder {
+                role: OrderRole::Exit(CloseReason::Stop),
+                active: false,
+                fill_model: Some(model),
+                ..base
+            })
+        }
+        "LMT" => {
+            let tp = order.limit_price.unwrap_or(0.0);
+            if tp <= 0.0 {
+                return None;
+            }
+            let model: Box<dyn FillModel> = if optimistic_limits() {
+                Box::new(OptimisticLimitFillModel { limit: tp, is_buy })
+            } else {
+                Box::new(LimitFillModel { limit: tp, is_buy })
+            };
+            Some(RestingOrder {
+                role: OrderRole::Exit(CloseReason::TakeProfit),
+                active: false,
+                fill_model: Some(model),
+                ..base
+            })
+        }
+        "MIDPRICE" | "MIDCLOSE" => Some(RestingOrder {
+            role: OrderRole::Exit(CloseReason::MidpointClose),
+            active: false,
+            close_mso: parse_good_after_time_mso(&order.good_after_time),
+            close_is_mid: order.order_type == "MIDCLOSE",
+            ..base
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
