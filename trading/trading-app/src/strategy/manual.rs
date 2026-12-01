@@ -8,8 +8,8 @@ use ibapi::{
 };
 use sqlx::PgPool;
 
-use crate::strategy::strategy::StrategyBroker;
 use crate::broker::data_broker::DefaultDataBroker;
+use crate::strategy::strategy::StrategyBroker;
 
 use crate::{
     database::{
@@ -56,7 +56,8 @@ impl Manual {
 }
 
 #[hotpath::measure_all]
-#[async_trait::async_trait]
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl StrategyExecutor for Manual {
     fn get_name(&self) -> String {
         self.name.clone()
