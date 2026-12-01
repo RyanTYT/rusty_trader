@@ -5,7 +5,7 @@
 //! deferred fills, pooled-fill routing).
 //!
 //! BLOCKED (documented, not tested):
-//! - `methods/mod.rs:42` `load_bars` — SQL against `market_data.historical_data`.
+//! - `HistoricalData::load_contract` — SQL against `market_data.historical_data`.
 //! - `methods/historical.rs:43` `HistoricalReplay` + `:221` `run_multi` — need a
 //!   `BacktestContext` (DB, `OrderStore::open()` file state, live strategies).
 //! - `methods/in_memory/replay.rs:71/152/322/405` — `InMemoryReplay` needs a
@@ -36,7 +36,6 @@ use trading_app::backtester::client::accounts::{InMemoryPosition, InMemoryState,
 use trading_app::backtester::methods::in_memory::mailbox::{
     self as mailbox, MailFill,
 };
-use trading_app::backtester::methods::transpose;
 use trading_app::backtester::setup::config::BacktestConfig;
 use trading_app::database::models::{AssetType, HistoricalStockDataPrimaryKeysWoTime};
 use trading_app::database::models_crud::historical_data::historical_data::{
@@ -72,8 +71,8 @@ fn pk_for(stock: &str) -> HistoricalDataPrimaryKeysWoTime {
 
 #[test]
 fn transpose_empty_inputs_are_empty() {
-    assert!(transpose(vec![]).is_empty());
-    assert!(transpose(vec![vec![]]).is_empty());
+    assert!(HistoricalData::transpose(vec![]).is_empty());
+    assert!(HistoricalData::transpose(vec![vec![]]).is_empty());
 }
 
 #[test]
@@ -87,7 +86,7 @@ fn transpose_merges_two_contracts_on_a_shared_time_axis() {
         bar_full("B", "NASDAQ", "USD", t(0), 10.0, 10.0, 10.0, 10.0),
         bar_full("B", "NASDAQ", "USD", t(2), 30.0, 30.0, 30.0, 30.0),
     ];
-    let rows = transpose(vec![a, b]);
+    let rows = HistoricalData::transpose(vec![a, b]);
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|r| r.len() == 2));
 
@@ -110,7 +109,7 @@ fn transpose_keeps_extra_times_from_a_longer_contract() {
         bar_full("B", "NASDAQ", "USD", t(1), 20.0, 20.0, 20.0, 20.0),
         bar_full("B", "NASDAQ", "USD", t(2), 30.0, 30.0, 30.0, 30.0),
     ];
-    let rows = transpose(vec![a, b]);
+    let rows = HistoricalData::transpose(vec![a, b]);
     assert_eq!(rows.len(), 3);
     assert!(rows[2][0].is_none());
     assert_eq!(rows[2][1].as_ref().unwrap().get_price(), 30.0);
@@ -122,7 +121,7 @@ fn transpose_of_one_contract_is_its_bars_one_per_row() {
         bar_full("A", "NASDAQ", "USD", t(0), 1.0, 1.0, 1.0, 1.0),
         bar_full("A", "NASDAQ", "USD", t(1), 2.0, 2.0, 2.0, 2.0),
     ];
-    let rows = transpose(vec![a]);
+    let rows = HistoricalData::transpose(vec![a]);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][0].as_ref().unwrap().get_price(), 1.0);
     assert_eq!(rows[1][0].as_ref().unwrap().get_price(), 2.0);
@@ -137,7 +136,7 @@ fn transpose_deduplicates_repeated_times_across_contracts() {
         bar_full("B", "NASDAQ", "USD", time, 2.0, 2.0, 2.0, 2.0),
         bar_full("B", "NASDAQ", "USD", time, 3.0, 3.0, 3.0, 3.0),
     ];
-    let rows = transpose(vec![a, b]);
+    let rows = HistoricalData::transpose(vec![a, b]);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][0].as_ref().unwrap().get_price(), 1.0);
     // The merge takes the first B bar at this time and advances its index.
@@ -151,7 +150,7 @@ fn transpose_empty_first_contract_keeps_later_contracts() {
         bar_full("B", "NASDAQ", "USD", t(0), 10.0, 10.0, 10.0, 10.0),
         bar_full("B", "NASDAQ", "USD", t(1), 20.0, 20.0, 20.0, 20.0),
     ];
-    let rows = transpose(vec![vec![], b]);
+    let rows = HistoricalData::transpose(vec![vec![], b]);
     // Intended: 2 rows with column 1 populated. Observed: vec![].
     assert_eq!(rows.len(), 2);
     assert!(rows[0][0].is_none());
@@ -162,7 +161,7 @@ fn transpose_empty_first_contract_keeps_later_contracts() {
 #[ignore = "known bug: transpose panics with an integer underflow (len()-1 on an empty vector) when a later contract has zero bars (methods/mod.rs:189)"]
 fn transpose_empty_later_contract_does_not_panic() {
     let a = vec![bar_full("A", "NASDAQ", "USD", t(0), 1.0, 1.0, 1.0, 1.0)];
-    let rows = transpose(vec![a, vec![]]);
+    let rows = HistoricalData::transpose(vec![a, vec![]]);
     // Intended: one row, [Some(A0), None]. Observed: panic (debug overflow).
     assert_eq!(rows.len(), 1);
     assert!(rows[0][0].is_some());

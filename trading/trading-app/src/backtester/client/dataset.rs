@@ -1,13 +1,13 @@
 //! The replay's bar dataset: the pre-loaded union grid plus a read cursor.
 //!
 //! The replayer carries every bar of the run in one slot-major grid
-//! [`HistoricalData`] indexes that
+//! ([`HistoricalData::transpose`]). [`HistoricalData`] indexes that
 //! grid by instrument so the read-side analytics
 //! ([`HistoricalDataOps`](crate::database::models_crud::historical_data::historical_data::HistoricalDataOps))
 //! can answer from memory instead of Postgres, and records the newest bar it
 //! handed out so the warm-up prefix can be cut from the replay.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +15,11 @@ use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
 use chrono_tz::America::New_York;
 use chrono_tz::Tz;
 use rust_decimal::prelude::ToPrimitive;
+use sqlx::{FromRow, PgPool};
 
+use crate::backtester::config::{BacktestConfig, BacktestPeriod};
+use crate::contract::get_local_symbol;
+use crate::database::models::HistoricalStockDataFullKeys;
 use crate::database::models::HistoricalStockDataPrimaryKeysWoTime;
 use crate::database::models_crud::historical_data::historical_data::{
     AggregatedBars, HistoricalDataFullKeys, HistoricalDataPrimaryKeysWoTime, VwapBarValue,
@@ -47,7 +51,188 @@ struct Column {
 }
 
 impl HistoricalData {
-    /// Indexes a slot-major grid.
+    /// Loads the chronological bar stream for the configured contracts and period.
+    /// The only DB read of a run: one `market_data.historical_data` query per
+    /// subscribed contract, run concurrently in `config.subscribed_contracts` order.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when any contract's read fails; a partial dataset is not built.
+    pub async fn load(
+        pool: &PgPool,
+        config: &BacktestConfig,
+        warmup_bars: usize,
+    ) -> Result<Self, String> {
+        let rows = futures::future::join_all(
+            config
+                .subscribed_contracts
+                .iter()
+                .map(|contract| Self::load_contract(pool, contract, &config.period, warmup_bars)),
+        )
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self::from_bars(Self::transpose(rows)))
+    }
+
+    async fn load_contract(
+        pool: &PgPool,
+        contract: &ibapi::contracts::Contract,
+        period: &BacktestPeriod,
+        warmup_bars: usize,
+    ) -> Result<Vec<HistoricalDataFullKeys>, String> {
+        let stock = get_local_symbol(contract);
+        let pe = contract.primary_exchange.to_string();
+        let currency = contract.currency.to_string();
+
+        #[derive(FromRow)]
+        struct BarRow {
+            stock: String,
+            primary_exchange: String,
+            currency: String,
+            time: DateTime<Utc>,
+            open: f64,
+            high: f64,
+            low: f64,
+            close: f64,
+            volume: rust_decimal::Decimal,
+        }
+
+        let rows: Vec<BarRow> = match period {
+            BacktestPeriod::TimeRange { start, end } => {
+                let mut rows: Vec<BarRow> = sqlx::query_as(
+                    r#"SELECT stock, primary_exchange, currency, time, open, high, low, close, volume
+                       FROM market_data.historical_data
+                       WHERE stock = $1 AND primary_exchange = $2 AND currency = $3
+                         AND time >= $4 AND time <= $5
+                       ORDER BY time ASC"#,
+                )
+                .bind(stock.clone())
+                .bind(pe.clone())
+                .bind(currency.clone())
+                .bind(*start)
+                .bind(*end)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("load_contract (TimeRange window): {e:?}"))?;
+
+                // The `warmup_bars` bars BEFORE `start`, so warm-up reads do not
+                // eat into the replay window.
+                if warmup_bars > 0 {
+                    let mut prefix: Vec<BarRow> = sqlx::query_as(
+                        r#"SELECT stock, primary_exchange, currency, time, open, high, low, close, volume
+                           FROM market_data.historical_data
+                           WHERE stock = $1 AND primary_exchange = $2 AND currency = $3
+                             AND time < $4
+                           ORDER BY time DESC
+                           LIMIT $5"#,
+                    )
+                    .bind(stock.clone())
+                    .bind(pe.clone())
+                    .bind(currency.clone())
+                    .bind(*start)
+                    .bind(warmup_bars as i64)
+                    .fetch_all(pool)
+                    .await
+                    .map_err(|e| format!("load_contract (TimeRange prefix): {e:?}"))?;
+                    prefix.reverse();
+                    prefix.append(&mut rows);
+                    rows = prefix;
+                }
+                rows
+            }
+            BacktestPeriod::NumBars(n) => {
+                let mut rows: Vec<BarRow> = sqlx::query_as(
+                    r#"SELECT stock, primary_exchange, currency, time, open, high, low, close, volume
+                       FROM market_data.historical_data
+                       WHERE stock = $1 AND primary_exchange = $2 AND currency = $3
+                       ORDER BY time DESC
+                       LIMIT $4"#,
+                )
+                .bind(stock.clone())
+                .bind(pe.clone())
+                .bind(currency.clone())
+                .bind(*n as i64)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("load_contract (NumBars): {e:?}"))?;
+                rows.reverse();
+                rows
+            }
+        };
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                HistoricalDataFullKeys::Stock(HistoricalStockDataFullKeys {
+                    stock: r.stock,
+                    primary_exchange: r.primary_exchange,
+                    currency: r.currency,
+                    time: r.time,
+                    open: r.open,
+                    high: r.high,
+                    low: r.low,
+                    close: r.close,
+                    volume: r.volume,
+                })
+            })
+            .collect())
+    }
+
+    /// Transposes per-contract bar vectors into one row per unique timestamp.
+    ///
+    /// The output has one row per timestamp in the union of all contracts'
+    /// times (ascending) and one column per contract, in input order; missing
+    /// bars are `None`. If the first contract has no bars the whole grid is
+    /// empty.
+    #[must_use]
+    pub fn transpose(
+        matrix: Vec<Vec<HistoricalDataFullKeys>>,
+    ) -> Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>> {
+        if matrix.is_empty() || matrix[0].is_empty() {
+            return Arc::new(vec![]);
+        }
+
+        let rows = matrix.len();
+
+        let mut unique_times: BTreeSet<DateTime<Utc>> = BTreeSet::new();
+        for bars in &matrix {
+            for bar in bars {
+                unique_times.insert(bar.get_time());
+            }
+        }
+
+        let mut result: Vec<Vec<Option<HistoricalDataFullKeys>>> =
+            vec![vec![None; rows]; unique_times.len()];
+
+        let mut indices = vec![0; rows];
+        for (res_idx, time) in unique_times.into_iter().enumerate() {
+            indices = indices
+                .into_iter()
+                .enumerate()
+                .map(|(stock_idx, idx)| {
+                    if idx as usize >= matrix[stock_idx].len() {
+                        return idx;
+                    }
+                    let bar = matrix[stock_idx][idx as usize].clone();
+                    if bar.get_time() == time {
+                        result[res_idx][stock_idx] = Some(bar);
+                        idx + 1
+                    } else {
+                        idx
+                    }
+                })
+                .collect()
+        }
+
+        Arc::new(result)
+    }
+
+    pub(crate) fn grid(&self) -> Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>> {
+        self.grid.clone()
+    }
+
+    /// Indexes a slot-major grid built by [`HistoricalData::transpose`].
     pub fn from_bars(grid: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>) -> Self {
         let mut index = HashMap::new();
         let mut columns: Vec<Column> = Vec::new();
