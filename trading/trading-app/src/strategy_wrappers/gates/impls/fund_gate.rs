@@ -78,8 +78,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::mpsc::{MpscRingBuffer, MpscRingBufferProducer};
-#[cfg(feature = "backtest")]
-use crate::backtester::setup::config::BacktestMode;
 use crate::strategy_wrappers::gate::GateLogic;
 use crate::strategy_wrappers::intent::Intent;
 use crate::strategy_wrappers::payload::{BarFrame, Payload, ShareOut};
@@ -250,12 +248,6 @@ pub struct PoolState {
     /// reads/writes the same instance through the `Arc<PoolState>` the
     /// gates capture, and it is armed once at warm-up.
     ledger: RwLock<Option<FundLedger>>,
-    /// The lane this pool runs in (backtest builds only). The cfg'd CRUD
-    /// seams (the sleeve's working-state reads, the realloc's CASH write)
-    /// pass it through instead of assuming the in-memory lane — the
-    /// Db-multi replay initialises the pool with `BacktestMode::Db`.
-    #[cfg(feature = "backtest")]
-    mode: UnsafeCell<BacktestMode>,
 }
 
 // SAFETY (single-threaded engine — ONE argument covers every field): the
@@ -323,8 +315,6 @@ impl PoolState {
             fund_subs: UnsafeCell::new(Vec::new()),
             ready: AtomicBool::new(false),
             ledger: RwLock::new(None),
-            #[cfg(feature = "backtest")]
-            mode: UnsafeCell::new(BacktestMode::InMemory),
         }
     }
 
@@ -346,37 +336,20 @@ impl PoolState {
             *self.capital.get() = 0.0;
             *self.realloc_month.get() = None;
             *self.ledger.write().unwrap() = None;
-            #[cfg(feature = "backtest")]
-            {
-                *self.mode.get() = BacktestMode::InMemory;
-            }
         }
         self.ready.store(false, Ordering::Relaxed);
         WARNED_NO_REGISTRY.store(false, Ordering::Relaxed);
         tracing::info!("fund pool reset for a new run");
     }
 
-    /// The lane the pool was initialised for (backtest builds only). The
-    /// cfg'd CRUD call sites pass it through — `InMemory` for the pinned
-    /// in-memory replay, `Db` for the Db-multi replay.
-    #[cfg(feature = "backtest")]
-    pub fn mode(&self) -> BacktestMode {
-        unsafe { *self.mode.get() }
-    }
-
     /// Arm the pool for a run: record the fund capital and unallocated
-    /// residual, set the lane, wire the fund ledger, and READY the gate.
+    /// residual, wire the fund ledger, and READY the gate.
     /// MUST be called on the thread that owns the fund ledger (the replay
     /// thread) — `install_ledger` writes a thread-local, so arming from the
     /// main thread would leave the replay's ledger unset. The fund layer
     /// owns *when* a run starts; the bin calls this from its replay
     /// closure, and `init_app` calls the same method for the live wiring.
-    pub fn init(
-        &self,
-        capital: f64,
-        residual: f64,
-        #[cfg(feature = "backtest")] mode: BacktestMode,
-    ) {
+    pub fn init(&self, capital: f64, residual: f64) {
         // Idempotent: all four sleeves armour the same run at warm-up; only
         // the first call installs the ledger and flips ready.
         if self.ready.load(Ordering::Relaxed) {
@@ -385,10 +358,6 @@ impl PoolState {
         unsafe {
             *self.capital.get() = capital;
             *self.residual.get() = residual;
-            #[cfg(feature = "backtest")]
-            {
-                *self.mode.get() = mode;
-            }
         }
         let names = unsafe { &*self.names.get() }.clone();
         let sub = unsafe { &*self.fund_subs.get() }
@@ -490,8 +459,8 @@ impl PoolState {
     /// since the trigger fires before the day's first push); fund =
     /// residual + Σ vintage; share = fund/N; each sleeve's `CASH:SGD` row
     /// moves by share − eq (positions untouched) via the mode-blind
-    /// `update_positions_additive` (SQL additive upsert live/Db, the
-    /// strategy's InMemoryState additive update in the replay). The pool's
+    /// `update_positions_additive` (SQL additive upsert live/Db, the replay
+    /// account tables in the in-memory replay). The pool's
     /// residual is distributed into the sleeves (set to 0) — the moved
     /// accounts carry what the ledger's notional re-anchor used to carry,
     /// so the sizing trajectories agree. Subscriptions are not yet
@@ -502,8 +471,6 @@ impl PoolState {
         handle: &tokio::runtime::Handle,
         pool: &sqlx::PgPool,
     ) -> Result<(), String> {
-        #[cfg(feature = "backtest")]
-        use crate::backtester::setup::config::BacktestMode;
         use crate::database::models::{
             AssetType, CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys,
         };
@@ -545,15 +512,13 @@ impl PoolState {
             if delta.abs() < 0.005 {
                 continue;
             }
-            // Bridge split (see the sleeve's load_db_working_state): the
-            // write bridges depend on the LANE, not just the feature — the
-            // in-memory lane's CRUD write arm is an instant thread-local
-            // account write (poll it INLINE on the owning thread); a Db
-            // write (live OR the Db-multi replay) is a sqlx query needing
-            // the reactor — spawn onto the runtime.
+            // Bridge split (see the sleeve's load_db_working_state): a replay
+            // write is an instant thread-local account write (poll it INLINE
+            // on the owning thread); a Db write (live OR the Db-multi replay)
+            // is a sqlx query needing the reactor — spawn onto the runtime.
             {
                 #[cfg(feature = "backtest")]
-                let write = if matches!(self.mode(), BacktestMode::InMemory) {
+                let write = if crate::backtester::session::current().is_some() {
                     futures::executor::block_on(async {
                         let mut db = crate::database::db::DbDirect::connect(&pool);
                         let mut cp = db.current_positions(&AssetType::Stock);
@@ -570,8 +535,7 @@ impl PoolState {
                                 avg_price: Some(1.0),
                                 last_updated: None,
                             });
-                        cp.update_positions_additive(pk, uk)
-                            .await
+                        cp.update_positions_additive(pk, uk).await
                     })
                 } else {
                     let jh = handle.spawn({
@@ -1281,46 +1245,44 @@ impl GateLogic for FundGate {
         let idx = self.producer.get_producer_idx();
         let p = self.pool.clone();
         if p.ready() {
-                // ── 1) fresh emissions overwrite the pool-owned book
-                //       (absolute, legacy `sub_cur[si][sym] = q`); unnamed
-                //       syms retain. ──
-                let fresh: Vec<(String, i64)> = items
-                    .iter()
-                    .filter_map(|(sym, it)| {
-                        Self::fresh_shares(it, sym, bars).map(|q| (sym.clone(), q))
-                    })
-                    .collect();
-                p.update_book(idx, |book| {
-                    for (sym, q) in fresh {
-                        book.insert(sym, q);
-                    }
-                });
-                // ── 2) gross the FULL book over all carried + fresh rows,
-                //       then participate: pool push; the completing push
-                //       runs the ONE uniform central trim over the complete
-                //       vintage and emits the scaled sheet for the WHOLE
-                //       slot (non-completing sleeves emit NOTHING — their
-                //       books entered the pool via the push). ──
-                // All-zero book: `fund_gross` self-yields exactly the
-                // (0.0, 0.0) the legacy early gate hardcoded — the flush
-                // still participates (an all-zero sleeve can be the
-                // completer; the engine accounts true up from the sheet's
-                // explicit zeros when the strategy had held positions).
-                let (priced, fixed) = self.fund_gross(p.book(idx), bars);
-                self.participate_and_trim(&p, idx, ctx, priced, fixed)
-            }
-            // Unready pool (bare constructions, pool_init not yet called)
-            // fails CLOSED: emit nothing — the legacy non-pooled fail-open
-            // pass-through arm was deleted with its kernels.
-            else {
-                if !WARNED_NO_REGISTRY.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(
-                        owner = %self.own,
-                        "FundGate: gate is not a pool participant — bare construction emits nothing"
-                    );
+            // ── 1) fresh emissions overwrite the pool-owned book
+            //       (absolute, legacy `sub_cur[si][sym] = q`); unnamed
+            //       syms retain. ──
+            let fresh: Vec<(String, i64)> = items
+                .iter()
+                .filter_map(|(sym, it)| Self::fresh_shares(it, sym, bars).map(|q| (sym.clone(), q)))
+                .collect();
+            p.update_book(idx, |book| {
+                for (sym, q) in fresh {
+                    book.insert(sym, q);
                 }
-                Ok(Payload::Intents(Vec::new()))
+            });
+            // ── 2) gross the FULL book over all carried + fresh rows,
+            //       then participate: pool push; the completing push
+            //       runs the ONE uniform central trim over the complete
+            //       vintage and emits the scaled sheet for the WHOLE
+            //       slot (non-completing sleeves emit NOTHING — their
+            //       books entered the pool via the push). ──
+            // All-zero book: `fund_gross` self-yields exactly the
+            // (0.0, 0.0) the legacy early gate hardcoded — the flush
+            // still participates (an all-zero sleeve can be the
+            // completer; the engine accounts true up from the sheet's
+            // explicit zeros when the strategy had held positions).
+            let (priced, fixed) = self.fund_gross(p.book(idx), bars);
+            self.participate_and_trim(&p, idx, ctx, priced, fixed)
+        }
+        // Unready pool (bare constructions, pool_init not yet called)
+        // fails CLOSED: emit nothing — the legacy non-pooled fail-open
+        // pass-through arm was deleted with its kernels.
+        else {
+            if !WARNED_NO_REGISTRY.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    owner = %self.own,
+                    "FundGate: gate is not a pool participant — bare construction emits nothing"
+                );
             }
+            Ok(Payload::Intents(Vec::new()))
+        }
     }
 }
 
