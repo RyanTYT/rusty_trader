@@ -286,7 +286,10 @@ where
 
     // ── FX rates to SGD ────────────────────────────────────────────────
     let mut rates: BTreeMap<String, f64> = BTreeMap::new();
-    let mut currencies: Vec<String> = books.iter().flat_map(|b| b.cash.keys().cloned()).collect();
+    let mut currencies: Vec<String> = books
+        .iter()
+        .flat_map(|b| b.cash.keys().chain(b.fund.cash_prefs.iter()).cloned())
+        .collect();
     currencies.sort();
     currencies.dedup();
     for ccy in currencies {
@@ -432,7 +435,6 @@ where
         let buy_qty = need / rates.get(&buy).copied().unwrap_or(1.0);
         *projected.entry(sell.clone()).or_default() -=
             need / rates.get(&sell).copied().unwrap_or(1.0);
-        *projected.entry(buy.clone()).or_default() += buy_qty;
         fx.push((sell, buy, buy_qty));
     }
 
@@ -449,7 +451,7 @@ where
             &Arc::downgrade(client),
             OrderIBKR::new(
                 build_contract_from_stock(
-                    &format!("FX:{sell}/{buy}"),
+                    &format!("FX:{buy}/{sell}"),
                     &String::new(),
                     &String::new(),
                 ),
