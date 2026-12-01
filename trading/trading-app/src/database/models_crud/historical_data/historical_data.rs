@@ -115,6 +115,7 @@ use rust_decimal::{Decimal, dec, prelude::FromPrimitive};
 use sqlx::prelude::FromRow;
 
 use crate::{
+    contract::get_local_symbol,
     database::{
         db::Exec,
         models::{
@@ -132,7 +133,6 @@ use crate::{
             historical_stock_data::HistoricalStockDataCRUD,
         },
     },
-    contract::get_local_symbol,
     implement_crud_trait_for_interface,
 };
 
@@ -1225,7 +1225,7 @@ impl HistoricalDataOps for HistoricalDataCRUD<'_> {
             return session
                 .client()
                 .dataset()
-                .read_last_n(&pk, timestep_minutes, limit, now);
+                .read_last_n(&pk, timestep_minutes, limit);
         }
 
         #[cfg(feature = "backtest")]
@@ -1500,7 +1500,6 @@ impl HistoricalDataOps for HistoricalDataCRUD<'_> {
                 &pk,
                 &vwap_bar_value,
                 timezone.as_deref(),
-                now,
             ));
         }
 
@@ -1649,10 +1648,11 @@ impl HistoricalDataOps for HistoricalDataCRUD<'_> {
         #[cfg(feature = "backtest")]
         if let Some(session) = crate::backtester::session::current() {
             session.assert_local();
-            return Ok(session
-                .client()
-                .dataset()
-                .get_rows_since(&pk, n, datetime.with_timezone(&Utc)));
+            return Ok(session.client().dataset().get_rows_since(
+                &pk,
+                n,
+                datetime.with_timezone(&Utc),
+            ));
         }
 
         let enough_rows = match pk {
@@ -1837,11 +1837,10 @@ impl NoiseOps for HistoricalDataCRUD<'_> {
         #[cfg(feature = "backtest")]
         if let Some(session) = crate::backtester::session::current() {
             session.assert_local();
-            return Ok(session.client().dataset().avg_move_since_open(
-                &pk,
-                now,
-                avg_move_lookback,
-            ));
+            return Ok(session
+                .client()
+                .dataset()
+                .avg_move_since_open(&pk, avg_move_lookback));
         }
 
         match sqlx::query_scalar!(

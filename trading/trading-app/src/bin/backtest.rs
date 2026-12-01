@@ -50,7 +50,8 @@ use chrono::{DateTime, Utc};
 use ibapi::contracts::Contract;
 use serde::Deserialize;
 
-use trading_app::backtester::{BacktestConfig, BacktestMode, BacktestPeriod, CommissionModel};
+use trading_app::backtester::config::{BacktestConfig, BacktestMode, BacktestPeriod};
+use trading_app::backtester::helpers::fill_model::CommissionModel;
 use trading_app::contract::build_contract_from_stock;
 use trading_app::strategy::{ContractEntry, StrategySpec};
 
@@ -221,11 +222,8 @@ async fn main() -> Result<(), String> {
     // (each strategy universe-filters foreign bars internally) — any mode,
     // any strategy set. Otherwise fall through to the legacy per-strategy
     // loop below.
-    let active: Vec<(&String, &StrategySpec)> = file
-        .strategies
-        .iter()
-        .filter(|(_, s)| s.active)
-        .collect();
+    let active: Vec<(&String, &StrategySpec)> =
+        file.strategies.iter().filter(|(_, s)| s.active).collect();
     if multi_run && !active.is_empty() {
         let strategies: HashMap<String, StrategySpec> = active
             .iter()

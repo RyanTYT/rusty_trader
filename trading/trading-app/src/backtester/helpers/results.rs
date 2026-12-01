@@ -5,14 +5,11 @@
 //! (not annualized — annualization depends on bar frequency, which varies),
 //! trade count, and per-trade realized P&L / win rate via avg-cost tracking.
 //!
-//! [`BacktestResults::compute`] reads transactions from the DB (the realistic
-//! mode). [`BacktestResults::compute_in_memory`] reads them from the
-//! [`Account`] (the fast in-memory mode — no DB I/O, used by the sweep).
+//! [`BacktestResults::compute`] reads transactions through the CRUD layer, so
+//! the memory lane (an installed session) and the Postgres lane share one
+//! path.
 
-pub use crate::backtester::helpers::equity::{
-    compute_snapshot, compute_snapshot_from_positions, EquityCurve, EquitySnapshot,
-};
-use crate::backtester::helpers::equity::EquityCurve as _;
+pub use crate::backtester::helpers::equity::{EquityCurve, EquitySnapshot};
 use crate::database::tables::DbTables;
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,12 +20,7 @@ use serde::Serialize;
 
 use crate::database::crud::CRUDTrait;
 use crate::database::models::AssetType;
-use crate::database::models_crud::transactions::transactions::{
-    TransactionsCRUD, TransactionsFullKeys,
-};
-
-use crate::backtester::client::accounts::Account;
-
+use crate::database::models_crud::transactions::transactions::TransactionsFullKeys;
 
 /// One completed backtest, serialized to `backtest_results_{name}.json`.
 ///
@@ -79,13 +71,12 @@ pub struct EquityPoint {
 }
 
 impl BacktestResults {
-    /// Compute from the DB (the realistic mode — reads all stock transactions
-    /// the backtest wrote to the test-db).
+    /// Compute one strategy's metrics from its transactions and equity curve.
     ///
-    /// Reads the whole `trading.stock_transactions` table, not just this
-    /// strategy's rows, so it assumes the test DB is clean (or that only one
-    /// run is being reported). Option transactions are ignored, as are
-    /// `FX:<base>/<quote>` funding conversions (cash movement, not trades).
+    /// Reads `trading.stock_transactions` through the CRUD layer, so the
+    /// memory lane answers from the installed session's account and the
+    /// Postgres lane answers from SQL — same function, same filtering.
+    /// `FX:<base>/<quote>` funding conversions are cash movement, not trades.
     /// `bar_interval` is the run's actual bar width and drives Sharpe/Sortino
     /// annualization.
     ///
@@ -97,6 +88,7 @@ impl BacktestResults {
         equity: &EquityCurve,
         starting_capital: f64,
         bar_interval: Duration,
+        strategy: &str,
     ) -> Result<Self, String> {
         let mut db = crate::database::db::DbDirect::connect(&pool);
         let mut tx_crud = db.transactions(&AssetType::Stock);
@@ -107,16 +99,18 @@ impl BacktestResults {
         let tuples: Vec<(&str, &str, &str, f64, f64, f64)> = transactions
             .iter()
             .filter_map(|t| match t {
-                // Currency funding conversions are `FX:<base>/<quote>` rows:
-                // cash movement, not instrument trades.
-                TransactionsFullKeys::Stock(s) if !s.stock.starts_with("FX:") => Some((
-                    s.stock.as_str(),
-                    s.primary_exchange.as_str(),
-                    s.currency.as_str(),
-                    s.quantity,
-                    s.price,
-                    s.fees.to_f64().unwrap_or(0.0),
-                )),
+                TransactionsFullKeys::Stock(s)
+                    if s.strategy == strategy && !s.stock.starts_with("FX:") =>
+                {
+                    Some((
+                        s.stock.as_str(),
+                        s.primary_exchange.as_str(),
+                        s.currency.as_str(),
+                        s.quantity,
+                        s.price,
+                        s.fees.to_f64().unwrap_or(0.0),
+                    ))
+                }
                 _ => None,
             })
             .collect();
@@ -129,47 +123,6 @@ impl BacktestResults {
             per_trade_pnl,
             bar_interval,
         ))
-    }
-
-    /// Compute from the in-memory state (the fast mode — no DB I/O; reads
-    /// transactions from the [`Account`]). Used by the sweep runner.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the state's transaction lock was poisoned by a panicking
-    /// writer.
-    pub fn compute_in_memory(
-        equity: &EquityCurve,
-        state: &Account,
-        starting_capital: f64,
-        bar_interval: Duration,
-    ) -> Self {
-        let txns = state
-            .transactions
-            .read()
-            .expect("Account transactions poisoned");
-        let tuples: Vec<(&str, &str, &str, f64, f64, f64)> = txns
-            .iter()
-            .map(|t| {
-                (
-                    t.stock.as_str(),
-                    t.primary_exchange.as_str(),
-                    t.currency.as_str(),
-                    t.quantity,
-                    t.price,
-                    t.fees,
-                )
-            })
-            .collect();
-        let num_trades = tuples.len();
-        let per_trade_pnl = realized_per_trade_pnl(&tuples);
-        Self::build(
-            equity,
-            starting_capital,
-            num_trades,
-            per_trade_pnl,
-            bar_interval,
-        )
     }
 
     /// Common metrics builder — shared by `compute` (DB) + `compute_in_memory`.
@@ -381,4 +334,3 @@ fn realized_per_trade_pnl(transactions: &[(&str, &str, &str, f64, f64, f64)]) ->
     }
     pnls
 }
-
