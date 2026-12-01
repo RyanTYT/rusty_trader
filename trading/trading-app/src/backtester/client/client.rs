@@ -79,6 +79,8 @@ struct PendingFill {
     order: Order,
     /// Own printed bars still to wait before the first fill decision.
     bars_remaining: u64,
+    /// The slot the order was booked in; the booking bar never decides a fill.
+    booked_at: DateTime<Utc>,
     /// The order's fill policy; kept so stateful models survive re-evaluation.
     model: Box<dyn FillModel>,
 }
@@ -114,6 +116,7 @@ pub struct BacktestClient {
     dataset: HistoricalData,
     /// The current slot's bars by instrument.
     latest: RefCell<HashMap<HashContract<'static>, Arc<HistoricalDataFullKeys>>>,
+    closes: RefCell<HashMap<HashContract<'static>, f64>>,
     /// FX rates to SGD, fixed defaults overridden by replayed forex bars.
     fx: RefCell<HashMap<(String, String), f64>>,
     /// Monotonic order id, starting at 1.
@@ -151,6 +154,7 @@ impl BacktestClient {
             config,
             dataset,
             latest: RefCell::new(HashMap::new()),
+            closes: RefCell::new(HashMap::new()),
             fx: RefCell::new(default_fx_map()),
             next_order_id: Cell::new(1),
             pending: RefCell::new(Vec::new()),
@@ -208,8 +212,15 @@ impl BacktestClient {
         }
         {
             let mut latest = self.latest.borrow_mut();
+            latest.clear();
+            let mut closes = self.closes.borrow_mut();
             for bar in slot.iter().flatten() {
-                latest.insert(HashContract::new(contract_for(bar)), Arc::new(bar.clone()));
+                let key = HashContract::new(contract_for(bar));
+                latest.insert(key.clone(), Arc::new(bar.clone()));
+                let close = bar.get_price();
+                if close != 0.0 && close != -1.0 {
+                    closes.insert(key, close);
+                }
             }
         }
         self.refresh_fx(&slot);
@@ -236,7 +247,7 @@ impl BacktestClient {
                 let Some(bar) = latest.get(&HashContract::borrowed(&pf.contract)).cloned() else {
                     return true; // no own bar this slot — doesn't count
                 };
-                if bar.get_time() != now {
+                if bar.get_time() != now || bar.get_time() <= pf.booked_at {
                     return true;
                 }
                 if let Some(start) = active_time(&pf.order.active_start_time) {
@@ -324,7 +335,6 @@ impl BacktestClient {
             && bar.is_none()
             && contract.security_type == SecurityType::ForexPair
             && !self.is_fx_strategy(&strat)
-            && self.config.fill_lag_bars == 0
             && self.parent_allows(&order)
         {
             match self.price(&contract) {
@@ -379,11 +389,8 @@ impl BacktestClient {
 
     /// The resolved price for `contract`: the slot close, else the FX table.
     pub fn price(&self, contract: &Contract) -> Result<f64, String> {
-        if let Some(bar) = self.latest.borrow().get(&HashContract::borrowed(contract)) {
-            let close = bar.get_price();
-            if close != 0.0 && close != -1.0 {
-                return Ok(close);
-            }
+        if let Some(&close) = self.closes.borrow().get(&HashContract::borrowed(contract)) {
+            return Ok(close);
         }
         if let Some(rate) = self.fx_rate(contract) {
             return Ok(rate);
@@ -409,7 +416,8 @@ impl BacktestClient {
             order_id,
             contract: contract.clone(),
             order: order.clone(),
-            bars_remaining: max(self.config.fill_lag_bars, 0) as u64,
+            bars_remaining: self.config.fill_lag_bars,
+            booked_at: self.now().unwrap_or_else(Utc::now),
             model,
         });
     }
