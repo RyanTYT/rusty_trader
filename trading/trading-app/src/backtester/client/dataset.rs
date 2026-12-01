@@ -228,7 +228,7 @@ impl HistoricalData {
         Arc::new(result)
     }
 
-    pub(crate) fn grid(&self) -> Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>> {
+    pub fn grid(&self) -> Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>> {
         self.grid.clone()
     }
 
@@ -316,6 +316,16 @@ impl HistoricalData {
 
     /// Position the cursor at `index` (post-warm-up split).
     pub fn seek(&self, index: usize) {
+        self.cursor.store(index, Ordering::SeqCst);
+    }
+
+    /// Positions the cursor at the first slot carrying a bar after `time`.
+    pub fn seek_from(&self, time: DateTime<Utc>) {
+        let index = self
+            .grid
+            .iter()
+            .position(|slot| slot.iter().flatten().any(|bar| bar.get_time() >= time))
+            .unwrap_or(self.grid.len());
         self.cursor.store(index, Ordering::SeqCst);
     }
 
@@ -510,7 +520,13 @@ fn key(pk: &HistoricalDataPrimaryKeysWoTime) -> String {
         }
         HistoricalDataPrimaryKeysWoTime::Options(k) => format!(
             "O|{}|{}|{}|{}|{:?}|{}|{:?}",
-            k.stock, k.primary_exchange, k.currency, k.expiry, k.strike, k.multiplier, k.option_type
+            k.stock,
+            k.primary_exchange,
+            k.currency,
+            k.expiry,
+            k.strike,
+            k.multiplier,
+            k.option_type
         ),
         HistoricalDataPrimaryKeysWoTime::Forex(k) => format!("F|{}", k.pair),
     }
@@ -523,7 +539,13 @@ fn bar_key(bar: &HistoricalDataFullKeys) -> String {
         }
         HistoricalDataFullKeys::Options(v) => format!(
             "O|{}|{}|{}|{}|{:?}|{}|{:?}",
-            v.stock, v.primary_exchange, v.currency, v.expiry, v.strike, v.multiplier, v.option_type
+            v.stock,
+            v.primary_exchange,
+            v.currency,
+            v.expiry,
+            v.strike,
+            v.multiplier,
+            v.option_type
         ),
         HistoricalDataFullKeys::Forex(v) => format!("F|{}", v.pair),
     }

@@ -126,6 +126,8 @@ pub struct BacktestClient {
     oca: RefCell<OcaBook>,
     /// Order ids that have filled, for parent/child eligibility.
     filled: RefCell<HashSet<i32>>,
+    /// Fills settled since the last drain, in settlement order.
+    settled: RefCell<Vec<FillRecord>>,
     /// Registered strategy details by name.
     details: RefCell<HashMap<String, StrategyDetails>>,
     /// The run's per-strategy accounts.
@@ -158,6 +160,7 @@ impl BacktestClient {
                 ..Default::default()
             }),
             filled: RefCell::new(HashSet::new()),
+            settled: RefCell::new(Vec::new()),
             details: RefCell::new(HashMap::new()),
             accounts: Accounts::new(),
             order_store,
@@ -175,6 +178,7 @@ impl BacktestClient {
     }
 
     /// The run's bars and clock.
+
     pub fn dataset(&self) -> &HistoricalData {
         &self.dataset
     }
@@ -212,7 +216,8 @@ impl BacktestClient {
         Some(slot)
     }
 
-    /// Settles every parked order the slot's bars decide, returning the fills.
+    /// Settles every parked order the slot's bars decide, returning every fill
+    /// settled since the last drain (parked and immediate, in settlement order).
     ///
     /// Fills are decided against the slot's own bars only: a contract without
     /// a bar at the current clock neither advances its lag nor fills. OCA
@@ -274,17 +279,11 @@ impl BacktestClient {
             self.cancel_order(order_id);
         }
 
-        let mut records = Vec::with_capacity(decided.len());
         for (order_id, contract, order, qty, price, time) in decided {
-            let strat = strategy_name(&order.order_ref).to_string();
-            let execution = self.settle_fill(order_id, &contract, &order, qty, price, time);
+            self.settle_fill(order_id, &contract, &order, qty, price, time);
             self.drop_oca_siblings(order_id);
-            records.push(FillRecord {
-                strategy: strat,
-                execution,
-            });
         }
-        records
+        std::mem::take(&mut *self.settled.borrow_mut())
     }
 
     /// Books an order, filling it now when the slot allows, else parking it.
@@ -380,11 +379,7 @@ impl BacktestClient {
 
     /// The resolved price for `contract`: the slot close, else the FX table.
     pub fn price(&self, contract: &Contract) -> Result<f64, String> {
-        if let Some(bar) = self
-            .latest
-            .borrow()
-            .get(&HashContract::borrowed(contract))
-        {
+        if let Some(bar) = self.latest.borrow().get(&HashContract::borrowed(contract)) {
             let close = bar.get_price();
             if close != 0.0 && close != -1.0 {
                 return Ok(close);
@@ -455,28 +450,20 @@ impl BacktestClient {
             );
             execution.execution.perm_id = order_id;
             let mut db = DbDirect::connect(&pool);
-            if let Err(e) = apply_execution(
-                &mut db,
-                &strat_owned,
-                &execution,
-                time,
-                fees_decimal,
-                false,
-            )
-            .await
+            if let Err(e) =
+                apply_execution(&mut db, &strat_owned, &execution, time, fees_decimal, false).await
             {
                 tracing::error!("BacktestClient: apply execution failed: {e:?}");
             }
             // The replay charges commission in cash, as the in-memory lane does.
             if fees_decimal != Decimal::ZERO {
                 let currency = contract_owned.currency.to_string();
-                let pk =
-                    CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
-                        strategy: strat_owned.clone(),
-                        stock: format!("CASH:{currency}"),
-                        primary_exchange: String::new(),
-                        currency: currency.clone(),
-                    });
+                let pk = CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
+                    strategy: strat_owned.clone(),
+                    stock: format!("CASH:{currency}"),
+                    primary_exchange: String::new(),
+                    currency: currency.clone(),
+                });
                 let uk = CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
                     quantity: Some(-fees),
                     avg_price: Some(0.0),
@@ -506,6 +493,10 @@ impl BacktestClient {
             fees_decimal,
             strat,
         );
+        self.settled.borrow_mut().push(FillRecord {
+            strategy: strat,
+            execution: execution.clone(),
+        });
         execution
     }
 
@@ -525,7 +516,11 @@ impl BacktestClient {
         let fees = forex_commission((fill_qty * fill_price).abs());
         let fees_decimal = Decimal::from_f64(fees).unwrap_or(Decimal::ZERO);
         // IBKR bills the conversion in the account's base currency (SGD).
-        let fees_sgd = if quote == "SGD" { fees } else { fees / fill_price };
+        let fees_sgd = if quote == "SGD" {
+            fees
+        } else {
+            fees / fill_price
+        };
         let counter_qty = -(fill_qty * fill_price);
         let base_delta = fill_qty - fees_sgd;
         let pool = self.pool.clone();
@@ -597,6 +592,10 @@ impl BacktestClient {
             strat,
         );
         self.release_backed_up_orders(&strat, &quote);
+        self.settled.borrow_mut().push(FillRecord {
+            strategy: strat,
+            execution: execution.clone(),
+        });
         execution
     }
 
@@ -612,7 +611,9 @@ impl BacktestClient {
             currency: currency.to_string(),
         });
         let mut db = DbDirect::connect(&self.pool);
-        let budget = match self.handle.block_on(db.current_positions(&AssetType::Stock).read(&pk))
+        let budget = match self
+            .handle
+            .block_on(db.current_positions(&AssetType::Stock).read(&pk))
         {
             Ok(Some(row)) => row.get_qty(),
             Ok(None) => return,
@@ -685,12 +686,7 @@ impl BacktestClient {
 
     /// Drops the OCA siblings a fill cancels, keeping the group's parent.
     fn drop_oca_siblings(&self, filled: i32) {
-        let group = self
-            .oca
-            .borrow_mut()
-            .group_of
-            .remove(&filled)
-            .unwrap_or(0);
+        let group = self.oca.borrow_mut().group_of.remove(&filled).unwrap_or(0);
         if group == 0 {
             return;
         }
