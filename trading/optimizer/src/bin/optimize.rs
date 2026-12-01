@@ -48,12 +48,10 @@ use optimizer::{
     report::RobustnessReport,
     runner::run::{OptResult, WalkForwardResult, run_optimization, run_walk_forward},
 };
+use trading_app::backtester::client::dataset::HistoricalData;
+use trading_app::database::models::AssetType;
 use trading_app::{
-    backtester::oracle::data_loader::{load_market_data, refresh_continuous_aggregate},
-    database::models::AssetType,
-};
-use trading_app::{
-    backtester::{BacktestConfig, BacktestMode, BacktestPeriod},
+    backtester::config::{BacktestConfig, BacktestMode, BacktestPeriod},
     contract::build_contract_from_stock,
 };
 
@@ -357,35 +355,17 @@ async fn main() -> Result<(), String> {
                 .collect::<Vec<Contract>>(),
         );
 
-    // 3. Populate the DB for the full period — IF NECESSARY. If the bars are
-    //    already loaded, skip the IBKR/Alpaca fetch + just refresh the
-    //    continuous aggregate (daily_ohlcv / daily_volatility). This makes
-    //    re-runs fast (no re-fetching) while ensuring the aggregates are fresh.
-    let bars_per_contract = trading_app::backtester::methods::load_bars(&base_config, &pool, 0)
-        .await
-        .map_err(|e| format!("load_bars check: {e}"))?;
-    let has_empty_bars = bars_per_contract.iter().any(|bars| bars.is_empty());
-    if !has_empty_bars {
-        tracing::info!(
-            "Data already loaded for [{}, {}] — refreshing the continuous aggregate.",
-            start,
-            end
-        );
-        refresh_continuous_aggregate(&pool, start, end).await;
-    } else {
-        tracing::info!(
-            "Data not loaded for [{}, {}] — populating via IBKR/Alpaca (with_gateway_retry internally).",
-            start,
-            end
-        );
-        load_market_data(
-            &base_config.subscribed_contracts,
-            start,
-            end,
-            &pool,
-            &handle,
-        )
-        .await?;
+    // 3. The replay reads the bars straight out of the database — refuse to
+    //    start on a contract with no rows in the window.
+    let probe = HistoricalData::load(&pool, &base_config, 0).await?;
+    let grid = probe.grid();
+    let missing = (0..base_config.subscribed_contracts.len())
+        .filter(|&i| grid.iter().all(|slot| slot.get(i).is_none_or(Option::is_none)))
+        .count();
+    if missing > 0 {
+        return Err(format!(
+            "{missing} contract(s) have no bars for [{start}, {end}] — load market data first"
+        ));
     }
 
     // 4. Build the validation scheme + split the period (GLOBAL — shared across all strategies).

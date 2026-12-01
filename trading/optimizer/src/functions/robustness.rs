@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use trading_app::backtester::BacktestResults;
+use trading_app::backtester::helpers::results::BacktestResults;
 
 use crate::config::param_spec::{Distribution, ParamSpec};
 

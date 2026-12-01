@@ -23,9 +23,10 @@ use rayon::prelude::*;
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
-use trading_app::backtester::methods::{load_bars, transpose};
+use trading_app::backtester::client::dataset::HistoricalData;
 use trading_app::backtester::{SweepResult, run_one};
-use trading_app::backtester::{BacktestConfig, BacktestPeriod, BacktestResults};
+use trading_app::backtester::config::{BacktestConfig, BacktestPeriod};
+use trading_app::backtester::helpers::results::BacktestResults;
 use trading_app::strategy::strategy::StrategyExecutor;
 use trading_app::contract::get_local_symbol;
 
@@ -78,7 +79,7 @@ pub async fn run_optimization(
         }).collect(),
         benchmark: None,
     };
-    let max_strategy = trading_app::strategy::construct_strategy(
+    let max_strategy = trading_app::strategy::strategy::StrategyEnum::from_spec(
         &cfg.strategy_name,
         &max_spec,
         pool.clone(),
@@ -86,9 +87,9 @@ pub async fn run_optimization(
     )
     .ok_or_else(|| format!("Unknown strategy '{}' for warmup sizing", cfg.strategy_name))?;
     let warmup_bars = max_strategy.warmup_bars_required();
-    let bars = Arc::new(transpose(
-        load_bars(&cfg.base_config, &pool, warmup_bars).await?,
-    ));
+    let bars = HistoricalData::load(&pool, &cfg.base_config, warmup_bars)
+        .await?
+        .grid();
 
     // 2. Sequential loop: pull batches, run in parallel, score by phase-1.
     let mut history: Vec<EvalResult> = Vec::new();
@@ -189,18 +190,20 @@ pub async fn run_optimization(
                 }).collect(),
                 benchmark: None,
             };
-            let best_strategy = trading_app::strategy::construct_strategy(
+            let best_strategy = trading_app::strategy::strategy::StrategyEnum::from_spec(
                 &cfg.strategy_name,
                 &best_spec,
                 pool.clone(),
                 handle.clone(),
             )
             .ok_or_else(|| format!("Unknown strategy '{}' for OOS warmup", cfg.strategy_name))?;
-            let oos_bars = Arc::new(
-                transpose(
-                    load_bars(&oos_config, &pool, best_strategy.warmup_bars_required()).await?,
-                )
-            );
+            let oos_bars = HistoricalData::load(
+                &pool,
+                &oos_config,
+                best_strategy.warmup_bars_required(),
+            )
+            .await?
+            .grid();
             let mut oos_results_res = None;
             rayon::scope(|s| {
                 s.spawn(|_| {
