@@ -56,7 +56,7 @@ pub trait GetStrategyValue {
     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync>
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
     GetStrategyValue for Consolidator<B, S>
 {
     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String> {
@@ -157,7 +157,7 @@ impl ValuationPosition {
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync>
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
     Consolidator<B, S>
 {
     /// Live valuation body: reads the strategy's positions, then prices them.
@@ -296,7 +296,7 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync>
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
     Consolidator<B, S>
 {
     /// Valuates the **whole fund** (all strategies' grouped positions) in SGD.

@@ -17,14 +17,17 @@
 //! -> Result<i32, String>`.
 
 use crate::database::tables::DbTables;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::Duration,
+};
 
 use ibapi::orders::{Action, order_builder::market_order};
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use crate::{
-    broker::{data_broker::DataBroker, order_router::OrderRouter},
     contract::build_contract_from_stock,
     database::{
         models::{AssetType, CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys},
@@ -39,7 +42,7 @@ use crate::{
         traits::{historical_data_supplier::PriceSupplier, strategy_value::GetStrategyValue},
     },
     schedule::contract_scheduler::ContractScheduler,
-    strategy::strategy::{StrategyBroker, StrategyFund},
+    strategy::strategy::{StrategyBrokerCore, StrategyFund},
 };
 
 /// The unallocated bucket: never in the roster, accepts any currency.
@@ -145,8 +148,8 @@ pub fn fund_strategies<R, B, S>(
     pool: PgPool,
 ) -> Result<FundingSummary, String>
 where
-    R: OrderRouter + Send + Sync + 'static,
-    B: DataBroker,
+    R: crate::execution::order_engine::LocalOrderBroker,
+    B: crate::broker::data_broker::SharedBroker,
     S: ContractScheduler + Send + Sync,
 {
     // ── Snapshot ────────────────────────────────────────────────────────
@@ -559,7 +562,7 @@ fn write_cash<B, S>(
     quantity: f64,
 ) -> Result<(), String>
 where
-    B: DataBroker,
+    B: crate::broker::data_broker::SharedBroker,
     S: ContractScheduler + Send + Sync,
 {
     if quantity.abs() <= EPS {
