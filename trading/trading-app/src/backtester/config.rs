@@ -119,7 +119,7 @@ pub struct BacktestConfig {
     pub output_path: String,
     /// Per-strategy specs, keyed by strategy name (the JSON key in
     /// `backtest.json`). The binary filters to `active` strategies and
-    /// constructs each via `construct_strategy(name, &spec, …)`. Strategies
+    /// constructs each via `StrategyEnum::from_spec(name, &spec, …)`. Strategies
     /// read their params from `spec.params` (cfg-gated; fall back to
     /// hardcoded defaults for unset keys).
     pub strategies: HashMap<String, StrategySpec>,
