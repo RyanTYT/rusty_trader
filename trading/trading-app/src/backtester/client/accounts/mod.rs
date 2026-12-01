@@ -28,9 +28,7 @@ pub use current_positions::{
     MemCurrentPositions, MemOptionCurrentPositions, MemStockCurrentPositions,
 };
 pub use open_orders::{MemOpenOrders, MemOptionOpenOrders, MemStockOpenOrders};
-pub use target_positions::{
-    MemOptionTargetPositions, MemStockTargetPositions, MemTargetPositions,
-};
+pub use target_positions::{MemOptionTargetPositions, MemStockTargetPositions, MemTargetPositions};
 pub use transactions::{MemOptionTransactions, MemStockTransactions, MemTransactions};
 
 /// Position key: `(stock, primary_exchange, currency)`.
@@ -66,7 +64,8 @@ impl Accounts {
         Self(Arc::new(RwLock::new(HashMap::new())))
     }
 
-    /// Rebuilds the registry with one account per `(strategy, cash)` seed.
+    /// Rebuilds the registry with one account per `(strategy, cash)` seed; a
+    /// zero seed opens an account with no rows.
     pub fn with(seeds: &[(String, f64)], at: chrono::DateTime<chrono::Utc>) -> Self {
         let accounts = Self::new();
         accounts.replace(seeds, at);
@@ -81,24 +80,26 @@ impl Accounts {
     ) -> Vec<Arc<Account>> {
         let mut map = HashMap::new();
         for (strategy_name, cash) in seeds {
-            let cash_row = CurrentStockPositionsFullKeys {
-                stock: "CASH:SGD".to_string(),
-                primary_exchange: String::new(),
-                currency: "SGD".to_string(),
-                strategy: strategy_name.clone(),
-                quantity: *cash,
-                avg_price: 1.0,
-                last_updated: at,
-            };
             let mut current_positions = HashMap::new();
-            current_positions.insert(
-                (
-                    cash_row.stock.clone(),
-                    cash_row.primary_exchange.clone(),
-                    cash_row.currency.clone(),
-                ),
-                cash_row,
-            );
+            if *cash != 0.0 {
+                let cash_row = CurrentStockPositionsFullKeys {
+                    stock: "CASH:SGD".to_string(),
+                    primary_exchange: String::new(),
+                    currency: "SGD".to_string(),
+                    strategy: strategy_name.clone(),
+                    quantity: *cash,
+                    avg_price: 1.0,
+                    last_updated: at,
+                };
+                current_positions.insert(
+                    (
+                        cash_row.stock.clone(),
+                        cash_row.primary_exchange.clone(),
+                        cash_row.currency.clone(),
+                    ),
+                    cash_row,
+                );
+            }
             map.insert(
                 strategy_name.clone(),
                 Arc::new(Account {
@@ -238,14 +239,26 @@ macro_rules! implement_mem_crud {
         row_key = $row_key:expr,
         pk_key = $pk_key:expr,
         pk_strategy = $pk_strategy:expr,
+        make = $make:expr,
         apply = $apply:expr $(,)?
     ) => {
         impl $crate::backtester::client::accounts::$handle {
-            pub(crate) fn account(&self, strategy: &str) -> Result<std::sync::Arc<$crate::backtester::client::accounts::Account>, $crate::database::db::DbError> {
-                self.0.read(strategy).map_err($crate::database::db::DbError::InMemory)
+            pub(crate) fn account(
+                &self,
+                strategy: &str,
+            ) -> Result<
+                std::sync::Arc<$crate::backtester::client::accounts::Account>,
+                $crate::database::db::DbError,
+            > {
+                self.0
+                    .read(strategy)
+                    .map_err($crate::database::db::DbError::InMemory)
             }
 
-            pub(crate) async fn create(&mut self, row: &$full) -> Result<(), $crate::database::db::DbError> {
+            pub(crate) async fn create(
+                &mut self,
+                row: &$full,
+            ) -> Result<(), $crate::database::db::DbError> {
                 let account = self.account(&row.strategy)?;
                 let mut table = account.$table.write().expect("account table poisoned");
                 let key = ($row_key)(row);
@@ -259,7 +272,10 @@ macro_rules! implement_mem_crud {
                 Ok(())
             }
 
-            pub(crate) async fn create_or_ignore(&mut self, row: &$full) -> Result<(), $crate::database::db::DbError> {
+            pub(crate) async fn create_or_ignore(
+                &mut self,
+                row: &$full,
+            ) -> Result<(), $crate::database::db::DbError> {
                 let account = self.account(&row.strategy)?;
                 let mut table = account.$table.write().expect("account table poisoned");
                 let key = ($row_key)(row);
@@ -267,16 +283,26 @@ macro_rules! implement_mem_crud {
                 Ok(())
             }
 
-            pub(crate) async fn create_or_update(&mut self, pk: &$pk, uk: &$uk) -> Result<(), $crate::database::db::DbError> {
-                match self.update(pk, uk).await? {
-                    1 => Ok(()),
-                    _ => Err($crate::database::db::DbError::InMemory(
-                        "create_or_update: no row to update".to_string(),
-                    )),
+            pub(crate) async fn create_or_update(
+                &mut self,
+                pk: &$pk,
+                uk: &$uk,
+            ) -> Result<(), $crate::database::db::DbError> {
+                if self.update(pk, uk).await? == 1 {
+                    return Ok(());
                 }
+                let row = ($make)(pk, uk);
+                let key = ($row_key)(&row);
+                let account = self.account(&row.strategy)?;
+                let mut table = account.$table.write().expect("account table poisoned");
+                table.insert(key, row);
+                Ok(())
             }
 
-            pub(crate) async fn read(&mut self, pk: &$pk) -> Result<Option<$full>, $crate::database::db::DbError> {
+            pub(crate) async fn read(
+                &mut self,
+                pk: &$pk,
+            ) -> Result<Option<$full>, $crate::database::db::DbError> {
                 let key = ($pk_key)(pk);
                 if let Some(strategy) = ($pk_strategy)(pk) {
                     let account = self.account(&strategy)?;
@@ -292,11 +318,16 @@ macro_rules! implement_mem_crud {
                 Ok(None)
             }
 
-            pub(crate) async fn read_for_update(&mut self, pk: &$pk) -> Result<Option<$full>, $crate::database::db::DbError> {
+            pub(crate) async fn read_for_update(
+                &mut self,
+                pk: &$pk,
+            ) -> Result<Option<$full>, $crate::database::db::DbError> {
                 self.read(pk).await
             }
 
-            pub(crate) async fn read_all(&mut self) -> Result<Vec<$full>, $crate::database::db::DbError> {
+            pub(crate) async fn read_all(
+                &mut self,
+            ) -> Result<Vec<$full>, $crate::database::db::DbError> {
                 let mut rows = Vec::new();
                 for (_, account) in self.0.snapshot() {
                     let table = account.$table.read().expect("account table poisoned");
@@ -305,11 +336,20 @@ macro_rules! implement_mem_crud {
                 Ok(rows)
             }
 
-            pub(crate) async fn update(&mut self, pk: &$pk, uk: &$uk) -> Result<u64, $crate::database::db::DbError> {
+            pub(crate) async fn update(
+                &mut self,
+                pk: &$pk,
+                uk: &$uk,
+            ) -> Result<u64, $crate::database::db::DbError> {
                 let key = ($pk_key)(pk);
                 let strategies: Vec<String> = match ($pk_strategy)(pk) {
                     Some(strategy) => vec![strategy],
-                    None => self.0.snapshot().into_iter().map(|(name, _)| name).collect(),
+                    None => self
+                        .0
+                        .snapshot()
+                        .into_iter()
+                        .map(|(name, _)| name)
+                        .collect(),
                 };
                 for strategy in strategies {
                     let account = self.account(&strategy)?;
@@ -322,11 +362,19 @@ macro_rules! implement_mem_crud {
                 Ok(0)
             }
 
-            pub(crate) async fn delete(&mut self, pk: &$pk) -> Result<(), $crate::database::db::DbError> {
+            pub(crate) async fn delete(
+                &mut self,
+                pk: &$pk,
+            ) -> Result<(), $crate::database::db::DbError> {
                 let key = ($pk_key)(pk);
                 let strategies: Vec<String> = match ($pk_strategy)(pk) {
                     Some(strategy) => vec![strategy],
-                    None => self.0.snapshot().into_iter().map(|(name, _)| name).collect(),
+                    None => self
+                        .0
+                        .snapshot()
+                        .into_iter()
+                        .map(|(name, _)| name)
+                        .collect(),
                 };
                 for strategy in strategies {
                     let account = self.account(&strategy)?;
@@ -348,14 +396,26 @@ macro_rules! implement_mem_crud {
         $uk:ty,
         row_id = $row_id:expr,
         pk_id = $pk_id:expr,
+        make = $make:expr,
         apply = $apply:expr $(,)?
     ) => {
         impl $crate::backtester::client::accounts::$handle {
-            pub(crate) fn account(&self, strategy: &str) -> Result<std::sync::Arc<$crate::backtester::client::accounts::Account>, $crate::database::db::DbError> {
-                self.0.read(strategy).map_err($crate::database::db::DbError::InMemory)
+            pub(crate) fn account(
+                &self,
+                strategy: &str,
+            ) -> Result<
+                std::sync::Arc<$crate::backtester::client::accounts::Account>,
+                $crate::database::db::DbError,
+            > {
+                self.0
+                    .read(strategy)
+                    .map_err($crate::database::db::DbError::InMemory)
             }
 
-            pub(crate) async fn create(&mut self, row: &$full) -> Result<(), $crate::database::db::DbError> {
+            pub(crate) async fn create(
+                &mut self,
+                row: &$full,
+            ) -> Result<(), $crate::database::db::DbError> {
                 let account = self.account(&row.strategy)?;
                 let id = ($row_id)(row);
                 let mut table = account.$table.write().expect("account table poisoned");
@@ -368,7 +428,10 @@ macro_rules! implement_mem_crud {
                 Ok(())
             }
 
-            pub(crate) async fn create_or_ignore(&mut self, row: &$full) -> Result<(), $crate::database::db::DbError> {
+            pub(crate) async fn create_or_ignore(
+                &mut self,
+                row: &$full,
+            ) -> Result<(), $crate::database::db::DbError> {
                 let account = self.account(&row.strategy)?;
                 let id = ($row_id)(row);
                 let mut table = account.$table.write().expect("account table poisoned");
@@ -378,16 +441,25 @@ macro_rules! implement_mem_crud {
                 Ok(())
             }
 
-            pub(crate) async fn create_or_update(&mut self, pk: &$pk, uk: &$uk) -> Result<(), $crate::database::db::DbError> {
-                match self.update(pk, uk).await? {
-                    1 => Ok(()),
-                    _ => Err($crate::database::db::DbError::InMemory(
-                        "create_or_update: no row to update".to_string(),
-                    )),
+            pub(crate) async fn create_or_update(
+                &mut self,
+                pk: &$pk,
+                uk: &$uk,
+            ) -> Result<(), $crate::database::db::DbError> {
+                if self.update(pk, uk).await? == 1 {
+                    return Ok(());
                 }
+                let row = ($make)(pk, uk);
+                let account = self.account(&row.strategy)?;
+                let mut table = account.$table.write().expect("account table poisoned");
+                table.push_back(row);
+                Ok(())
             }
 
-            pub(crate) async fn read(&mut self, pk: &$pk) -> Result<Option<$full>, $crate::database::db::DbError> {
+            pub(crate) async fn read(
+                &mut self,
+                pk: &$pk,
+            ) -> Result<Option<$full>, $crate::database::db::DbError> {
                 let id = ($pk_id)(pk);
                 for (_, account) in self.0.snapshot() {
                     let table = account.$table.read().expect("account table poisoned");
@@ -398,11 +470,16 @@ macro_rules! implement_mem_crud {
                 Ok(None)
             }
 
-            pub(crate) async fn read_for_update(&mut self, pk: &$pk) -> Result<Option<$full>, $crate::database::db::DbError> {
+            pub(crate) async fn read_for_update(
+                &mut self,
+                pk: &$pk,
+            ) -> Result<Option<$full>, $crate::database::db::DbError> {
                 self.read(pk).await
             }
 
-            pub(crate) async fn read_all(&mut self) -> Result<Vec<$full>, $crate::database::db::DbError> {
+            pub(crate) async fn read_all(
+                &mut self,
+            ) -> Result<Vec<$full>, $crate::database::db::DbError> {
                 let mut rows = Vec::new();
                 for (_, account) in self.0.snapshot() {
                     let table = account.$table.read().expect("account table poisoned");
@@ -411,7 +488,11 @@ macro_rules! implement_mem_crud {
                 Ok(rows)
             }
 
-            pub(crate) async fn update(&mut self, pk: &$pk, uk: &$uk) -> Result<u64, $crate::database::db::DbError> {
+            pub(crate) async fn update(
+                &mut self,
+                pk: &$pk,
+                uk: &$uk,
+            ) -> Result<u64, $crate::database::db::DbError> {
                 let id = ($pk_id)(pk);
                 for (_, account) in self.0.snapshot() {
                     let mut table = account.$table.write().expect("account table poisoned");
@@ -423,7 +504,10 @@ macro_rules! implement_mem_crud {
                 Ok(0)
             }
 
-            pub(crate) async fn delete(&mut self, pk: &$pk) -> Result<(), $crate::database::db::DbError> {
+            pub(crate) async fn delete(
+                &mut self,
+                pk: &$pk,
+            ) -> Result<(), $crate::database::db::DbError> {
                 let id = ($pk_id)(pk);
                 for (_, account) in self.0.snapshot() {
                     let mut table = account.$table.write().expect("account table poisoned");

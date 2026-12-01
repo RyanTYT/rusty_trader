@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use crate::database::models::{
     OptionType, TargetOptionPositionsFullKeys, TargetOptionPositionsPrimaryKeys,
-    TargetOptionPositionsUpdateKeys, TargetStockPositionsFullKeys,
-    TargetStockPositionsPrimaryKeys, TargetStockPositionsUpdateKeys,
+    TargetOptionPositionsUpdateKeys, TargetStockPositionsFullKeys, TargetStockPositionsPrimaryKeys,
+    TargetStockPositionsUpdateKeys,
 };
 use crate::database::models_crud::target_positions::target_option_positions::TargetOptionPositionsQtyDiff;
 use crate::database::models_crud::target_positions::target_positions::{
@@ -199,21 +199,25 @@ impl TargetPositionsOps for MemTargetPositions {
                 .or_insert_with(|| (key.clone(), 0.0, 0.0, 0.0))
                 .3 = row.quantity;
         }
-        out.extend(options.into_iter().map(|(_, (key, target, avg_price, current))| {
-            TargetPositionsQtyDiff::Options(TargetOptionPositionsQtyDiff {
-                strategy: strategy.to_string(),
-                stock: key.0,
-                primary_exchange: key.1,
-                currency: key.2,
-                expiry: key.3,
-                strike: f64::from_bits(key.4),
-                multiplier: key.5,
-                option_type: key.6,
-                avg_price,
-                qty_diff: target - current,
-                current_qty: current,
-            })
-        }));
+        out.extend(
+            options
+                .into_iter()
+                .map(|(_, (key, target, avg_price, current))| {
+                    TargetPositionsQtyDiff::Options(TargetOptionPositionsQtyDiff {
+                        strategy: strategy.to_string(),
+                        stock: key.0,
+                        primary_exchange: key.1,
+                        currency: key.2,
+                        expiry: key.3,
+                        strike: f64::from_bits(key.4),
+                        multiplier: key.5,
+                        option_type: key.6,
+                        avg_price,
+                        qty_diff: target - current,
+                        current_qty: current,
+                    })
+                }),
+        );
         out.sort_by_key(diff_sort_key);
         Ok(out)
     }
@@ -236,7 +240,9 @@ impl TargetPositionsOps for MemTargetPositions {
 }
 
 /// Sort key spanning stock and option diff rows.
-fn diff_sort_key(row: &TargetPositionsQtyDiff) -> (String, String, String, u8, String, u64, String, u8) {
+fn diff_sort_key(
+    row: &TargetPositionsQtyDiff,
+) -> (String, String, String, u8, String, u64, String, u8) {
     match row {
         TargetPositionsQtyDiff::Stock(row) => (
             row.stock.clone(),
@@ -299,6 +305,16 @@ implement_mem_crud!(
         pk.currency.clone()
     ),
     pk_strategy = |pk: &TargetStockPositionsPrimaryKeys| Some(pk.strategy.clone()),
+    make = |pk: &TargetStockPositionsPrimaryKeys, uk: &TargetStockPositionsUpdateKeys| {
+        TargetStockPositionsFullKeys {
+            strategy: pk.strategy.clone(),
+            primary_exchange: pk.primary_exchange.clone(),
+            currency: pk.currency.clone(),
+            stock: pk.stock.clone(),
+            avg_price: uk.avg_price.unwrap_or(0.0),
+            quantity: uk.quantity.unwrap_or(0.0),
+        }
+    },
     apply = |row: &mut TargetStockPositionsFullKeys, uk: &TargetStockPositionsUpdateKeys| {
         if let Some(avg_price) = uk.avg_price {
             row.avg_price = avg_price;
@@ -336,6 +352,20 @@ implement_mem_crud!(
         pk.option_type.clone()
     ),
     pk_strategy = |pk: &TargetOptionPositionsPrimaryKeys| Some(pk.strategy.clone()),
+    make = |pk: &TargetOptionPositionsPrimaryKeys, uk: &TargetOptionPositionsUpdateKeys| {
+        TargetOptionPositionsFullKeys {
+            strategy: pk.strategy.clone(),
+            stock: pk.stock.clone(),
+            primary_exchange: pk.primary_exchange.clone(),
+            currency: pk.currency.clone(),
+            expiry: pk.expiry.clone(),
+            strike: pk.strike,
+            multiplier: pk.multiplier.clone(),
+            option_type: pk.option_type.clone(),
+            avg_price: uk.avg_price.unwrap_or(0.0),
+            quantity: uk.quantity.unwrap_or(0.0),
+        }
+    },
     apply = |row: &mut TargetOptionPositionsFullKeys, uk: &TargetOptionPositionsUpdateKeys| {
         if let Some(avg_price) = uk.avg_price {
             row.avg_price = avg_price;

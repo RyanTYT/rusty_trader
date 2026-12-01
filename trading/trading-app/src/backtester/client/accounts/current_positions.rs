@@ -137,7 +137,7 @@ impl CurrentPositionsOps for MemCurrentPositions {
                     quantity: Some(quantity),
                     avg_price,
                     last_updated,
-                },),
+                }),
             ) => {
                 let price = avg_price.unwrap_or(0.0);
                 let key = (stock.clone(), primary_exchange.clone(), currency.clone());
@@ -219,9 +219,7 @@ impl CurrentPositionsOps for MemCurrentPositions {
                 );
                 Ok(())
             }
-            _ => Err(
-                "update_positions_additive: in-memory rows require a quantity".to_string(),
-            ),
+            _ => Err("update_positions_additive: in-memory rows require a quantity".to_string()),
         }
     }
 }
@@ -289,7 +287,13 @@ fn grouped(
         }
     }
 
-    let mut out: Vec<(String, String, String, String, CurrentStockPositionsFullKeys)> = stock_groups
+    let mut out: Vec<(
+        String,
+        String,
+        String,
+        String,
+        CurrentStockPositionsFullKeys,
+    )> = stock_groups
         .into_iter()
         .map(|((strategy, stock, primary_exchange, currency), group)| {
             let row = CurrentStockPositionsFullKeys {
@@ -350,30 +354,33 @@ fn grouped(
         }
     }
 
-    let mut options: Vec<(String, (String, String, String, String, u64, String, u8), CurrentOptionPositionsFullKeys)> =
-        option_groups
-            .into_iter()
-            .map(|((strategy, key), group)| {
-                let row = CurrentOptionPositionsFullKeys {
-                    stock: key.0.clone(),
-                    primary_exchange: key.1.clone(),
-                    currency: key.2.clone(),
-                    strategy: group.strategy,
-                    expiry: key.3.clone(),
-                    strike: f64::from_bits(key.4),
-                    multiplier: key.5.clone(),
-                    option_type: key.6.clone(),
-                    quantity: group.quantity,
-                    avg_price: if group.quantity == 0.0 {
-                        0.0
-                    } else {
-                        group.notional / group.quantity
-                    },
-                    last_updated: group.last_updated,
-                };
-                (strategy, option_sort_key(&key), row)
-            })
-            .collect();
+    let mut options: Vec<(
+        String,
+        (String, String, String, String, u64, String, u8),
+        CurrentOptionPositionsFullKeys,
+    )> = option_groups
+        .into_iter()
+        .map(|((strategy, key), group)| {
+            let row = CurrentOptionPositionsFullKeys {
+                stock: key.0.clone(),
+                primary_exchange: key.1.clone(),
+                currency: key.2.clone(),
+                strategy: group.strategy,
+                expiry: key.3.clone(),
+                strike: f64::from_bits(key.4),
+                multiplier: key.5.clone(),
+                option_type: key.6.clone(),
+                quantity: group.quantity,
+                avg_price: if group.quantity == 0.0 {
+                    0.0
+                } else {
+                    group.notional / group.quantity
+                },
+                last_updated: group.last_updated,
+            };
+            (strategy, option_sort_key(&key), row)
+        })
+        .collect();
     rows.extend(
         options
             .into_iter()
@@ -405,29 +412,32 @@ fn option_key(
 }
 
 /// Sort key spanning stock and option rows of one strategy.
-fn position_sort_key(row: &CurrentPositionsFullKeys) -> (String, String, String, u8, String, u64, String, u8) {
-    let (stock, primary_exchange, currency, class, expiry, strike, multiplier, option_type) = match row {
-        CurrentPositionsFullKeys::Stock(row) => (
-            &row.stock,
-            &row.primary_exchange,
-            &row.currency,
-            0,
-            &String::new(),
-            0,
-            &String::new(),
-            0,
-        ),
-        CurrentPositionsFullKeys::Options(row) => (
-            &row.stock,
-            &row.primary_exchange,
-            &row.currency,
-            1,
-            &row.expiry,
-            row.strike.to_bits(),
-            &row.multiplier,
-            option_type_rank(&row.option_type),
-        ),
-    };
+fn position_sort_key(
+    row: &CurrentPositionsFullKeys,
+) -> (String, String, String, u8, String, u64, String, u8) {
+    let (stock, primary_exchange, currency, class, expiry, strike, multiplier, option_type) =
+        match row {
+            CurrentPositionsFullKeys::Stock(row) => (
+                &row.stock,
+                &row.primary_exchange,
+                &row.currency,
+                0,
+                &String::new(),
+                0,
+                &String::new(),
+                0,
+            ),
+            CurrentPositionsFullKeys::Options(row) => (
+                &row.stock,
+                &row.primary_exchange,
+                &row.currency,
+                1,
+                &row.expiry,
+                row.strike.to_bits(),
+                &row.multiplier,
+                option_type_rank(&row.option_type),
+            ),
+        };
     (
         stock.clone(),
         primary_exchange.clone(),
@@ -441,7 +451,9 @@ fn position_sort_key(row: &CurrentPositionsFullKeys) -> (String, String, String,
 }
 
 /// Sort key for grouped rows: strategy first, then [`position_sort_key`].
-fn grouped_sort_key(row: &CurrentPositionsFullKeys) -> (String, String, String, String, u8, String, u64, String, u8) {
+fn grouped_sort_key(
+    row: &CurrentPositionsFullKeys,
+) -> (String, String, String, String, u8, String, u64, String, u8) {
     let strategy = match row {
         CurrentPositionsFullKeys::Stock(row) => row.strategy.clone(),
         CurrentPositionsFullKeys::Options(row) => row.strategy.clone(),
@@ -501,6 +513,17 @@ implement_mem_crud!(
         pk.currency.clone()
     ),
     pk_strategy = |pk: &CurrentStockPositionsPrimaryKeys| Some(pk.strategy.clone()),
+    make = |pk: &CurrentStockPositionsPrimaryKeys, uk: &CurrentStockPositionsUpdateKeys| {
+        CurrentStockPositionsFullKeys {
+            stock: pk.stock.clone(),
+            primary_exchange: pk.primary_exchange.clone(),
+            currency: pk.currency.clone(),
+            strategy: pk.strategy.clone(),
+            quantity: uk.quantity.unwrap_or(0.0),
+            avg_price: uk.avg_price.unwrap_or(0.0),
+            last_updated: uk.last_updated.unwrap_or_else(chrono::Utc::now),
+        }
+    },
     apply = |row: &mut CurrentStockPositionsFullKeys, uk: &CurrentStockPositionsUpdateKeys| {
         if let Some(quantity) = uk.quantity {
             row.quantity = quantity;
@@ -541,6 +564,21 @@ implement_mem_crud!(
         pk.option_type.clone()
     ),
     pk_strategy = |pk: &CurrentOptionPositionsPrimaryKeys| Some(pk.strategy.clone()),
+    make = |pk: &CurrentOptionPositionsPrimaryKeys, uk: &CurrentOptionPositionsUpdateKeys| {
+        CurrentOptionPositionsFullKeys {
+            stock: pk.stock.clone(),
+            primary_exchange: pk.primary_exchange.clone(),
+            currency: pk.currency.clone(),
+            strategy: pk.strategy.clone(),
+            expiry: pk.expiry.clone(),
+            strike: pk.strike,
+            multiplier: pk.multiplier.clone(),
+            option_type: pk.option_type.clone(),
+            quantity: uk.quantity.unwrap_or(0.0),
+            avg_price: uk.avg_price.unwrap_or(0.0),
+            last_updated: uk.last_updated.unwrap_or_else(chrono::Utc::now),
+        }
+    },
     apply = |row: &mut CurrentOptionPositionsFullKeys, uk: &CurrentOptionPositionsUpdateKeys| {
         if let Some(quantity) = uk.quantity {
             row.quantity = quantity;

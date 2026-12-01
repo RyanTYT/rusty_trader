@@ -8,7 +8,7 @@
 
 use crate::database::models::{
     OpenOptionOrdersFullKeys, OpenOptionOrdersPrimaryKeys, OpenOptionOrdersUpdateKeys,
-    OpenStockOrdersFullKeys, OpenStockOrdersPrimaryKeys, OpenStockOrdersUpdateKeys,
+    OpenStockOrdersFullKeys, OpenStockOrdersPrimaryKeys, OpenStockOrdersUpdateKeys, OptionType,
 };
 use crate::database::models_crud::open_orders::open_orders::{OpenOrdersFullKeys, OpenOrdersOps};
 
@@ -64,7 +64,10 @@ impl OpenOrdersOps for MemOpenOrders {
     /// Deletes every working order of `strategy`, returning how many were held.
     async fn delete_orders_for_strat(&mut self, strategy: &str) -> Result<u64, String> {
         let account = self.0.read(strategy)?;
-        let mut stock = account.open_orders.write().expect("account orders poisoned");
+        let mut stock = account
+            .open_orders
+            .write()
+            .expect("account orders poisoned");
         let mut options = account
             .option_orders
             .write()
@@ -87,6 +90,21 @@ implement_mem_crud!(
     row_key = |row: &OpenStockOrdersFullKeys| (row.order_perm_id, row.order_id),
     pk_key = |pk: &OpenStockOrdersPrimaryKeys| (pk.order_perm_id, pk.order_id),
     pk_strategy = |_pk: &OpenStockOrdersPrimaryKeys| None::<String>,
+    make = |pk: &OpenStockOrdersPrimaryKeys, uk: &OpenStockOrdersUpdateKeys| {
+        OpenStockOrdersFullKeys {
+            order_perm_id: pk.order_perm_id,
+            order_id: pk.order_id,
+            strategy: uk.strategy.clone().unwrap_or_default(),
+            stock: uk.stock.clone().unwrap_or_default(),
+            primary_exchange: uk.primary_exchange.clone().unwrap_or_default(),
+            currency: uk.currency.clone().unwrap_or_default(),
+            time: uk.time.unwrap_or_else(chrono::Utc::now),
+            quantity: uk.quantity.unwrap_or(0.0),
+            parent_order_id: uk.parent_order_id.unwrap_or(0),
+            filled: uk.filled.unwrap_or(0.0),
+            executions: uk.executions.clone().unwrap_or_default(),
+        }
+    },
     apply = |row: &mut OpenStockOrdersFullKeys, uk: &OpenStockOrdersUpdateKeys| {
         if let Some(strategy) = &uk.strategy {
             row.strategy = strategy.clone();
@@ -129,6 +147,25 @@ implement_mem_crud!(
     row_key = |row: &OpenOptionOrdersFullKeys| (row.order_perm_id, row.order_id),
     pk_key = |pk: &OpenOptionOrdersPrimaryKeys| (pk.order_perm_id, pk.order_id),
     pk_strategy = |_pk: &OpenOptionOrdersPrimaryKeys| None::<String>,
+    make = |pk: &OpenOptionOrdersPrimaryKeys, uk: &OpenOptionOrdersUpdateKeys| {
+        OpenOptionOrdersFullKeys {
+            order_perm_id: pk.order_perm_id,
+            order_id: pk.order_id,
+            strategy: uk.strategy.clone().unwrap_or_default(),
+            stock: uk.stock.clone().unwrap_or_default(),
+            primary_exchange: uk.primary_exchange.clone().unwrap_or_default(),
+            currency: uk.currency.clone().unwrap_or_default(),
+            expiry: uk.expiry.clone().unwrap_or_default(),
+            strike: uk.strike.unwrap_or(0.0),
+            multiplier: uk.multiplier.clone().unwrap_or_default(),
+            option_type: uk.option_type.clone().unwrap_or(OptionType::Call),
+            time: uk.time.unwrap_or_else(chrono::Utc::now),
+            quantity: uk.quantity.unwrap_or(0.0),
+            parent_order_id: uk.parent_order_id.unwrap_or(0),
+            filled: uk.filled.unwrap_or(0.0),
+            executions: uk.executions.clone().unwrap_or_default(),
+        }
+    },
     apply = |row: &mut OpenOptionOrdersFullKeys, uk: &OpenOptionOrdersUpdateKeys| {
         if let Some(strategy) = &uk.strategy {
             row.strategy = strategy.clone();
