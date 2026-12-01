@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use chrono::DateTime;
 use serde::Serialize;
 
-use trading_app::backtester::BacktestResults;
+use trading_app::backtester::helpers::results::BacktestResults;
 
 use crate::functions::optimizer::EvalResult;
 use crate::runner::run::{OptResult, WalkForwardResult};

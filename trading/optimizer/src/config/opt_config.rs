@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use trading_app::backtester::BacktestConfig;
+use trading_app::backtester::config::BacktestConfig;
 
 use crate::config::param_spec::ParamSpec;
 use crate::config::validation::ValidationScheme;
@@ -28,7 +28,7 @@ pub struct OptConfig {
     /// The validation scheme (in-sample/out-of-sample split).
     pub validation: ValidationScheme,
     /// The strategy name — the runner constructs the strategy per-backtest
-    /// via `construct_strategy(name, …, params)` (no base_strategy /
+    /// via `StrategyEnum::from_spec(name, …, params)` (no base_strategy /
     /// cache_queries needed — the pure-strategy architecture has no
     /// precomputed cache).
     pub strategy_name: String,

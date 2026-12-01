@@ -15,7 +15,7 @@
 //! (robust to outliers in the small neighborhood; std is noisy for n=5-10).
 //! `Std` is available as an alternative.
 
-use trading_app::backtester::BacktestResults;
+use trading_app::backtester::helpers::results::BacktestResults;
 
 /// The objective: score a candidate's results + its robustness. Higher = better.
 pub trait Objective: Send + Sync {

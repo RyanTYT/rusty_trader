@@ -9,7 +9,7 @@
 //! actual performance if you'd re-optimized periodically + traded the OOS).
 
 use chrono::Duration;
-use trading_app::backtester::BacktestPeriod;
+use trading_app::backtester::config::BacktestPeriod;
 
 /// The validation scheme.
 #[derive(Debug, Clone)]
