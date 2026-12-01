@@ -501,7 +501,10 @@ impl OrderEngine {
             let mut residual = opening.required - draw;
             let mut funded_any = draw > 0.0;
             if residual <= 1e-9 {
-                plan.order_batches.push(vec![opening.order_ibkr]);
+                // The suffix is the parked-order key only; a submitted head carries the bare strategy.
+                let mut head = opening.order_ibkr;
+                head.order.order_ref = strategy_name.to_string();
+                plan.order_batches.push(vec![head]);
                 continue;
             }
 
