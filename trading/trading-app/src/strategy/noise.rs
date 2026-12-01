@@ -11,8 +11,8 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 use sqlx::PgPool;
 
-use crate::strategy::strategy::StrategyBroker;
 use crate::broker::data_broker::DefaultDataBroker;
+use crate::strategy::strategy::StrategyBroker;
 
 // NOTE: adjust this import path if EwmMean doesn't actually live alongside
 // RollingMean/RollingStd/RollingDayVwap in your crate.
@@ -324,7 +324,8 @@ impl Noise {
 }
 
 #[hotpath::measure_all]
-#[async_trait::async_trait]
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl StrategyExecutor for Noise {
     fn get_name(&self) -> String {
         self.name.clone()
@@ -709,26 +710,6 @@ impl Noise {
             let mut db = crate::database::db::DbDirect::connect(&self.pool);
             let mut target_stock_positions_crud = db.target_positions(&AssetType::Stock);
             let name = self.get_name();
-            #[cfg(feature = "backtest")]
-            {
-                use crate::backtester::client::accounts::PositionKey;
-                if let Some(state) = crate::backtester::session::current()
-                .and_then(|session| session.client().account(&name))
-            {
-                    state.delete_target(&PositionKey {
-                        strategy: name.clone(),
-                        stock: "QQQ".to_string(),
-                        primary_exchange: "NASDAQ".to_string(),
-                        currency: "USD".to_string(),
-                    });
-                    let mut noise_data = self
-                        .data
-                        .as_mut()
-                        .expect("Expected sufficient data in noise fn warm up for on_bar_update");
-                    noise_data.push(bar.clone(), &self.refinements);
-                    return Ok(BarUpdateOutcome::PendingDbQuery(vec![AssetType::Stock]));
-                }
-            }
             #[cfg(not(feature = "backtest"))]
             hotpath::measure_block!("noise_delete_target_position", {
                 self.tokio_handle.block_on(async move {
@@ -760,24 +741,6 @@ impl Noise {
             let mut db = crate::database::db::DbDirect::connect(&self.pool);
             let mut target_stock_positions_crud = db.target_positions(&AssetType::Stock);
             let name = self.get_name();
-            #[cfg(feature = "backtest")]
-            {
-                use crate::backtester::client::accounts::PositionKey;
-                if let Some(state) = crate::backtester::session::current()
-                .and_then(|session| session.client().account(&name))
-            {
-                    state.set_target(
-                        PositionKey {
-                            strategy: name.clone(),
-                            stock: "QQQ".to_string(),
-                            primary_exchange: "NASDAQ".to_string(),
-                            currency: "USD".to_string(),
-                        },
-                        qty,
-                        0.0,
-                    );
-                }
-            }
             #[cfg(not(feature = "backtest"))]
             hotpath::measure_block!("noise_create_or_update_target_position", {
                 self.tokio_handle.block_on(async move {
