@@ -375,67 +375,21 @@ async fn get_strategy_value(
             }
         }
     };
-    consolidator
-        .get_strategy_sgd_value(&payload.strategy)
-        .map_or_else(
-            |e| Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
-            |v| Ok(Json(serde_json::json!(StrategyValue { sgd_value: v }))),
+    tokio::task::spawn_blocking(move || {
+        consolidator
+            .get_strategy_sgd_value(&payload.strategy)
+            .map_or_else(
+                |e| Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
+                |v| Ok(Json(serde_json::json!(StrategyValue { sgd_value: v }))),
+            )
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to join consolidator's get_strategy_sgd_value handle: {e:?}"),
         )
-    // .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
-    // let current_stock_positions_crud =
-    //     get_specific_current_stock_positions_crud(state.pool.clone());
-    // let positions = current_stock_positions_crud
-    //     .get_pos_by_strat(&payload.strategy)
-    //     .await
-    //     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    // let consolidator = extract_application_state(state).await?.consolidator;
-    //
-    // let sgd_value = 0.0;
-    // exchange_rates = HashMap::new();
-    // for position in positions {
-    //     let contract = get_contract_from_local_symbol(
-    //         &position.stock,
-    //         &position.primary_exchange,
-    //         &position.currency,
-    //     );
-    //     if contract.security_type == SecurityType::ForexPair {
-    //         let hash_contract = HashContract { contract };
-    //         if !exchange_rates.contains_key(&hash_contract) {
-    //             exchange_rates.insert(
-    //                 hash_contract.clone(),
-    //                 consolidator.get_current_price(&contract, &false, &[]),
-    //             );
-    //         }
-    //         sgd_value += exchange_rates.get(&hash_contract).unwrap() * position.quantity;
-    //         continue;
-    //     }
-    //
-    //     if position.currency != "SGD" {
-    //         let fx_contract =
-    //             get_contract_from_local_symbol(&format!("FX:{}/SGD", position.currency), "", "SGD");
-    //         let hash_contract = HashContract { contract };
-    //         if !exchange_rates.contains_key(&hash_contract) {
-    //             exchange_rates.insert(
-    //                 hash_contract.clone(),
-    //                 consolidator.get_current_price(&contract, &false, &[]),
-    //             );
-    //         }
-    //
-    //         // Market Value
-    //         let mkt_value =
-    //             consolidator.get_current_price(&contract, &false, &[]) * position.quantity;
-    //
-    //         sgd_value += exchange_rates.get(&hash_contract).unwrap() * mkt_value;
-    //     }
-    // }
-    //
-    // Ok(ValueAndData {
-    //     sgd_value,
-    //     exchange_rates: exchange_rates
-    //         .iter()
-    //         .map(|(k, v)| ExchangeRate { quote: k, price: v })
-    //         .collect::<Vec<ExchangeRate>>(),
-    // });
+    })?
 }
 
 /// `GET /check-health` — process/container liveness, not trading-engine health.
