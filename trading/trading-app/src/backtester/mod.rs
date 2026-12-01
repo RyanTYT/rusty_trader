@@ -33,17 +33,13 @@ use crate::backtester::broker::backtester::Backtester;
 use crate::backtester::client::BacktestClient;
 use crate::backtester::client::dataset::HistoricalData;
 use crate::backtester::config::{BacktestConfig, BacktestPeriod, Storage};
-use crate::backtester::helpers::equity::{EquityCurve, EquitySnapshot};
-use crate::backtester::helpers::results::BacktestResults;
+use crate::backtester::helpers::results::{BacktestResults, EquitySnapshot};
 use crate::contract::build_contract_from_stock;
 use crate::database::crud::CRUDTrait;
 use crate::database::db::DbDirect;
 use crate::database::models::{AssetType, OptionType};
-use crate::database::models_crud::current_positions::current_positions::{
-    CurrentPositionsFullKeys, CurrentPositionsOps,
-};
+use crate::database::models_crud::current_positions::current_positions::CurrentPositionsFullKeys;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
-use crate::database::models_crud::transactions::transactions::TransactionsFullKeys;
 use crate::database::tables::DbTables;
 use crate::execution::fx_backed_up_order::OrderStore;
 use crate::execution::order_engine::OrderEngine;
@@ -62,7 +58,7 @@ pub struct RunOutput {
     /// Per-strategy results, name-sorted.
     pub results: Vec<(String, BacktestResults)>,
     /// Sum of the accounts, plus the residual left un-traded.
-    pub rollup: EquityCurve,
+    pub rollup: Vec<EquitySnapshot>,
     /// Starting cash not split across strategies.
     pub residual: f64,
 }
@@ -157,6 +153,7 @@ pub fn run(
     // ── Prologue: accounts, Postgres rows, funding ──────────────────────────
     let _guard = session::begin_run(&client, &pool, handle, &names, capital, start, memory)?;
     let consolidator: Arc<RunConsolidator> = Arc::new(Consolidator::new_for_backtest(
+        handle.clone(),
         pool.clone(),
         client.clone(),
         MarketDataHandler::new(pool.clone()),
@@ -190,7 +187,7 @@ pub fn run(
     // ── Slot loop ───────────────────────────────────────────────────────────
     let weak_client: Weak<BacktestClient> = Arc::downgrade(&client);
     let weak_consolidator: Weak<RunConsolidator> = Arc::downgrade(&consolidator);
-    let mut curves: Vec<EquityCurve> = strategies.iter().map(|_| EquityCurve::new()).collect();
+    let mut curves: Vec<Vec<EquitySnapshot>> = strategies.iter().map(|_| Vec::new()).collect();
 
     let option_contract = |stock: &String,
                            primary_exchange: &String,
@@ -374,17 +371,14 @@ pub fn run(
         ))?;
         results.push((name.clone(), result));
     }
-    let mut rollup = EquityCurve::new();
-    let slots = curves
-        .first()
-        .map(|curve| curve.points().len())
-        .unwrap_or(0);
+    let mut rollup: Vec<EquitySnapshot> = Vec::new();
+    let slots = curves.first().map(|curve| curve.len()).unwrap_or(0);
     for index in 0..slots {
         let mut cash = residual;
         let mut positions_value = 0.0;
         let mut time = None;
         for curve in &curves {
-            if let Some(point) = curve.points().get(index) {
+            if let Some(point) = curve.get(index) {
                 cash += point.cash;
                 positions_value += point.positions_value;
                 time = Some(point.time);

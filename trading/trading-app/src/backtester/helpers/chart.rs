@@ -5,14 +5,14 @@
 
 use textplots::{Chart, Plot, Shape};
 
-use crate::backtester::helpers::results::EquityCurve;
+use crate::backtester::helpers::results::EquitySnapshot;
 
 /// Renders `curve` as a terminal line chart.
 ///
 /// The y axis is logarithmic when the equity range spans more than a factor of
 /// two, so compounding and drawdowns stay readable over long windows.
-pub fn render(label: &str, curve: &EquityCurve) -> String {
-    render_values(label, curve.snapshots.iter().map(|s| s.equity))
+pub fn render(label: &str, curve: &[EquitySnapshot]) -> String {
+    render_values(label, curve.iter().map(|s| s.equity))
 }
 
 /// Renders a series of equity values as a terminal line chart.
