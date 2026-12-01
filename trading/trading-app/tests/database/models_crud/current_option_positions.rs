@@ -96,7 +96,10 @@ pub fn check(expected: &CurrentOptionPositionsFullKeys, actual: &CurrentOptionPo
     assert_eq!(actual.avg_price, expected.avg_price);
 }
 
-pub fn check_updated(uk: &CurrentOptionPositionsUpdateKeys, actual: &CurrentOptionPositionsFullKeys) {
+pub fn check_updated(
+    uk: &CurrentOptionPositionsUpdateKeys,
+    actual: &CurrentOptionPositionsFullKeys,
+) {
     assert_eq!(Some(actual.quantity), uk.quantity);
     assert_eq!(Some(actual.avg_price), uk.avg_price);
 }

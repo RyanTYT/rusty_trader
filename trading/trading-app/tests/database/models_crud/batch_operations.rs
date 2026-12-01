@@ -29,7 +29,11 @@ fn configure_worker_from_test_url() {
     let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
     // Trust auth ignores the password, but an empty `password=` makes the conninfo
     // parser swallow the following `dbname=` word.
-    let password = if password.is_empty() { "unused" } else { password };
+    let password = if password.is_empty() {
+        "unused"
+    } else {
+        password
+    };
     let (host, database) = host_and_db.split_once('/').expect("database");
     let database = database.split('?').next().unwrap_or(database);
     // `init_channel` builds `host={} user=...`, so the port must be a conninfo word.
@@ -60,9 +64,7 @@ fn row(stock: &str, offset_seconds: i64, close: f64) -> HistoricalStockDataFullK
     }
 }
 
-async fn stored_rows(
-    pool: &sqlx::PgPool,
-) -> Vec<HistoricalStockDataFullKeys> {
+async fn stored_rows(pool: &sqlx::PgPool) -> Vec<HistoricalStockDataFullKeys> {
     let mut db = DbDirect::connect(pool);
     db.historical_stock_data()
         .read_all()
@@ -104,7 +106,7 @@ async fn many_rows_are_written_in_one_flush() {
         creator
             .batch_create_or_update(&row("BATCH", i, 100.0 + i as f64))
             .await
-        .expect("queued");
+            .expect("queued");
     }
     creator.flush().await.expect("flush");
 
@@ -132,7 +134,9 @@ async fn an_existing_primary_key_is_upserted() {
     let mut updated = row("BATCH", 0, 123.0);
     updated.time = time;
     let creator = init_channel::<HistoricalStockDataFullKeys>().await;
-    creator.batch_create_or_update(&updated).await
+    creator
+        .batch_create_or_update(&updated)
+        .await
         .expect("queued");
     creator.flush().await.expect("flush");
 

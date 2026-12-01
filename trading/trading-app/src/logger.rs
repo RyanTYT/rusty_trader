@@ -207,17 +207,11 @@ pub enum ConnectionAlert {
         timeout_occurred: bool,
     },
     /// Disconnection pattern while all markets are closed — restart immediately.
-    UnstableConnectionOutsideMarketHours {
-        first_event_time: DateTime<Tz>,
-    },
+    UnstableConnectionOutsideMarketHours { first_event_time: DateTime<Tz> },
     /// OS error 111 (connection refused) or 32 (broken pipe).
-    BrokenPipe {
-        first_event_time: DateTime<Tz>,
-    },
+    BrokenPipe { first_event_time: DateTime<Tz> },
     /// Inside an APAC reset window.
-    APACRESET {
-        first_event_time: DateTime<Tz>,
-    },
+    APACRESET { first_event_time: DateTime<Tz> },
     /// Inside IBKR's nightly autorestart window — nothing to fix, just wait.
     AutoRestarting,
 }

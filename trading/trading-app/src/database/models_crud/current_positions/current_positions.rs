@@ -110,6 +110,7 @@ use ibapi::{contracts::Contract, orders::ExecutionData};
 use sqlx::{postgres::PgRow, prelude::FromRow};
 
 use crate::{
+    contract::get_local_symbol,
     database::{
         db::Exec,
         models::{
@@ -126,7 +127,6 @@ use crate::{
             open_orders::open_orders::OpenOrdersFullKeys,
         },
     },
-    contract::get_local_symbol,
     implement_crud_trait_for_interface,
 };
 
@@ -886,7 +886,9 @@ pub trait CurrentPositionsOps {
     /// # Ok(())
     /// # }
     /// ```
-    async fn get_all_pos_grouped_by_strat(&mut self) -> Result<Vec<CurrentPositionsFullKeys>, String>;
+    async fn get_all_pos_grouped_by_strat(
+        &mut self,
+    ) -> Result<Vec<CurrentPositionsFullKeys>, String>;
     /// Upserts the row and adds `uk.quantity` to the stored quantity.
     ///
     /// Average-price rules (stock and option):
@@ -1267,7 +1269,9 @@ impl CurrentPositionsOps for CurrentPositionsCRUD<'_> {
     /// `quantity` is the sum for that strategy and `avg_price` is the SQL
     /// `AVG(avg_price)` (there is normally one row per strategy/instrument, so
     /// this equals that row's price).
-    async fn get_all_pos_grouped_by_strat(&mut self) -> Result<Vec<CurrentPositionsFullKeys>, String> {
+    async fn get_all_pos_grouped_by_strat(
+        &mut self,
+    ) -> Result<Vec<CurrentPositionsFullKeys>, String> {
         #[cfg(feature = "backtest")]
         crate::in_mem!(
             |accounts: &crate::backtester::client::accounts::Accounts| accounts.current_positions(),

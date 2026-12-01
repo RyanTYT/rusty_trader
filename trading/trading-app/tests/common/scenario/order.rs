@@ -67,7 +67,10 @@ impl FromJson for OrderStatus {
             perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i32,
             status: opt_string(value, "status").unwrap_or_else(|| "Submitted".to_string()),
             filled: value.get("filled").and_then(Value::as_f64).unwrap_or(0.0),
-            remaining: value.get("remaining").and_then(Value::as_f64).unwrap_or(0.0),
+            remaining: value
+                .get("remaining")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
             ..Default::default()
         })
     }

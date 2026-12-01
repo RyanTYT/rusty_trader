@@ -11,12 +11,12 @@
 use chrono::{TimeZone, Utc};
 use ibapi::orders::{Action, Order};
 use rust_decimal::Decimal;
-use trading_app::backtester::helpers::synthetic_executions::synthetic_execution;
 use trading_app::backtester::helpers::fill_model::{
     CommissionModel, FillEval, FillModel, ForexFillModel, LimitFillModel, MarketFillModel,
     MidPriceFillModel, OptimisticLimitFillModel, StopLimitFillModel, StopMarketFillModel, evaluate,
     fill_model_for_order, forex_commission,
 };
+use trading_app::backtester::helpers::synthetic_executions::synthetic_execution;
 use trading_app::database::models::HistoricalOptionsDataFullKeys;
 use trading_app::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 
@@ -75,7 +75,10 @@ fn market_sell_fills_at_close_minus_slippage() {
 #[test]
 fn sell_short_is_treated_as_a_sell() {
     let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 105.0, 95.0, 100.0);
-    assert_eq!(fill_price(&order(Action::SellShort, 3.0), &b, 0.0), Some(100.0));
+    assert_eq!(
+        fill_price(&order(Action::SellShort, 3.0), &b, 0.0),
+        Some(100.0)
+    );
 }
 
 #[test]

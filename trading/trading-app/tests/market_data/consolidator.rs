@@ -616,7 +616,10 @@ fn last_bar_available_future_uses_the_stock_session() {
         let now = ny(2026, 11, 26, *hour, *minute);
         let future = last_bar_available(now, &AssetType::Future);
         let stock = last_bar_available(now, &AssetType::Stock);
-        assert_eq!(future, stock, "future must mirror stock at {hour:02}:{minute:02}");
+        assert_eq!(
+            future, stock,
+            "future must mirror stock at {hour:02}:{minute:02}"
+        );
         assert_eq!(
             rfc_opt(future),
             expected.map(|t| format!("2026-11-26T{t}:00-05:00")),
@@ -888,55 +891,57 @@ fn fx_trading_day_start_is_previous_day_1700_in_requested_zone() {
 
 #[test]
 fn last_bar_available_time_forex_walks_back_to_last_open_minute() {
-    let cases: &[(&str, DateTime<Tz>, &str)] =
-        &[
-            (
-                "Wednesday midday is already a valid minute",
-                ny(2026, 11, 25, 10, 30),
-                "2026-11-25T10:30:00-05:00",
-            ),
-            (
-                "Friday at the close steps back one minute",
-                ny(2026, 11, 27, 17, 0),
-                "2026-11-27T16:59:00-05:00",
-            ),
-            (
-                "Saturday steps back to Friday 16:59",
-                ny(2026, 11, 28, 12, 0),
-                "2026-11-27T16:59:00-05:00",
-            ),
-            (
-                "Sunday pre-open steps back to Friday 16:59",
-                ny(2026, 11, 29, 16, 59),
-                "2026-11-27T16:59:00-05:00",
-            ),
-            (
-                "Sunday at 17:00 is already trading",
-                ny(2026, 11, 29, 17, 0),
-                "2026-11-29T17:00:00-05:00",
-            ),
-            (
-                "Monday midnight is trading",
-                ny(2026, 11, 30, 0, 0),
-                "2026-11-30T00:00:00-05:00",
-            ),
-            (
-                "Christmas noon steps back to Christmas Eve 23:59",
-                ny(2026, 12, 25, 12, 0),
-                "2026-12-24T23:59:00-05:00",
-            ),
-            (
-                "New Year midnight steps back to the previous year",
-                ny(2026, 1, 1, 0, 0),
-                "2025-12-31T23:59:00-05:00",
-            ),
-        ];
+    let cases: &[(&str, DateTime<Tz>, &str)] = &[
+        (
+            "Wednesday midday is already a valid minute",
+            ny(2026, 11, 25, 10, 30),
+            "2026-11-25T10:30:00-05:00",
+        ),
+        (
+            "Friday at the close steps back one minute",
+            ny(2026, 11, 27, 17, 0),
+            "2026-11-27T16:59:00-05:00",
+        ),
+        (
+            "Saturday steps back to Friday 16:59",
+            ny(2026, 11, 28, 12, 0),
+            "2026-11-27T16:59:00-05:00",
+        ),
+        (
+            "Sunday pre-open steps back to Friday 16:59",
+            ny(2026, 11, 29, 16, 59),
+            "2026-11-27T16:59:00-05:00",
+        ),
+        (
+            "Sunday at 17:00 is already trading",
+            ny(2026, 11, 29, 17, 0),
+            "2026-11-29T17:00:00-05:00",
+        ),
+        (
+            "Monday midnight is trading",
+            ny(2026, 11, 30, 0, 0),
+            "2026-11-30T00:00:00-05:00",
+        ),
+        (
+            "Christmas noon steps back to Christmas Eve 23:59",
+            ny(2026, 12, 25, 12, 0),
+            "2026-12-24T23:59:00-05:00",
+        ),
+        (
+            "New Year midnight steps back to the previous year",
+            ny(2026, 1, 1, 0, 0),
+            "2025-12-31T23:59:00-05:00",
+        ),
+    ];
 
     for (label, now, expected) in cases {
         let got = last_bar_available_time_forex(*now);
         assert_eq!(rfc(got), *expected, "{label}");
         assert_eq!(got.second(), 0, "{label}");
-        assert!(is_fx_trading_datetime(&got), "{label}: {got} must be trading");
+        assert!(
+            is_fx_trading_datetime(&got),
+            "{label}: {got} must be trading"
+        );
         assert!(got <= *now, "{label}: result must not be in the future");
     }
 }
@@ -1065,7 +1070,8 @@ fn build_contract_from_stock_prefix_table() {
     }
 
     // Futures get the next quarterly month in `YYYYMM` form.
-    let future = build_contract_from_stock(&"FUT:ES".to_string(), &String::new(), &"USD".to_string());
+    let future =
+        build_contract_from_stock(&"FUT:ES".to_string(), &String::new(), &"USD".to_string());
     let expiry = &future.last_trade_date_or_contract_month;
     assert_eq!(expiry.len(), 6, "futures expiry must be YYYYMM: {expiry}");
     assert!(
@@ -1079,11 +1085,7 @@ fn build_contract_from_stock_prefix_table() {
 #[test]
 fn get_local_symbol_format_table() {
     let cases: &[(&str, Contract, &str)] = &[
-        (
-            "stock",
-            stock("AAPL", "SMART", "NASDAQ", "USD"),
-            "AAPL",
-        ),
+        ("stock", stock("AAPL", "SMART", "NASDAQ", "USD"), "AAPL"),
         (
             "future",
             Contract {
@@ -1092,11 +1094,7 @@ fn get_local_symbol_format_table() {
             },
             "FUT:ES",
         ),
-        (
-            "forex",
-            forex("EUR.USD", "USD"),
-            "FX:EUR.USD/USD",
-        ),
+        ("forex", forex("EUR.USD", "USD"), "FX:EUR.USD/USD"),
         (
             "cfd",
             Contract {
@@ -1140,7 +1138,11 @@ fn get_local_symbol_format_table() {
 
 // ──────── get_contract_from (src/helpers/contract.rs:200) ────────
 
-fn stock_full_keys(stock: &str, primary_exchange: &str, currency: &str) -> CurrentStockPositionsFullKeys {
+fn stock_full_keys(
+    stock: &str,
+    primary_exchange: &str,
+    currency: &str,
+) -> CurrentStockPositionsFullKeys {
     CurrentStockPositionsFullKeys {
         stock: stock.to_string(),
         primary_exchange: primary_exchange.to_string(),
@@ -1200,11 +1202,8 @@ fn get_contract_from_current_positions_table() {
     assert_eq!(cash_contract.currency.as_str(), "SGD");
 
     // Option position → OCC-style option contract.
-    let call_position = CurrentPositionsFullKeys::Options(option_full_keys(
-        "AAPL",
-        OptionType::Call,
-        200.0,
-    ));
+    let call_position =
+        CurrentPositionsFullKeys::Options(option_full_keys("AAPL", OptionType::Call, 200.0));
     let call_contract = get_contract_from(&LocalContractTypes::CurrentPosFk(call_position));
     assert_eq!(call_contract.symbol.as_str(), "AAPL");
     assert_eq!(call_contract.security_type, SecurityType::Option);
@@ -1246,7 +1245,11 @@ fn memoized_caches_by_derived_key_and_keeps_the_first_value() {
 
     assert_eq!(memo.call(("a".to_string(), 1)), Ok(10.0));
     assert_eq!(memo.call(("a".to_string(), 2)), Ok(10.0));
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "same key must be a cache hit");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "same key must be a cache hit"
+    );
 
     assert_eq!(memo.call(("b".to_string(), 1)), Ok(10.0));
     assert_eq!(calls.load(Ordering::SeqCst), 2, "different key computes");

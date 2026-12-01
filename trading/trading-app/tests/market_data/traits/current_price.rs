@@ -26,7 +26,9 @@ use std::sync::{
 use ibapi::contracts::{Contract, Currency, Exchange, SecurityType, Symbol};
 use ibapi::market_data::historical::{BarSize, Duration, WhatToShow};
 use trading_app::market_data::consolidator::Consolidator;
-use trading_app::market_data::traits::historical_data_supplier::{HistoricalDataConfig, PriceSupplier};
+use trading_app::market_data::traits::historical_data_supplier::{
+    HistoricalDataConfig, PriceSupplier,
+};
 
 // ──────────────────────────── helpers ────────────────────────────
 
@@ -278,7 +280,9 @@ fn yahoo_ticker_from_contract_us_branch_ignores_currency() {
         Some("7203".to_string())
     );
     assert_eq!(
-        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&stock("7203", "NYSE", "TSEJ", "JPY")),
+        Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&stock(
+            "7203", "NYSE", "TSEJ", "JPY"
+        )),
         Some("7203".to_string())
     );
     assert_eq!(
@@ -302,10 +306,16 @@ fn is_ibkr_market_data_error_table() {
         ),
         ("NOT SUBSCRIBED", true),
         ("error: Not Subscribed to market data", true),
-        ("No security definition has been found for the request", true),
+        (
+            "No security definition has been found for the request",
+            true,
+        ),
         ("ERROR 200: NO SECURITY DEFINITION has been found", true),
         ("Error 354: Requested market data is not subscribed", true),
-        ("Error 10090: Part of requested market data is not subscribed", true),
+        (
+            "Error 10090: Part of requested market data is not subscribed",
+            true,
+        ),
         ("Market data farm connection is OK:usfarm", true),
         ("Market Data Farm connection is broken:usfarm", true),
         ("market data farm is connecting:usfarm", true),
@@ -322,7 +332,10 @@ fn is_ibkr_market_data_error_table() {
         ("1016", false),
         ("Error 10167", false),
         ("Timed out!", false),
-        ("Failed to request current price from IBKR: Io(ConnectionRefused)", false),
+        (
+            "Failed to request current price from IBKR: Io(ConnectionRefused)",
+            false,
+        ),
         ("Connection reset by peer", false),
         ("not-subscribed", false),
         ("subscribed", false),
@@ -354,11 +367,26 @@ fn historical_data_config_new_constructs_every_supported_form() {
     assert_send_static::<HistoricalDataConfig>();
 
     let cases = [
-        (Duration::from("1 D"), BarSize::Min, WhatToShow::Trades, true),
-        (Duration::from("2 W"), BarSize::Min5, WhatToShow::MidPoint, false),
+        (
+            Duration::from("1 D"),
+            BarSize::Min,
+            WhatToShow::Trades,
+            true,
+        ),
+        (
+            Duration::from("2 W"),
+            BarSize::Min5,
+            WhatToShow::MidPoint,
+            false,
+        ),
         (Duration::from("6 M"), BarSize::Hour, WhatToShow::Bid, true),
         (Duration::from("1 Y"), BarSize::Day, WhatToShow::Ask, false),
-        (Duration::from("3600 S"), BarSize::Sec, WhatToShow::BidAsk, true),
+        (
+            Duration::from("3600 S"),
+            BarSize::Sec,
+            WhatToShow::BidAsk,
+            true,
+        ),
     ];
 
     let cfgs: Vec<HistoricalDataConfig> = cases
@@ -447,10 +475,10 @@ impl PriceSupplier for FakePriceSupplier {
         config: &HistoricalDataConfig,
     ) -> Result<(), String> {
         self.hist_calls.fetch_add(1, Ordering::SeqCst);
-        self.observed_hist_calls
-            .lock()
-            .unwrap()
-            .push((contract.clone(), config as *const HistoricalDataConfig as usize));
+        self.observed_hist_calls.lock().unwrap().push((
+            contract.clone(),
+            config as *const HistoricalDataConfig as usize,
+        ));
         Ok(())
     }
 }
@@ -527,9 +555,7 @@ async fn arc_price_supplier_forwards_populate_historical_data_to_inner() {
     let config_addr = &config as *const HistoricalDataConfig as usize;
 
     let out = <Arc<FakePriceSupplier> as PriceSupplier>::populate_historical_data(
-        &inner,
-        &contract,
-        &config,
+        &inner, &contract, &config,
     )
     .await;
 

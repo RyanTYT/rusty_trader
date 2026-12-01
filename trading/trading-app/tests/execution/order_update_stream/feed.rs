@@ -27,9 +27,9 @@ use trading_app::database::tables::DbTables;
 use trading_app::execution::order_update_stream::controller::OrderUpdateStreamController;
 use trading_app::strategy::strategy::StrategyDetails;
 
+use crate::common::TestDb;
 use crate::common::fake_client::FakeClient;
 use crate::common::scenario::FromJson;
-use crate::common::TestDb;
 use crate::support::open_store;
 
 const STRATEGY: &str = "manual";
@@ -53,13 +53,11 @@ async fn feed_dispatch_applies_the_execution() {
     let mut controller = controller(&db, &client, store, STRATEGY);
 
     let transaction_key = TransactionsPrimaryKeys::from(&execution);
-    let position_key = match CurrentPositionsPrimaryKeys::from_strat_and_contract(
-        STRATEGY,
-        &contract("AAPL"),
-    ) {
-        CurrentPositionsPrimaryKeys::Stock(key) => key,
-        CurrentPositionsPrimaryKeys::Options(_) => panic!("AAPL is not an option"),
-    };
+    let position_key =
+        match CurrentPositionsPrimaryKeys::from_strat_and_contract(STRATEGY, &contract("AAPL")) {
+            CurrentPositionsPrimaryKeys::Stock(key) => key,
+            CurrentPositionsPrimaryKeys::Options(_) => panic!("AAPL is not an option"),
+        };
 
     let mut transaction = None;
     for _ in 0..100 {
@@ -130,9 +128,7 @@ async fn partial_fills_settle_once_out_of_order_and_concurrently() {
     client.push_order_update(Ok(OrderUpdate::ExecutionData(execution(
         "E-A1", ORDER_ID, PERM_ID, 4.0, 100.0, STRATEGY,
     ))));
-    client.push_order_update(Ok(open_order(
-        ORDER_ID, PERM_ID, 10.0, STRATEGY, "AAPL",
-    )));
+    client.push_order_update(Ok(open_order(ORDER_ID, PERM_ID, 10.0, STRATEGY, "AAPL")));
 
     let a_position = wait_for_position(&db.pool, STRATEGY, &contract("AAPL"), 10.0).await;
     assert_eq!(a_position, 10.0, "partial fills sum to the order quantity");
@@ -175,16 +171,17 @@ async fn partial_fills_settle_once_out_of_order_and_concurrently() {
     }
     let client_for_order = client.clone();
     handles.push(std::thread::spawn(move || {
-        client_for_order.push_order_update(Ok(open_order(
-            52, 5202, 10.0, STRATEGY_B, "MSFT",
-        )));
+        client_for_order.push_order_update(Ok(open_order(52, 5202, 10.0, STRATEGY_B, "MSFT")));
     }));
     for handle in handles {
         handle.join().expect("feed thread");
     }
 
     let b_position = wait_for_position(&db.pool, STRATEGY_B, &contract("MSFT"), 10.0).await;
-    assert_eq!(b_position, 10.0, "concurrent partial fills settle once each");
+    assert_eq!(
+        b_position, 10.0,
+        "concurrent partial fills settle once each"
+    );
     assert_eq!(
         cash_position(&db.pool, STRATEGY_B, &contract("MSFT")).await,
         -500.0
@@ -300,19 +297,16 @@ async fn wait_for_position(
     contract: &Contract,
     expected: f64,
 ) -> f64 {
-    let position_key = match CurrentPositionsPrimaryKeys::from_strat_and_contract(strategy, contract) {
-        CurrentPositionsPrimaryKeys::Stock(key) => key,
-        CurrentPositionsPrimaryKeys::Options(_) => panic!("stock contract"),
-    };
+    let position_key =
+        match CurrentPositionsPrimaryKeys::from_strat_and_contract(strategy, contract) {
+            CurrentPositionsPrimaryKeys::Stock(key) => key,
+            CurrentPositionsPrimaryKeys::Options(_) => panic!("stock contract"),
+        };
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut quantity = 0.0;
     while Instant::now() < deadline {
         let mut conn = DbDirect::connect(pool);
-        if let Ok(Some(position)) = conn
-            .current_stock_positions()
-            .read(&position_key)
-            .await
-        {
+        if let Ok(Some(position)) = conn.current_stock_positions().read(&position_key).await {
             quantity = position.quantity;
             if quantity == expected {
                 return quantity;
@@ -324,10 +318,11 @@ async fn wait_for_position(
 }
 
 async fn cash_position(pool: &PgPool, strategy: &str, contract: &Contract) -> f64 {
-    let key = match CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(strategy, contract) {
-        CurrentPositionsPrimaryKeys::Stock(key) => key,
-        CurrentPositionsPrimaryKeys::Options(_) => panic!("cash is a stock position"),
-    };
+    let key =
+        match CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(strategy, contract) {
+            CurrentPositionsPrimaryKeys::Stock(key) => key,
+            CurrentPositionsPrimaryKeys::Options(_) => panic!("cash is a stock position"),
+        };
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         let mut conn = DbDirect::connect(pool);
@@ -367,9 +362,7 @@ async fn filled_tracks_the_cumulative_quantity_when_events_arrive_out_of_order()
     );
 
     // The late acknowledgement creates the row with no local fills recorded.
-    client.push_order_update(Ok(open_order(
-        ORDER_ID, PERM_ID, 10.0, STRATEGY, "AAPL",
-    )));
+    client.push_order_update(Ok(open_order(ORDER_ID, PERM_ID, 10.0, STRATEGY, "AAPL")));
     assert_eq!(
         wait_for_open_order_filled(&db.pool, &open_order_key, 0.0).await,
         0.0,
@@ -443,13 +436,18 @@ async fn filled_tracks_the_cumulative_quantity_when_events_arrive_out_of_order()
             .expect("read open order")
             .expect("open order row")
     };
-    let trading_app::database::models_crud::open_orders::open_orders::OpenOrdersFullKeys::Stock(row) =
-        row
+    let trading_app::database::models_crud::open_orders::open_orders::OpenOrdersFullKeys::Stock(
+        row,
+    ) = row
     else {
         panic!("AAPL is a stock order");
     };
     assert_eq!(row.filled, 6.0, "filled is the highest cumulative seen");
-    assert_eq!(row.executions.len(), 2, "each post-ack fill is recorded once");
+    assert_eq!(
+        row.executions.len(),
+        2,
+        "each post-ack fill is recorded once"
+    );
     assert!(row.executions.contains(&"E-C2".to_string()));
     assert!(row.executions.contains(&"E-C3".to_string()));
 }

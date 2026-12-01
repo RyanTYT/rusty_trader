@@ -44,12 +44,13 @@ async fn same_pk_concurrent_inserts_let_exactly_one_win() {
     );
 
     let winners = usize::from(first.is_ok()) + usize::from(second.is_ok());
-    assert_eq!(winners, 1, "exactly one insert may win: {first:?} / {second:?}");
+    assert_eq!(
+        winners, 1,
+        "exactly one insert may win: {first:?} / {second:?}"
+    );
 
     let mut db = DbDirect::connect(pool);
-    assert!(
-        db.staged_commissions().read(&pk).await.unwrap().is_some()
-    );
+    assert!(db.staged_commissions().read(&pk).await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -64,14 +65,26 @@ async fn uncommitted_writes_are_invisible_and_become_visible_on_commit() {
 
     let mut direct = DbDirect::connect(&db.pool);
     assert!(
-        direct.staged_commissions().read(&pk).await.unwrap().is_none(),
+        direct
+            .staged_commissions()
+            .read(&pk)
+            .await
+            .unwrap()
+            .is_none(),
         "the open transaction is not visible to another session"
     );
 
     tx.commit().await.unwrap();
 
     let mut direct = DbDirect::connect(&db.pool);
-    assert!(direct.staged_commissions().read(&pk).await.unwrap().is_some());
+    assert!(
+        direct
+            .staged_commissions()
+            .read(&pk)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -86,7 +99,14 @@ async fn rollback_discards_every_write_in_the_transaction() {
     tx.rollback().await.unwrap();
 
     let mut direct = DbDirect::connect(&db.pool);
-    assert!(direct.staged_commissions().read(&pk).await.unwrap().is_none());
+    assert!(
+        direct
+            .staged_commissions()
+            .read(&pk)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -177,8 +197,6 @@ async fn a_direct_read_is_not_blocked_by_a_row_lock() {
     tx.rollback().await.unwrap();
 }
 
-
-
 #[tokio::test]
 #[ignore = "requires a live database"]
 async fn a_cross_table_transaction_commits_all_or_nothing() {
@@ -205,7 +223,10 @@ async fn a_cross_table_transaction_commits_all_or_nothing() {
     let mut tx = DbTxn::begin(&db.pool).await.unwrap();
     tx.open_stock_orders().create(&order).await.unwrap();
     tx.stock_transactions().create(&transaction).await.unwrap();
-    tx.current_stock_positions().create(&position).await.unwrap();
+    tx.current_stock_positions()
+        .create(&position)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 
     let mut direct = DbDirect::connect(&db.pool);
@@ -261,7 +282,10 @@ async fn a_cross_table_rollback_leaves_no_rows_behind() {
     let mut tx = DbTxn::begin(&db.pool).await.unwrap();
     tx.open_stock_orders().create(&order).await.unwrap();
     tx.stock_transactions().create(&transaction).await.unwrap();
-    tx.current_stock_positions().create(&position).await.unwrap();
+    tx.current_stock_positions()
+        .create(&position)
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
 
     let mut direct = DbDirect::connect(&db.pool);

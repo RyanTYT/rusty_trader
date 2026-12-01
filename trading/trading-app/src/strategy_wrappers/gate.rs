@@ -19,9 +19,9 @@
 //! box heavy structs AT the call site.
 
 pub use super::gates::impls::shares::SharesGate;
+pub use super::intent::{Intent, IntentMap};
 pub use super::payload::{BarFrame, Payload, RealisedFill};
 pub use super::strategy::{BasicStrategy, ClockCtx};
-pub use super::intent::{Intent, IntentMap};
 
 /// Pure-logic gate (Python `Gate`). Chained only through `GateEnum::chain`.
 pub trait GateLogic {
@@ -166,7 +166,6 @@ impl GateEnum {
         }
     }
 }
-
 
 /// Head contract: heads ignore the upstream emission (`up`) — they PRODUCE.
 impl GateLogic for dyn BasicStrategy {

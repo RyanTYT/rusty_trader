@@ -33,18 +33,18 @@
 
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Weak,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
 use ibapi::{
+    Client,
     client::Subscription,
     contracts::{Contract, SecurityType},
     market_data::realtime::{Bar, WhatToShow},
-    Client,
 };
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 

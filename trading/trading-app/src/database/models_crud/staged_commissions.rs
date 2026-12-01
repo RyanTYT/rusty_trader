@@ -64,8 +64,12 @@ use crate::{
 /// is applied by database triggers, not by this handle.
 pub struct StagedCommissionsCRUD<'a> {
     /// Generic CRUD bound to `trading.staged_commissions`.
-    pub(super) crud:
-        CRUD<'a, StagedCommissionsFullKeys, StagedCommissionsPrimaryKeys, StagedCommissionsUpdateKeys>,
+    pub(super) crud: CRUD<
+        'a,
+        StagedCommissionsFullKeys,
+        StagedCommissionsPrimaryKeys,
+        StagedCommissionsUpdateKeys,
+    >,
 }
 
 implement_all_crud_methods!(

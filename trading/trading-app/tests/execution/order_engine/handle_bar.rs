@@ -25,8 +25,8 @@ use trading_app::execution::order_engine::OrderEngine;
 use trading_app::strategy::strategy::{BarUpdateOutcome, StrategyDetails};
 
 use crate::common::TestDb;
-use crate::common::scenario::{self, FromJson, ToJson, arr, assert_exact, normalize, opt_s, read};
 use crate::common::fake_client::{FakeClient, FakeConsolidator};
+use crate::common::scenario::{self, FromJson, ToJson, arr, assert_exact, normalize, opt_s, read};
 use crate::support::open_store;
 
 const STRATEGY: &str = "strat";

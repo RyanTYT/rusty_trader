@@ -56,7 +56,13 @@ impl ShareOut {
         limit_px: Option<f64>,
         oca_group: Option<String>,
     ) -> Self {
-        Self { sym, qty, owner, limit_px, oca_group }
+        Self {
+            sym,
+            qty,
+            owner,
+            limit_px,
+            oca_group,
+        }
     }
 }
 

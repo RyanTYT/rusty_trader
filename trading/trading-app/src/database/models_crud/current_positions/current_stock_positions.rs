@@ -23,7 +23,8 @@ use crate::{
 /// Full [`CRUDTrait`](crate::database::crud::CRUDTrait) surface.
 pub struct CurrentStockPositionsCRUD<'a> {
     /// Generic CRUD bound to `trading.current_stock_positions`.
-    pub(super) crud: CRUD<'a, 
+    pub(super) crud: CRUD<
+        'a,
         CurrentStockPositionsFullKeys,
         CurrentStockPositionsPrimaryKeys,
         CurrentStockPositionsUpdateKeys,

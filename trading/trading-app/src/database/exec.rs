@@ -131,7 +131,6 @@ impl Exec<'_> {
             Exec::Conn(conn) => query.fetch_all(&mut **conn).await,
         }
     }
-
 }
 impl std::fmt::Debug for Exec<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

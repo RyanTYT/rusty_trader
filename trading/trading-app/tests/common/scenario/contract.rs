@@ -14,7 +14,7 @@
 use ibapi::contracts::{Contract, Currency, Exchange, SecurityType, Symbol};
 use serde_json::Value;
 
-use super::traits::{array, number, opt_string, string, FromJson, JsonError};
+use super::traits::{FromJson, JsonError, array, number, opt_string, string};
 
 impl FromJson for Contract {
     fn from_json(value: &Value) -> Result<Self, JsonError> {

@@ -131,10 +131,8 @@
 //! # }
 //! ```
 
-use chrono::{DateTime, NaiveDateTime, Utc};
-use ibapi::orders::ExecutionData;
-use rust_decimal::dec;
 use crate::{
+    contract::get_local_symbol,
     database::{
         db::Exec,
         models::{
@@ -149,9 +147,11 @@ use crate::{
             stock_transactions::{StockTransactionsCRUD, StockTransactionsUnderlyingPrimaryKeys},
         },
     },
-    contract::get_local_symbol,
     implement_crud_trait_for_interface,
 };
+use chrono::{DateTime, NaiveDateTime, Utc};
+use ibapi::orders::ExecutionData;
+use rust_decimal::dec;
 
 /// Handle over the two transaction tables, selected by asset class.
 ///
@@ -286,7 +286,6 @@ pub fn execution_time_from(execution_data: &ExecutionData) -> DateTime<Utc> {
         .single()
         .expect("Ambiguous local time")
         .to_utc()
-
 }
 
 /// Never decodes a raw row: the concrete inner type is decoded by its own
@@ -769,7 +768,9 @@ impl TransactionsOps for TransactionsCRUD<'_> {
         #[cfg(feature = "backtest")]
         crate::in_mem!(
             |accounts: &crate::backtester::client::accounts::Accounts| accounts.transactions(),
-            |mem| mem.read_all_transactions_of_strat(strategy, since_opt).await
+            |mem| mem
+                .read_all_transactions_of_strat(strategy, since_opt)
+                .await
         );
         let result = match since_opt {
             Some(since) => match self {

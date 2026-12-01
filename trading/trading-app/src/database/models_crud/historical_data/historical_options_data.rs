@@ -22,7 +22,8 @@ use crate::{
 /// Full [`CRUDTrait`](crate::database::crud::CRUDTrait) surface.
 pub struct HistoricalOptionsDataCRUD<'a> {
     /// Generic CRUD bound to `market_data.historical_options_data`.
-    pub(super) crud: CRUD<'a, 
+    pub(super) crud: CRUD<
+        'a,
         HistoricalOptionsDataFullKeys,
         HistoricalOptionsDataPrimaryKeys,
         HistoricalOptionsDataUpdateKeys,

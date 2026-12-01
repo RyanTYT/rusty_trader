@@ -184,12 +184,7 @@ async fn diff_by_strat_returns_zero_one_many_and_excludes_other_strategies() {
     s.target_stock_positions().create(&second).await.unwrap();
     s.target_stock_positions().create(&foreign).await.unwrap();
     s.current_stock_positions()
-        .create(&current_stock(
-            &tag("tp_c1"),
-            &strategy,
-            &first.stock,
-            30.0,
-        ))
+        .create(&current_stock(&tag("tp_c1"), &strategy, &first.stock, 30.0))
         .await
         .unwrap();
 

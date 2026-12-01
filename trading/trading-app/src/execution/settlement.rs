@@ -9,13 +9,13 @@ use chrono::{DateTime, Utc};
 use ibapi::orders::ExecutionData;
 use rust_decimal::Decimal;
 
-use crate::database::tables::DbTables;
+use crate::database::crud::CRUDTrait;
 use crate::database::models::AssetType;
 use crate::database::models_crud::current_positions::current_positions::{
     CurrentPositionsOps, CurrentPositionsPrimaryKeys, CurrentPositionsUpdateKeys,
 };
-use crate::database::crud::CRUDTrait;
 use crate::database::models_crud::transactions::transactions::TransactionsFullKeys;
+use crate::database::tables::DbTables;
 
 /// Apply `execution` to `db` for `strategy`.
 ///
@@ -32,9 +32,8 @@ pub async fn apply_execution<D: DbTables + Send>(
     remap_fx: bool,
 ) -> Result<(), String> {
     let asset_type = AssetType::from_str(&execution.contract.security_type);
-    let transaction =
-        TransactionsFullKeys::from_execution_at(strategy, execution, execution_time)
-            .with_fees(fees);
+    let transaction = TransactionsFullKeys::from_execution_at(strategy, execution, execution_time)
+        .with_fees(fees);
     db.transactions(&asset_type).create(&transaction).await?;
 
     let position_pk =

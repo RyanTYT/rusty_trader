@@ -13,8 +13,7 @@ use trading_app::database::models::{
     AssetType, HistoricalStockDataFullKeys, HistoricalStockDataPrimaryKeysWoTime,
 };
 use trading_app::database::models_crud::historical_data::historical_data::{
-    HistoricalDataFullKeys, HistoricalDataOps, HistoricalDataPrimaryKeysWoTime,
-    VwapBarValue,
+    HistoricalDataFullKeys, HistoricalDataOps, HistoricalDataPrimaryKeysWoTime, VwapBarValue,
 };
 use trading_app::database::tables::DbTables;
 
@@ -64,7 +63,9 @@ fn close_of(bar: &HistoricalDataFullKeys) -> f64 {
 #[ignore = "requires a live database"]
 async fn read_last_n_returns_latest_full_buckets_ascending() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct).await.unwrap();
+    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
+        .await
+        .unwrap();
     let stock = tag("hd_n");
     let t0 = base_time();
 
@@ -93,7 +94,9 @@ async fn read_last_n_returns_latest_full_buckets_ascending() {
 #[ignore = "requires a live database"]
 async fn read_last_bar_errors_when_empty_and_returns_latest() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct).await.unwrap();
+    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
+        .await
+        .unwrap();
     let stock = tag("hd_bar");
     let row = stock_bar(&tag("hd_bar0"), &stock, base_time(), 120.0);
     let pk = stock_pk(&row);
@@ -120,7 +123,9 @@ async fn read_last_bar_errors_when_empty_and_returns_latest() {
 #[ignore = "requires a live database"]
 async fn read_last_vwap_returns_none_then_the_close() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct).await.unwrap();
+    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
+        .await
+        .unwrap();
     let stock = tag("hd_vwap");
     let row = stock_bar(&tag("hd_vwap0"), &stock, base_time(), 120.0);
     let pk = stock_pk(&row);
@@ -149,7 +154,9 @@ async fn read_last_vwap_returns_none_then_the_close() {
 #[ignore = "requires a live database"]
 async fn get_rows_since_counts_only_the_last_n_window() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct).await.unwrap();
+    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
+        .await
+        .unwrap();
     let stock = tag("hd_since");
     let t0 = base_time();
 

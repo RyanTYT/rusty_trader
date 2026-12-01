@@ -48,10 +48,7 @@ fn app_return_state_variants_are_constructible_and_distinct() {
             "NoBrokerSchedule",
             AppReturnState::NoBrokerSchedule("Date overflow".to_string()),
         ),
-        (
-            "UnstableConnMktHours",
-            AppReturnState::UnstableConnMktHours,
-        ),
+        ("UnstableConnMktHours", AppReturnState::UnstableConnMktHours),
         (
             "UnstableConnOutsideHours",
             AppReturnState::UnstableConnOutsideHours(
@@ -63,10 +60,7 @@ fn app_return_state_variants_are_constructible_and_distinct() {
             AppReturnState::UnstableConnBrokenPipe,
         ),
         ("UnstableConnAPAC", AppReturnState::UnstableConnAPAC),
-        (
-            "SigintTerminalSignal",
-            AppReturnState::SigintTerminalSignal,
-        ),
+        ("SigintTerminalSignal", AppReturnState::SigintTerminalSignal),
         (
             "SigtermTerminalSignal",
             AppReturnState::SigtermTerminalSignal,
@@ -94,7 +88,12 @@ fn app_return_state_variants_are_constructible_and_distinct() {
 /// String payloads are preserved verbatim (including the empty string).
 #[test]
 fn error_payloads_round_trip_verbatim() {
-    for payload in ["", "boom", "Date overflow", "couldn't convert time_zone_id: X"] {
+    for payload in [
+        "",
+        "boom",
+        "Date overflow",
+        "couldn't convert time_zone_id: X",
+    ] {
         match AppReturnState::InitAppErr(payload.to_string()) {
             AppReturnState::InitAppErr(got) => assert_eq!(got, payload),
             _ => panic!("wrong variant for InitAppErr"),

@@ -134,7 +134,9 @@ pub trait PriceSupplier {
 }
 
 #[async_trait::async_trait]
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> PriceSupplier for Consolidator<B, S> {
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> PriceSupplier
+    for Consolidator<B, S>
+{
     /// Live: cache → self-priced currency → memoised snapshot; backtest: delegate
     /// to the replay supplier.
     ///
@@ -336,7 +338,9 @@ pub enum PriceExtraction {
 // Price helpers
 // ---------------------------------------------------------------------------
 
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+    Consolidator<B, S>
+{
     /// Derives the Yahoo Finance ticker symbol from an IBKR Contract.
     ///
     /// Yahoo Finance uses suffixed tickers to identify non-US exchanges:
@@ -510,7 +514,6 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
             .any(|code| matches!(code, 200 | 354 | 10090))
     }
 
-
     /// Gets the current price of the contract from IBKR
     /// - if currently subscribed to their live data - unlocks and returns it
     ///     - Note: Each live_data subscription is wrapped behind a std::sync::Mutex so this
@@ -659,8 +662,9 @@ where
 }
 
 #[cfg(not(feature = "backtest"))]
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
-
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+    Consolidator<B, S>
+{
     /// Assumes that each day has 78 5-min bars
     /// - today exclusive: 1 refers to yesterday/most recent trading days
     ///      - Note: most recent day of data will always be updated
@@ -811,7 +815,9 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
 }
 
 #[cfg(not(feature = "backtest"))]
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+    Consolidator<B, S>
+{
     /// Refreshes the contract's bars only if its newest bucket is behind the
     /// calendar's last available bar.
     ///
@@ -820,7 +826,11 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     /// [`Consolidator::populate_historical_data`] with `config`. All failures are
     /// logged, never returned, because this is a best-effort freshness check.
     #[cfg(not(feature = "backtest"))]
-    pub(super) async fn refresh_if_stale(&self, contract: &Contract, config: &HistoricalDataConfig) {
+    pub(super) async fn refresh_if_stale(
+        &self,
+        contract: &Contract,
+        config: &HistoricalDataConfig,
+    ) {
         let asset_type = AssetType::from_str(&contract.security_type);
         if self
             .contract_scheduler

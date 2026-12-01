@@ -23,8 +23,8 @@
 //!   - `live_prices` *values* — the cache has no public mutator; only the empty
 //!     state is observable through `try_get_price`.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use ibapi::contracts::{Contract, SecurityType};
@@ -53,7 +53,13 @@ fn stock(symbol: &str, what: WhatToShow) -> DataSubscription {
     )
 }
 
-fn option(right: &str, expiry: &str, strike: f64, multiplier: &str, what: WhatToShow) -> DataSubscription {
+fn option(
+    right: &str,
+    expiry: &str,
+    strike: f64,
+    multiplier: &str,
+    what: WhatToShow,
+) -> DataSubscription {
     DataSubscription::new(
         Contract {
             symbol: "AAPL".into(),
@@ -101,19 +107,30 @@ fn new_stores_contract_and_what_to_show() {
 
 #[test]
 fn identical_subscriptions_are_equal_and_hash_equal() {
-    for what in [WhatToShow::Bid, WhatToShow::Ask, WhatToShow::Trades, WhatToShow::MidPoint] {
-        let a = stock("AAPL", match what {
-            WhatToShow::Bid => WhatToShow::Bid,
-            WhatToShow::Ask => WhatToShow::Ask,
-            WhatToShow::Trades => WhatToShow::Trades,
-            WhatToShow::MidPoint => WhatToShow::MidPoint,
-        });
-        let b = stock("AAPL", match what {
-            WhatToShow::Bid => WhatToShow::Bid,
-            WhatToShow::Ask => WhatToShow::Ask,
-            WhatToShow::Trades => WhatToShow::Trades,
-            WhatToShow::MidPoint => WhatToShow::MidPoint,
-        });
+    for what in [
+        WhatToShow::Bid,
+        WhatToShow::Ask,
+        WhatToShow::Trades,
+        WhatToShow::MidPoint,
+    ] {
+        let a = stock(
+            "AAPL",
+            match what {
+                WhatToShow::Bid => WhatToShow::Bid,
+                WhatToShow::Ask => WhatToShow::Ask,
+                WhatToShow::Trades => WhatToShow::Trades,
+                WhatToShow::MidPoint => WhatToShow::MidPoint,
+            },
+        );
+        let b = stock(
+            "AAPL",
+            match what {
+                WhatToShow::Bid => WhatToShow::Bid,
+                WhatToShow::Ask => WhatToShow::Ask,
+                WhatToShow::Trades => WhatToShow::Trades,
+                WhatToShow::MidPoint => WhatToShow::MidPoint,
+            },
+        );
         assert_eq!(a, b, "same fields must compare equal");
         assert_eq!(hash_of(&a), hash_of(&b), "equal => hash equal");
         assert_eq!(a == b, b == a, "eq must be symmetric");
@@ -129,7 +146,10 @@ fn primary_exchange_is_trimmed_in_both_hash_and_eq() {
         c.primary_exchange = padded.into();
         let other = DataSubscription::new(c, WhatToShow::Trades);
 
-        assert_eq!(base, other, "primary_exchange={padded:?} must trim to NASDAQ");
+        assert_eq!(
+            base, other,
+            "primary_exchange={padded:?} must trim to NASDAQ"
+        );
         assert_eq!(hash_of(&base), hash_of(&other), "hash must trim too");
     }
 }
@@ -173,23 +193,33 @@ fn all_four_what_to_show_variants_are_pairwise_distinct() {
     ];
     for (i, a) in variants.iter().enumerate() {
         for (j, b) in variants.iter().enumerate() {
-            let sa = stock("AAPL", match a {
-                WhatToShow::Bid => WhatToShow::Bid,
-                WhatToShow::Ask => WhatToShow::Ask,
-                WhatToShow::Trades => WhatToShow::Trades,
-                WhatToShow::MidPoint => WhatToShow::MidPoint,
-            });
-            let sb = stock("AAPL", match b {
-                WhatToShow::Bid => WhatToShow::Bid,
-                WhatToShow::Ask => WhatToShow::Ask,
-                WhatToShow::Trades => WhatToShow::Trades,
-                WhatToShow::MidPoint => WhatToShow::MidPoint,
-            });
+            let sa = stock(
+                "AAPL",
+                match a {
+                    WhatToShow::Bid => WhatToShow::Bid,
+                    WhatToShow::Ask => WhatToShow::Ask,
+                    WhatToShow::Trades => WhatToShow::Trades,
+                    WhatToShow::MidPoint => WhatToShow::MidPoint,
+                },
+            );
+            let sb = stock(
+                "AAPL",
+                match b {
+                    WhatToShow::Bid => WhatToShow::Bid,
+                    WhatToShow::Ask => WhatToShow::Ask,
+                    WhatToShow::Trades => WhatToShow::Trades,
+                    WhatToShow::MidPoint => WhatToShow::MidPoint,
+                },
+            );
             if i == j {
                 assert_eq!(sa, sb);
             } else {
                 assert_ne!(sa, sb, "variant {i} vs {j} must differ");
-                assert_ne!(hash_of(&sa), hash_of(&sb), "variant {i} vs {j} hash must differ");
+                assert_ne!(
+                    hash_of(&sa),
+                    hash_of(&sb),
+                    "variant {i} vs {j} hash must differ"
+                );
             }
         }
     }
@@ -217,7 +247,11 @@ fn different_symbol_currency_or_security_type_is_not_equal() {
 
     for (label, other) in cases {
         assert_ne!(base, other, "{label} must differentiate");
-        assert_ne!(hash_of(&base), hash_of(&other), "{label} must change the hash");
+        assert_ne!(
+            hash_of(&base),
+            hash_of(&other),
+            "{label} must change the hash"
+        );
     }
 }
 
@@ -231,15 +265,31 @@ fn option_identity_covers_right_expiry_strike_multiplier() {
     assert_eq!(hash_of(&base), hash_of(&same));
 
     let variants = vec![
-        ("right", option("P", "20261218", 150.0, "100", WhatToShow::Trades)),
-        ("expiry", option("C", "20270115", 150.0, "100", WhatToShow::Trades)),
-        ("strike", option("C", "20261218", 155.0, "100", WhatToShow::Trades)),
-        ("multiplier", option("C", "20261218", 150.0, "10", WhatToShow::Trades)),
+        (
+            "right",
+            option("P", "20261218", 150.0, "100", WhatToShow::Trades),
+        ),
+        (
+            "expiry",
+            option("C", "20270115", 150.0, "100", WhatToShow::Trades),
+        ),
+        (
+            "strike",
+            option("C", "20261218", 155.0, "100", WhatToShow::Trades),
+        ),
+        (
+            "multiplier",
+            option("C", "20261218", 150.0, "10", WhatToShow::Trades),
+        ),
     ];
 
     for (label, other) in variants {
         assert_ne!(base, other, "option {label} must differentiate");
-        assert_ne!(hash_of(&base), hash_of(&other), "option {label} must change the hash");
+        assert_ne!(
+            hash_of(&base),
+            hash_of(&other),
+            "option {label} must change the hash"
+        );
     }
 }
 
@@ -268,7 +318,10 @@ fn hashmap_lookup_hits_with_differently_spaced_primary_exchange() {
 
     assert_eq!(map.get(&lookup), Some(&"aapl-trades"));
     assert_eq!(map.get(&stock("AAPL", WhatToShow::Bid)), Some(&"aapl-bid"));
-    assert_eq!(map.get(&stock("MSFT", WhatToShow::Trades)), Some(&"msft-trades"));
+    assert_eq!(
+        map.get(&stock("MSFT", WhatToShow::Trades)),
+        Some(&"msft-trades")
+    );
     assert_eq!(map.get(&stock("TSLA", WhatToShow::Trades)), None);
 }
 
@@ -288,8 +341,16 @@ async fn fresh_handler_has_empty_live_price_cache() {
 async fn fresh_handler_has_no_subscriptions() {
     let handler = MarketDataHandler::new(lazy_pool());
 
-    assert!(handler.get_subsription(&stock("AAPL", WhatToShow::Trades)).is_none());
-    assert!(handler.get_subsription(&option("C", "20261218", 150.0, "100", WhatToShow::Bid)).is_none());
+    assert!(
+        handler
+            .get_subsription(&stock("AAPL", WhatToShow::Trades))
+            .is_none()
+    );
+    assert!(
+        handler
+            .get_subsription(&option("C", "20261218", 150.0, "100", WhatToShow::Bid))
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -297,8 +358,14 @@ async fn fresh_handlers_are_independent() {
     let a = MarketDataHandler::new(lazy_pool());
     let b = MarketDataHandler::new(lazy_pool());
 
-    assert!(a.get_subsription(&stock("AAPL", WhatToShow::Trades)).is_none());
-    assert!(b.get_subsription(&stock("AAPL", WhatToShow::Trades)).is_none());
+    assert!(
+        a.get_subsription(&stock("AAPL", WhatToShow::Trades))
+            .is_none()
+    );
+    assert!(
+        b.get_subsription(&stock("AAPL", WhatToShow::Trades))
+            .is_none()
+    );
     assert_eq!(a.try_get_price(1), None);
     assert_eq!(b.try_get_price(1), None);
 }

@@ -39,11 +39,7 @@ fn stock_contract(symbol: &str, primary_exchange: &str, currency: &str) -> Contr
 
 // ───────────── get_contract_from: TargetPosQtyDiff arm ─────────────
 
-fn target_stock(
-    stock: &str,
-    primary_exchange: &str,
-    currency: &str,
-) -> TargetPositionsQtyDiff {
+fn target_stock(stock: &str, primary_exchange: &str, currency: &str) -> TargetPositionsQtyDiff {
     TargetPositionsQtyDiff::Stock(TargetStockPositionsQtyDiff {
         strategy: "s".to_string(),
         primary_exchange: primary_exchange.to_string(),
@@ -137,16 +133,35 @@ fn get_contract_from_target_stock_table() {
             case.primary_exchange,
             case.currency,
         )));
-        assert_eq!(contract.security_type, case.expected_security_type, "{}", case.label);
-        assert_eq!(contract.symbol.as_str(), case.expected_symbol, "{}", case.label);
-        assert_eq!(contract.exchange.as_str(), case.expected_exchange, "{}", case.label);
+        assert_eq!(
+            contract.security_type, case.expected_security_type,
+            "{}",
+            case.label
+        );
+        assert_eq!(
+            contract.symbol.as_str(),
+            case.expected_symbol,
+            "{}",
+            case.label
+        );
+        assert_eq!(
+            contract.exchange.as_str(),
+            case.expected_exchange,
+            "{}",
+            case.label
+        );
         assert_eq!(
             contract.primary_exchange.as_str(),
             case.expected_primary,
             "{}",
             case.label
         );
-        assert_eq!(contract.currency.as_str(), case.expected_currency, "{}", case.label);
+        assert_eq!(
+            contract.currency.as_str(),
+            case.expected_currency,
+            "{}",
+            case.label
+        );
     }
 }
 
@@ -169,10 +184,18 @@ fn get_contract_from_target_option_table() {
             "100",
         )));
 
-        assert_eq!(contract.security_type, SecurityType::Option, "{option_type:?}");
+        assert_eq!(
+            contract.security_type,
+            SecurityType::Option,
+            "{option_type:?}"
+        );
         assert_eq!(contract.symbol.as_str(), "AAPL", "{option_type:?}");
         assert_eq!(contract.exchange.as_str(), "SMART", "{option_type:?}");
-        assert_eq!(contract.primary_exchange.as_str(), "NASDAQ", "{option_type:?}");
+        assert_eq!(
+            contract.primary_exchange.as_str(),
+            "NASDAQ",
+            "{option_type:?}"
+        );
         assert_eq!(contract.currency.as_str(), "USD", "{option_type:?}");
         assert_eq!(contract.right, right, "{option_type:?}");
         assert_eq!(
@@ -276,16 +299,35 @@ fn get_contract_from_open_orders_stock_table() {
             case.primary_exchange,
             case.currency,
         )));
-        assert_eq!(contract.security_type, case.expected_security_type, "{}", case.label);
-        assert_eq!(contract.symbol.as_str(), case.expected_symbol, "{}", case.label);
-        assert_eq!(contract.exchange.as_str(), case.expected_exchange, "{}", case.label);
+        assert_eq!(
+            contract.security_type, case.expected_security_type,
+            "{}",
+            case.label
+        );
+        assert_eq!(
+            contract.symbol.as_str(),
+            case.expected_symbol,
+            "{}",
+            case.label
+        );
+        assert_eq!(
+            contract.exchange.as_str(),
+            case.expected_exchange,
+            "{}",
+            case.label
+        );
         assert_eq!(
             contract.primary_exchange.as_str(),
             case.expected_primary,
             "{}",
             case.label
         );
-        assert_eq!(contract.currency.as_str(), case.expected_currency, "{}", case.label);
+        assert_eq!(
+            contract.currency.as_str(),
+            case.expected_currency,
+            "{}",
+            case.label
+        );
     }
 }
 
@@ -308,10 +350,18 @@ fn get_contract_from_open_orders_option_table() {
             "10",
         )));
 
-        assert_eq!(contract.security_type, SecurityType::Option, "{option_type:?}");
+        assert_eq!(
+            contract.security_type,
+            SecurityType::Option,
+            "{option_type:?}"
+        );
         assert_eq!(contract.symbol.as_str(), "AAPL", "{option_type:?}");
         assert_eq!(contract.exchange.as_str(), "SMART", "{option_type:?}");
-        assert_eq!(contract.primary_exchange.as_str(), "NYSE", "{option_type:?}");
+        assert_eq!(
+            contract.primary_exchange.as_str(),
+            "NYSE",
+            "{option_type:?}"
+        );
         assert_eq!(contract.currency.as_str(), "USD", "{option_type:?}");
         assert_eq!(contract.right, right, "{option_type:?}");
         assert_eq!(
@@ -490,16 +540,35 @@ fn build_contract_from_stock_prefix_edge_cases() {
             &case.primary_exchange.to_string(),
             &case.currency.to_string(),
         );
-        assert_eq!(contract.security_type, case.expected_security_type, "{}", case.label);
-        assert_eq!(contract.symbol.as_str(), case.expected_symbol, "{}", case.label);
-        assert_eq!(contract.exchange.as_str(), case.expected_exchange, "{}", case.label);
+        assert_eq!(
+            contract.security_type, case.expected_security_type,
+            "{}",
+            case.label
+        );
+        assert_eq!(
+            contract.symbol.as_str(),
+            case.expected_symbol,
+            "{}",
+            case.label
+        );
+        assert_eq!(
+            contract.exchange.as_str(),
+            case.expected_exchange,
+            "{}",
+            case.label
+        );
         assert_eq!(
             contract.primary_exchange.as_str(),
             case.expected_primary,
             "{}",
             case.label
         );
-        assert_eq!(contract.currency.as_str(), case.expected_currency, "{}", case.label);
+        assert_eq!(
+            contract.currency.as_str(),
+            case.expected_currency,
+            "{}",
+            case.label
+        );
     }
 }
 
@@ -509,11 +578,7 @@ fn build_contract_from_stock_prefix_edge_cases() {
 #[test]
 fn build_contract_from_stock_fx_without_quote_currency_panics() {
     let result = std::panic::catch_unwind(|| {
-        build_contract_from_stock(
-            &"FX:USD".to_string(),
-            &String::new(),
-            &String::new(),
-        )
+        build_contract_from_stock(&"FX:USD".to_string(), &String::new(), &String::new())
     });
     assert!(
         result.is_err(),

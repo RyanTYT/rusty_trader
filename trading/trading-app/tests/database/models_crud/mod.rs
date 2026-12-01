@@ -261,13 +261,12 @@ mod logs;
 mod notification;
 mod open_option_orders;
 mod open_orders_ops;
-mod transactions_ops;
 mod open_stock_orders;
+mod option_transactions;
 mod staged_commissions;
+mod stock_transactions;
 mod strategy;
-mod target_stock_positions;
 mod target_option_positions;
 mod target_positions_ops;
-mod stock_transactions;
-mod option_transactions;
-
+mod target_stock_positions;
+mod transactions_ops;

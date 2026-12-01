@@ -112,36 +112,36 @@
 //! `docs/future-api.md`,
 //! `docs/known_bugs.md`.
 
+/// Historical replay and backtesting (feature `backtest`).
+#[cfg(feature = "backtest")]
+pub mod backtester;
+/// Client-facing ports (`OrderRouter`, `PositionsTracker`, …) used by execution.
+pub mod broker;
+/// Local contract vocabulary and row ⇄ IBKR contract conversions.
+pub mod contract;
+/// TimescaleDB models, executors, CRUD and table accessors.
+pub mod database;
+/// Order placement, fills, position updates, and IBKR synchronisation.
+pub mod execution;
+/// Small shared helpers (memoisation, timeouts, queues, …).
+pub mod helpers;
+/// IB Gateway process lifecycle.
+pub mod ibc;
 /// Live application bootstrap: config, strategies, controllers, shutdown.
 #[cfg(not(feature = "backtest"))]
 pub mod init_app;
-/// TimescaleDB models, executors, CRUD and table accessors.
-pub mod database;
+/// Logging setup and market-hours helpers.
+pub mod logger;
 /// Bar consolidation, price providers, and SPMC ring distribution.
 pub mod market_data;
-/// Local contract vocabulary and row ⇄ IBKR contract conversions.
-pub mod contract;
-/// Strategy definitions, intents/outcomes, and the `blended5` fund.
-pub mod strategy;
-/// Gate/chain composition around strategies.
-pub mod strategy_wrappers;
-/// Client-facing ports (`OrderRouter`, `PositionsTracker`, …) used by execution.
-pub mod broker;
-/// Order placement, fills, position updates, and IBKR synchronisation.
-pub mod execution;
 /// Trading-session and scheduling helpers.
 pub mod schedule;
 /// Read-only axum HTTP API (prices, FX, strategy values, health).
 pub mod server;
-/// Small shared helpers (memoisation, timeouts, queues, …).
-pub mod helpers;
-/// Logging setup and market-hours helpers.
-pub mod logger;
-/// IB Gateway process lifecycle.
-pub mod ibc;
-/// Historical replay and backtesting (feature `backtest`).
-#[cfg(feature = "backtest")]
-pub mod backtester;
+/// Strategy definitions, intents/outcomes, and the `blended5` fund.
+pub mod strategy;
+/// Gate/chain composition around strategies.
+pub mod strategy_wrappers;
 
 /// Test-only re-exports of internal items that are otherwise `pub(crate)` or private.
 /// This module is gated on `test-utils` feature (or `test` cfg for unit tests).
@@ -152,11 +152,11 @@ pub mod backtester;
 pub mod test_internals {
     // ─── Types (already pub in source — safe to pub use) ───────────────────
     pub use crate::contract::{HashContract, LocalContractTypes};
+    pub use crate::helpers::memoise::{AnyMemoized, Memoized};
     pub use crate::helpers::sync_timeout::TimeoutError;
     pub use crate::ibc::IBGateway;
-    pub use crate::market_data::feed::consumer::strategy_consumer::{IbkrBarConsumer, IbkrBarType};
     pub use crate::market_data::feed::DataSubscription;
-    pub use crate::helpers::memoise::{AnyMemoized, Memoized};
+    pub use crate::market_data::feed::consumer::strategy_consumer::{IbkrBarConsumer, IbkrBarType};
 
     // ─── Functions (pub(crate) in source — wrapped as pub here) ────────────
     // The source functions stay pub(crate); these pub wrappers delegate to them,

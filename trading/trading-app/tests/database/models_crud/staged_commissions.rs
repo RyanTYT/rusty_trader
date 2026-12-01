@@ -33,7 +33,9 @@ pub mod fx {
 
     pub fn uk(tag: &str) -> StagedCommissionsUpdateKeys {
         StagedCommissionsUpdateKeys {
-            fees: Some(Decimal::from_str(if tag.is_empty() { "2.50" } else { "2.50" }).expect("decimal")),
+            fees: Some(
+                Decimal::from_str(if tag.is_empty() { "2.50" } else { "2.50" }).expect("decimal"),
+            ),
         }
     }
 

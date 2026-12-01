@@ -21,7 +21,12 @@ fn unallocated_sentinel_is_the_exact_reserved_strategy_name() {
     assert_eq!(UNALLOCATED.len(), 15);
     assert!(UNALLOCATED.starts_with("__") && UNALLOCATED.ends_with("__"));
     // Ordinary strategy names must not collide with it.
-    for name in ["unallocated", "_unallocated_", "UNALLOCATED", "__unallocated___"] {
+    for name in [
+        "unallocated",
+        "_unallocated_",
+        "UNALLOCATED",
+        "__unallocated___",
+    ] {
         assert_ne!(UNALLOCATED, name);
     }
 }

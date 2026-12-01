@@ -175,11 +175,7 @@ async fn delete_orders_for_strategy_removes_only_that_strategy() {
         .expect("delete");
     assert_eq!(deleted, 2);
 
-    let remaining = s
-        .open_stock_orders()
-        .read_all()
-        .await
-        .expect("read_all");
+    let remaining = s.open_stock_orders().read_all().await.expect("read_all");
     assert!(
         !remaining.iter().any(|row| row.strategy == strategy),
         "all rows for {strategy} should be gone"
