@@ -1,13 +1,14 @@
 //! The replay's bar dataset: the pre-loaded union grid plus a read cursor.
 //!
 //! The replayer carries every bar of the run in one slot-major grid
-//! ([`crate::backtester::methods::transpose`]). [`HistoricalData`] indexes that
+//! [`HistoricalData`] indexes that
 //! grid by instrument so the read-side analytics
 //! ([`HistoricalDataOps`](crate::database::models_crud::historical_data::historical_data::HistoricalDataOps))
 //! can answer from memory instead of Postgres, and records the newest bar it
 //! handed out so the warm-up prefix can be cut from the replay.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
@@ -26,6 +27,13 @@ pub struct HistoricalData {
     columns: Vec<Column>,
     index: HashMap<String, usize>,
     newest_returned: Mutex<Option<DateTime<Utc>>>,
+    /// Next grid slot the replay will hand out.
+    cursor: AtomicUsize,
+    end: AtomicUsize,
+    /// Replay clock in microseconds since the epoch (`0` = not installed).
+    at: AtomicI64,
+    /// Set while `warm_up_data` runs; the replay clears it before the loop.
+    warm_up: AtomicBool,
 }
 
 /// One instrument's positions inside [`HistoricalData::grid`].
@@ -39,9 +47,8 @@ struct Column {
 }
 
 impl HistoricalData {
-    /// Indexes a slot-major grid built by
-    /// [`transpose`](crate::backtester::methods::transpose).
-    pub fn new(grid: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>) -> Self {
+    /// Indexes a slot-major grid.
+    pub fn from_bars(grid: Arc<Vec<Vec<Option<HistoricalDataFullKeys>>>>) -> Self {
         let mut index = HashMap::new();
         let mut columns: Vec<Column> = Vec::new();
 
@@ -72,7 +79,67 @@ impl HistoricalData {
             columns,
             index,
             newest_returned: Mutex::new(None),
+            cursor: AtomicUsize::new(0),
+            end: AtomicUsize::new(usize::MAX),
+            at: AtomicI64::new(0),
+            warm_up: AtomicBool::new(false),
         }
+    }
+
+    /// Starts the warm-up: the clock set by [`Self::publish`] bounds reads
+    /// until [`Self::end_warm_up`].
+    pub fn begin_warm_up(&self) {
+        self.warm_up.store(true, Ordering::Release);
+    }
+
+    /// Ends the warm-up; the bar loop then calls [`Self::publish`] per slot.
+    pub fn end_warm_up(&self) {
+        self.warm_up.store(false, Ordering::Release);
+    }
+
+    /// Moves the replay clock to `at` (one grid slot).
+    pub fn publish(&self, at: DateTime<Utc>) {
+        self.at.store(at.timestamp_micros(), Ordering::Release);
+    }
+
+    /// The replay clock, or `None` before [`Self::begin_warm_up`].
+    pub fn now(&self) -> Option<DateTime<Utc>> {
+        match self.at.load(Ordering::Acquire) {
+            0 => None,
+            micros => DateTime::from_timestamp_micros(micros),
+        }
+    }
+
+    /// Whether `warm_up_data` is still running.
+    pub fn warm_up(&self) -> bool {
+        self.warm_up.load(Ordering::Acquire)
+    }
+
+    /// The earliest bar time in the grid, or `None` for an empty run.
+    pub fn first_time(&self) -> Option<DateTime<Utc>> {
+        self.columns
+            .iter()
+            .filter_map(|column| column.times.first().copied())
+            .min()
+    }
+
+    /// The next grid slot, advancing the cursor.
+    /// Stop the cursor at `index` (end cut).
+    pub fn set_end(&self, index: usize) {
+        self.end.store(index, Ordering::SeqCst);
+    }
+
+    /// Position the cursor at `index` (post-warm-up split).
+    pub fn seek(&self, index: usize) {
+        self.cursor.store(index, Ordering::SeqCst);
+    }
+
+    pub fn next_bars(&self) -> Option<&[Option<HistoricalDataFullKeys>]> {
+        if self.cursor.load(Ordering::SeqCst) >= self.end.load(Ordering::SeqCst) {
+            return None;
+        }
+        let slot = self.cursor.fetch_add(1, Ordering::AcqRel);
+        self.grid.get(slot).map(Vec::as_slice)
     }
 
     /// The newest bar time handed out since the run started.
@@ -91,7 +158,6 @@ impl HistoricalData {
         pk: &HistoricalDataPrimaryKeysWoTime,
         _timestep_minutes: u32,
         limit: u32,
-        now: Option<DateTime<Utc>>,
     ) -> Result<AggregatedBars, String> {
         let Some(column) = self.column(pk) else {
             return Ok(AggregatedBars {
@@ -100,7 +166,7 @@ impl HistoricalData {
             });
         };
 
-        let range = match now {
+        let range = match self.now() {
             Some(time) => {
                 let end = column.times.partition_point(|t| *t < time);
                 end.saturating_sub(limit as usize)..end
@@ -130,8 +196,8 @@ impl HistoricalData {
         pk: &HistoricalDataPrimaryKeysWoTime,
         value: &VwapBarValue,
         timezone: Option<&str>,
-        now: DateTime<Utc>,
     ) -> Option<f64> {
+        let now = self.now()?;
         let column = self.column(pk)?;
         let tz: Tz = timezone
             .and_then(|name| name.parse().ok())
@@ -176,9 +242,11 @@ impl HistoricalData {
     pub fn avg_move_since_open(
         &self,
         pk: &HistoricalStockDataPrimaryKeysWoTime,
-        now: DateTime<Utc>,
         lookback: i64,
     ) -> f64 {
+        let Some(now) = self.now() else {
+            return f64::NAN;
+        };
         let key = HistoricalDataPrimaryKeysWoTime::Stock(pk.clone());
         let Some(column) = self.column(&key) else {
             return f64::NAN;

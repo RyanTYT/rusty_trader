@@ -74,8 +74,6 @@
 // always be 0 && when we delete the open order it is only because the open order is in the
 // opposite direction we want to go in - i.e. under "unknown", position to go to 0 is also fine -
 // just maybe different order types but that is fine - should be minimal impact)
-#[cfg(feature = "backtest")]
-use crate::backtester::setup::config::BacktestMode;
 use crate::broker::order_router::OrderRouter;
 use crate::{database::tables::DbTables, market_data::traits::historical_data_supplier::PriceSupplier};
 #[cfg(not(feature = "backtest"))]
@@ -113,6 +111,20 @@ use crate::{
 //     // pub(super) strategy_map: Arc<HashMap<String, StrategyEnum>>,
 //     // pub(super) account: String,
 // }
+
+/// The order router a run is allowed to drive.
+///
+/// Live submissions hop onto spawned tasks, so the router must be shareable;
+/// a replay keeps everything on its own thread and needs no such guarantee.
+#[cfg(not(feature = "backtest"))]
+pub trait LocalOrderBroker: OrderRouter + Send + Sync + 'static {}
+#[cfg(not(feature = "backtest"))]
+impl<T: OrderRouter + Send + Sync + 'static> LocalOrderBroker for T {}
+
+#[cfg(feature = "backtest")]
+pub trait LocalOrderBroker: OrderRouter {}
+#[cfg(feature = "backtest")]
+impl<T: OrderRouter> LocalOrderBroker for T {}
 
 /// Execution-layer façade for order placement and reconciliation.
 ///
@@ -307,7 +319,6 @@ impl OrderEngine {
     /// Database failures after a successful submission are still only logged,
     /// because the order is live at the broker and the ack path will heal the
     /// row.
-    #[cfg(not(feature = "backtest"))]
     pub fn place_order_checked<T>(
         handle: tokio::runtime::Handle,
         pool: PgPool,
@@ -339,21 +350,25 @@ impl OrderEngine {
             order_ibkr.contract.symbol
         );
 
-        let asset_type = AssetType::from_str(&order_ibkr.contract.security_type);
-        let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
-        let uk = OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
-        handle.spawn(hotpath::future!(
-            async move {
-                let mut db = crate::database::db::DbDirect::connect(&pool);
-                let mut open_orders_crud = db.open_orders(&asset_type);
-                if let Err(e) = open_orders_crud.create_or_update(&pk, &uk).await {
-                    tracing::error!(
-                        "Failed to create or update open order for place_order_checked: {e:?}"
-                    );
-                }
-            },
-            label = "order_submit_db_write"
-        ));
+        // A replay has no optimistic row: the router accepts synchronously.
+        #[cfg(not(feature = "backtest"))]
+        {
+            let asset_type = AssetType::from_str(&order_ibkr.contract.security_type);
+            let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
+            let uk = OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
+            handle.spawn(hotpath::future!(
+                async move {
+                    let mut db = crate::database::db::DbDirect::connect(&pool);
+                    let mut open_orders_crud = db.open_orders(&asset_type);
+                    if let Err(e) = open_orders_crud.create_or_update(&pk, &uk).await {
+                        tracing::error!(
+                            "Failed to create or update open order for place_order_checked: {e:?}"
+                        );
+                    }
+                },
+                label = "order_submit_db_write"
+            ));
+        }
 
         Ok(order_id)
     }
@@ -404,10 +419,10 @@ impl OrderEngine {
     ///
     /// Broker-side cancellation runs on a fresh OS thread in live mode, so this
     /// method does not await it.
-    fn cancel_orders<OrderBroker: OrderRouter + Send + Sync + 'static>(
+    fn cancel_orders<R: LocalOrderBroker>(
         &self,
         asset_type: &AssetType,
-        weak_client: &Weak<OrderBroker>,
+        weak_client: &Weak<R>,
         local_open_orders: Vec<LocalOpenOrder>,
         order_store: &OrderStore,
     ) {
@@ -460,20 +475,23 @@ impl OrderEngine {
 
             if open_order.is_from_db {
                 // Cancel on Local Side (i.e. DB)
-                let open_order_pk =
-                    OpenOrdersPrimaryKeys::new(&asset_type, *order_perm_id, *order_id);
-                let spawn_pool = self.pool.clone();
-                let spawn_asset_type = asset_type.clone();
-                self.tokio_handle.spawn(hotpath::future!(
-                    async move {
-                        let mut db = crate::database::db::DbDirect::connect(&spawn_pool);
-                        let mut open_orders_crud = db.open_orders(&spawn_asset_type);
-                        if let Err(e) = open_orders_crud.delete(&open_order_pk).await {
-                            tracing::error!("Error trying to delete OpenOptionOrder entry: {e:?}")
-                        };
-                    },
-                    label = "delete_open_order"
-                ));
+                #[cfg(not(feature = "backtest"))]
+                {
+                    let open_order_pk =
+                        OpenOrdersPrimaryKeys::new(&asset_type, *order_perm_id, *order_id);
+                    let spawn_pool = self.pool.clone();
+                    let spawn_asset_type = asset_type.clone();
+                    self.tokio_handle.spawn(hotpath::future!(
+                        async move {
+                            let mut db = crate::database::db::DbDirect::connect(&spawn_pool);
+                            let mut open_orders_crud = db.open_orders(&spawn_asset_type);
+                            if let Err(e) = open_orders_crud.delete(&open_order_pk).await {
+                                tracing::error!("Error trying to delete OpenOptionOrder entry: {e:?}")
+                            };
+                        },
+                        label = "delete_open_order"
+                    ));
+                }
             } else {
                 to_delete_from_order_store
                     .entry(strategy)
@@ -537,11 +555,11 @@ impl OrderEngine {
     /// must not be called from inside an async task; the driver calls it on a
     /// blocking thread.
     pub fn handle_bar_update_outcome<
-        OrderBroker: OrderRouter + Send + Sync + 'static,
+        R: LocalOrderBroker,
         MarketBroker: PriceSupplier,
     >(
         &self,
-        weak_client: &Weak<OrderBroker>,
+        weak_client: &Weak<R>,
         consolidator: &Weak<MarketBroker>,
         bar_update_outcome: BarUpdateOutcome,
         strategy_detail: &StrategyDetails,
@@ -818,10 +836,10 @@ impl OrderEngine {
     ///
     /// Reads through [`tokio::runtime::Handle::block_on`]; call it off the async
     /// runtime.
-    pub fn on_new_qty_diff_for_strat<OrderBroker: OrderRouter + Send + Sync + 'static>(
+    pub fn on_new_qty_diff_for_strat<R: LocalOrderBroker>(
         &self,
         pool: PgPool,
-        weak_client: Weak<OrderBroker>,
+        weak_client: Weak<R>,
         mut orders: VecDeque<OrderIBKR>,
         order_store: &OrderStore,
     ) -> Result<(), String> {

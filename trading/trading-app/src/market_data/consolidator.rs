@@ -132,7 +132,7 @@ impl<B: DataBroker, S: ContractScheduler + Send + Sync> Drop for Consolidator<B,
 }
 
 #[cfg(not(feature = "backtest"))]
-impl<B: DataBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> Consolidator<B, S> {
     /// Builds the live consolidator and installs the memoised lookups.
     ///
     /// Memoiser keys:
