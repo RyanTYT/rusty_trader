@@ -6,7 +6,31 @@ use std::thread::{self, ThreadId};
 
 use crate::backtester::client::BacktestClient;
 use crate::database::crud::CRUDTrait;
+use crate::database::db::DbDirect;
+use crate::database::models::{
+    AssetType, CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys, Status,
+    StrategyFullKeys,
+};
+use crate::database::models_crud::current_positions::current_positions::{
+    CurrentPositionsOps, CurrentPositionsPrimaryKeys, CurrentPositionsUpdateKeys,
+};
 use crate::database::tables::DbTables;
+use crate::helpers::allocator::UNALLOCATED;
+
+/// Run-state tables wiped before and after a Postgres-lane pass.
+const RUN_STATE_TABLES: [&str; 11] = [
+    "trading.staged_commissions",
+    "trading.stock_transactions",
+    "trading.option_transactions",
+    "trading.open_stock_orders",
+    "trading.open_option_orders",
+    "trading.current_stock_positions",
+    "trading.current_option_positions",
+    "trading.target_stock_positions",
+    "trading.target_option_positions",
+    "logs.logs",
+    "logs.cancelled_orders",
+];
 
 /// The replay client, tagged with the thread that installed it.
 pub struct ReplaySession {
@@ -44,11 +68,19 @@ thread_local! {
 
 /// Installs `session` for the calling thread until the guard drops.
 ///
-/// Restoring the previous value makes nested runs safe and keeps a panic from
-/// leaking the session to the catch site.
+/// # Panics
+///
+/// Panics when a session is already installed on this thread.
 pub fn install(session: Arc<ReplaySession>) -> SessionGuard {
-    let previous = CURRENT.with(|cell| cell.replace(Some(session)));
-    SessionGuard { previous }
+    CURRENT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        assert!(
+            slot.is_none(),
+            "a replay session is already installed on this thread"
+        );
+        *slot = Some(session);
+    });
+    SessionGuard
 }
 
 /// The session installed on the calling thread, if any.
@@ -56,14 +88,12 @@ pub fn current() -> Option<Arc<ReplaySession>> {
     CURRENT.with(|cell| cell.borrow().clone())
 }
 
-/// Restores the previously installed session when dropped.
-pub struct SessionGuard {
-    previous: Option<Arc<ReplaySession>>,
-}
+/// Clears the installed session when dropped.
+pub struct SessionGuard;
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        CURRENT.with(|cell| *cell.borrow_mut() = self.previous.take());
+        CURRENT.with(|cell| *cell.borrow_mut() = None);
     }
 }
 
@@ -87,66 +117,43 @@ pub fn begin_run(
     memory: bool,
 ) -> Result<Option<SessionGuard>, String> {
     if memory {
-        let mut seeds: Vec<(String, f64)> =
-            vec![(crate::helpers::allocator::UNALLOCATED.to_string(), capital)];
+        let mut seeds: Vec<(String, f64)> = vec![(UNALLOCATED.to_string(), capital)];
         seeds.extend(names.iter().map(|name| (name.clone(), 0.0)));
         client.accounts().replace(&seeds, start);
         return Ok(Some(install(Arc::new(ReplaySession::new(client.clone())))));
     }
     handle.block_on(async {
-        for statement in [
-            "TRUNCATE TABLE trading.staged_commissions",
-            "TRUNCATE TABLE trading.stock_transactions",
-            "TRUNCATE TABLE trading.option_transactions",
-            "TRUNCATE TABLE trading.open_stock_orders",
-            "TRUNCATE TABLE trading.open_option_orders",
-            "TRUNCATE TABLE trading.current_stock_positions",
-            "TRUNCATE TABLE trading.current_option_positions",
-            "TRUNCATE TABLE trading.target_stock_positions",
-            "TRUNCATE TABLE trading.target_option_positions",
-            "TRUNCATE TABLE logs.logs",
-            "TRUNCATE TABLE logs.cancelled_orders",
-        ] {
+        let mut db = DbDirect::connect(pool);
+        for statement in RUN_STATE_TABLES {
             if let Err(e) = sqlx::query(statement).execute(pool).await {
                 tracing::warn!("backtest wipe: {statement}: {e:?}");
             }
         }
-        for name in names
-            .iter()
-            .chain(std::iter::once(&crate::helpers::allocator::UNALLOCATED.to_string()))
-        {
-            let mut db = crate::database::db::DbDirect::connect(pool);
+        let hub = UNALLOCATED.to_string();
+        for name in names.iter().chain(std::iter::once(&hub)) {
             db.strategy()
-                .create_or_ignore(&crate::database::models::StrategyFullKeys {
+                .create_or_ignore(&StrategyFullKeys {
                     strategy: name.clone(),
-                    status: crate::database::models::Status::Active,
+                    status: Status::Active,
                 })
                 .await
                 .map_err(|e| format!("strategy row '{name}': {e:?}"))?;
         }
-        for name in std::iter::once(&crate::helpers::allocator::UNALLOCATED.to_string()) {
-            let mut db = crate::database::db::DbDirect::connect(pool);
-            let pk = crate::database::models_crud::current_positions::current_positions::CurrentPositionsPrimaryKeys::Stock(
-                crate::database::models::CurrentStockPositionsPrimaryKeys {
-                    strategy: name.clone(),
-                    stock: "CASH:SGD".to_string(),
-                    primary_exchange: String::new(),
-                    currency: "SGD".to_string(),
-                },
-            );
-            let uk = crate::database::models_crud::current_positions::current_positions::CurrentPositionsUpdateKeys::Stock(
-                crate::database::models::CurrentStockPositionsUpdateKeys {
-                    quantity: Some(capital),
-                    avg_price: Some(1.0),
-                    last_updated: None,
-                },
-            );
-            use crate::database::models_crud::current_positions::current_positions::CurrentPositionsOps;
-            db.current_positions(&crate::database::models::AssetType::Stock)
-                .update_positions_additive(pk, uk)
-                .await
-                .map_err(|e| format!("seed CASH:SGD '{name}': {e:?}"))?;
-        }
+        let seed = CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
+            strategy: UNALLOCATED.to_string(),
+            stock: "CASH:SGD".to_string(),
+            primary_exchange: String::new(),
+            currency: "SGD".to_string(),
+        });
+        let capital = CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
+            quantity: Some(capital),
+            avg_price: Some(1.0),
+            last_updated: None,
+        });
+        db.current_positions(&AssetType::Stock)
+            .update_positions_additive(seed, capital)
+            .await
+            .map_err(|e| format!("seed CASH:SGD '{UNALLOCATED}': {e:?}"))?;
         Ok::<(), String>(())
     })?;
     Ok(None)
@@ -165,19 +172,7 @@ pub fn end_run(
         return Ok(());
     }
     handle.block_on(async {
-        for statement in [
-            "TRUNCATE TABLE trading.staged_commissions",
-            "TRUNCATE TABLE trading.stock_transactions",
-            "TRUNCATE TABLE trading.option_transactions",
-            "TRUNCATE TABLE trading.open_stock_orders",
-            "TRUNCATE TABLE trading.open_option_orders",
-            "TRUNCATE TABLE trading.current_stock_positions",
-            "TRUNCATE TABLE trading.current_option_positions",
-            "TRUNCATE TABLE trading.target_stock_positions",
-            "TRUNCATE TABLE trading.target_option_positions",
-            "TRUNCATE TABLE logs.logs",
-            "TRUNCATE TABLE logs.cancelled_orders",
-        ] {
+        for statement in RUN_STATE_TABLES {
             if let Err(e) = sqlx::query(statement).execute(pool).await {
                 tracing::warn!("backtest wipe: {statement}: {e:?}");
             }
