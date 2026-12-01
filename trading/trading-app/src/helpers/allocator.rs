@@ -17,11 +17,7 @@
 //! -> Result<i32, String>`.
 
 use crate::database::tables::DbTables;
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ibapi::orders::{Action, order_builder::market_order};
 use sqlx::PgPool;
@@ -56,8 +52,9 @@ const EPS: f64 = 1e-9;
 /// Async→sync bridge. Funding runs on a startup thread, outside the runtime.
 macro_rules! on_rt {
     ($handle:expr, $fut:expr) => {
-        futures::executor::block_on($handle.spawn($fut))
-            .map_err(|e| format!("funding: task join error: {e}"))??
+        $handle
+            .block_on($fut)
+            .map_err(|e| format!("funding: {e}"))?
     };
 }
 
@@ -235,7 +232,13 @@ where
         return Err(format!("funding: non-positive fund value {fund_value}"));
     }
     let mut live: Vec<usize> = (0..hub).filter(|&i| books[i].participating).collect();
-    let available = books[hub].equity + live.iter().map(|&i| books[i].equity).sum::<f64>();
+    let frozen: f64 = books
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != hub && !books[*i].participating)
+        .map(|(_, b)| b.equity)
+        .sum();
+    let available = fund_value - frozen;
     if available <= 0.0 {
         return Err(format!(
             "funding: non-positive available capital {available}"
@@ -610,9 +613,7 @@ fn hub_cash(handle: &Handle, pool: &PgPool) -> Result<BTreeMap<String, f64>, Str
     let rows = on_rt!(handle, async move {
         let mut db = crate::database::db::DbDirect::connect(&pool);
         db.current_positions(&AssetType::Stock)
-            .get_pos_by_strat(
-                UNALLOCATED,
-            )
+            .get_pos_by_strat(UNALLOCATED)
             .await
     });
     let mut cash = BTreeMap::new();
