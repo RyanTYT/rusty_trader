@@ -22,21 +22,39 @@ use crate::backtester::helpers::fill_model::CommissionModel;
 use crate::contract::build_contract_from_stock;
 use crate::strategy::StrategySpec;
 
+/// Where a run keeps its account state.
+///
+/// Both variants run the same loop over the same in-memory accounts; the
+/// Postgres storage additionally mirrors every settlement into the run-state
+/// tables so the rows can be inspected after the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Storage {
+    /// Accounts live in memory only.
+    #[default]
+    Memory,
+    /// Accounts live in memory and settlements are mirrored to Postgres.
+    Postgres,
+}
+
 /// The backtest execution lane.
 ///
-/// The two lanes run the same strategies but differ in where state lives, so
-/// their results are not directly comparable (see
-/// [`crate::backtester`]).
+/// Selects the [`Storage`] a run uses (see [`BacktestConfig::storage`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BacktestMode {
-    /// DB-backed: real transactions, positions and open orders are written
-    /// and read back (`HistoricalReplay`). Realistic, at roughly 5–10 DB
-    /// operations per bar.
+    /// Mirrors every settlement into Postgres.
     Db,
-    /// Fast in-memory: mocked CRUDs plus in-memory reconciliation
-    /// (`InMemoryReplay`). Roughly zero DB operations per bar; used for
-    /// sweeps and the multi-account rollup.
+    /// Keeps accounts in memory only.
     InMemory,
+}
+
+impl BacktestMode {
+    /// The storage this lane writes to.
+    pub fn storage(self) -> Storage {
+        match self {
+            Self::Db => Storage::Postgres,
+            Self::InMemory => Storage::Memory,
+        }
+    }
 }
 
 impl BacktestMode {
@@ -133,7 +151,7 @@ impl BacktestConfig {
             starting_capital_sgd,
             slippage_bps: 0.0,
             commission_model: CommissionModel::Tiered,
-            mode: BacktestMode::Db,
+            mode: BacktestMode::InMemory,
             subscribed_contracts: vec![build_contract_from_stock(
                 &"QQQ".to_string(),
                 &"NASDAQ".to_string(),
@@ -150,6 +168,11 @@ impl BacktestConfig {
     pub fn stock_bar_interval(mut self, d: Duration) -> Self {
         self.stock_bar_interval = d;
         self
+    }
+
+    /// Where this run keeps its account state (see [`Storage`]).
+    pub fn storage(&self) -> Storage {
+        self.mode.storage()
     }
 
     /// Run the active strategies together in one multi pass instead of

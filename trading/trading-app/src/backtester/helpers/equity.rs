@@ -3,7 +3,7 @@
 
 use crate::database::tables::DbTables;
 #[cfg(feature = "backtest")]
-use crate::backtester::setup::config::BacktestMode;
+use crate::backtester::config::BacktestMode;
 use chrono::{DateTime, Utc};
 use ibapi::contracts::Contract;
 use ibapi::contracts::SecurityType::ForexPair;
@@ -69,7 +69,7 @@ impl EquityCurve {
 /// `1.2713` when the pair cannot be priced.
 ///
 /// When the `backtest` feature is on and the replay thread has installed its
-/// [`InMemoryState`](crate::backtester::client::accounts::InMemoryState),
+/// [`Account`](crate::backtester::client::accounts::Account),
 /// the positions come from that state instead of the DB.
 ///
 /// # Limitations
@@ -84,7 +84,7 @@ pub async fn compute_snapshot(
     time: DateTime<Utc>,
     fallback_close: f64,
 ) -> EquitySnapshot {
-    // cfg-gated in-memory branch: if the thread-local InMemoryState is set
+    // cfg-gated in-memory branch: if the thread-local Account is set
     // (InMemoryReplay mode), read positions from it instead of the DB.
     #[cfg(feature = "backtest")]
     {

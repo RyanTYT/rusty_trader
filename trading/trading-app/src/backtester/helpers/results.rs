@@ -7,8 +7,12 @@
 //!
 //! [`BacktestResults::compute`] reads transactions from the DB (the realistic
 //! mode). [`BacktestResults::compute_in_memory`] reads them from the
-//! [`InMemoryState`] (the fast in-memory mode — no DB I/O, used by the sweep).
+//! [`Account`] (the fast in-memory mode — no DB I/O, used by the sweep).
 
+pub use crate::backtester::helpers::equity::{
+    compute_snapshot, compute_snapshot_from_positions, EquityCurve, EquitySnapshot,
+};
+use crate::backtester::helpers::equity::EquityCurve as _;
 use crate::database::tables::DbTables;
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,8 +27,8 @@ use crate::database::models_crud::transactions::transactions::{
     TransactionsCRUD, TransactionsFullKeys,
 };
 
-use crate::backtester::client::accounts::InMemoryState;
-use crate::backtester::output::equity::{EquityCurve, EquitySnapshot};
+use crate::backtester::client::accounts::Account;
+
 
 /// One completed backtest, serialized to `backtest_results_{name}.json`.
 ///
@@ -128,7 +132,7 @@ impl BacktestResults {
     }
 
     /// Compute from the in-memory state (the fast mode — no DB I/O; reads
-    /// transactions from the [`InMemoryState`]). Used by the sweep runner.
+    /// transactions from the [`Account`]). Used by the sweep runner.
     ///
     /// # Panics
     ///
@@ -136,14 +140,14 @@ impl BacktestResults {
     /// writer.
     pub fn compute_in_memory(
         equity: &EquityCurve,
-        state: &InMemoryState,
+        state: &Account,
         starting_capital: f64,
         bar_interval: Duration,
     ) -> Self {
         let txns = state
             .transactions
             .read()
-            .expect("InMemoryState transactions poisoned");
+            .expect("Account transactions poisoned");
         let tuples: Vec<(&str, &str, &str, f64, f64, f64)> = txns
             .iter()
             .map(|t| {
@@ -377,3 +381,4 @@ fn realized_per_trade_pnl(transactions: &[(&str, &str, &str, f64, f64, f64)]) ->
     }
     pnls
 }
+
