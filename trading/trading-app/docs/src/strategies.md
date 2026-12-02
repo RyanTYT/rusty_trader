@@ -1,10 +1,26 @@
-# Strategies and outcomes
+# Strategies
 
-A strategy is a synchronous consumer of bars. It owns no IBKR client, no
-database handle, and no Tokio task; it is called on its own consumer thread and
-returns a description of what should happen next.
+A strategy is a synchronous function over bars. It owns no client, no database
+handle and no task; it is called on its own consumer thread, and it answers with
+a description of what should happen next.
 
-## The contract
+## How a strategy is built
+
+1. **Implement `StrategyExecutor`.** One struct, one impl, no registration
+   boilerplate.
+2. **Declare contracts** in `get_contracts`. They are unioned with every other
+   strategy's and subscribed once.
+3. **Declare details** in `get_strategy_details`: display name, whether it is an
+   FX strategy, whether it wants fills back, and a tie-break priority.
+4. **Write `on_bar_update`.** Read the bar, update internal state, return one of
+   three outcomes.
+5. **Optionally add warm-up and fills.** `warm_up_data` primes state from history;
+   `on_fill` is called only when `hooks_execution` is true.
+
+That is the whole surface. Everything else — sizing, funding, parking,
+reconciliation — belongs to the order engine, not the strategy.
+
+## The trait
 
 ```rust
 pub trait StrategyExecutor: Send + Sync {
@@ -28,84 +44,66 @@ pub trait StrategyExecutor: Send + Sync {
 }
 ```
 
-`StrategyDetails` carries the display name, `is_fx_strategy`, `hooks_execution`
-(whether fills are forwarded back to the strategy), and a priority used only to
-break ties when two strategies claim the same contract.
+| Method | Called | Purpose |
+|---|---|---|
+| `get_name` | startup, on every write | Identity; it is the `strategy` column, so it must be stable. |
+| `get_contracts` | startup | The instruments to subscribe. |
+| `get_strategy_details` | startup | Display name, FX flag, fill hook, tie-break priority. |
+| `fund_strategy` | startup, live only | Weight and reallocation intent for the allocator. |
+| `on_bar_update` | every closed bar | The strategy itself. |
+| `warm_up_data` | once, before trading | Reads history and returns how far back it needed. |
+| `warmup_bars_required` | warm-up | A hint; the backtester uses an explicit window instead. |
+| `on_fill` | after a fill commits | Only when `hooks_execution`; must tolerate replays. |
 
-`StrategyEnum` is a generated union over the constructed strategies. The
-`strategy_enum!` macro produces the enum, a `Hash` by name, and the delegation
-`impl StrategyExecutor`, so dispatch is static and there is no `dyn` anywhere in
-the hot path. `metric_label` maps `(strategy, metric)` pairs to bounded
-Prometheus labels.
+`StrategyEnum` is the generated union over all constructed strategies. The
+`strategy_enum!` macro emits the enum, a `Hash` by name, and the delegating
+`impl StrategyExecutor`, so dispatch is static and the hot path has no `dyn`.
 
 ## Outcomes
 
-`on_bar_update` returns one of three things:
+`on_bar_update` returns exactly one of three things:
 
 | Outcome | Meaning | Who acts |
 |---|---|---|
-| `EmitOrders { place_orders, cancel_orders }` | The strategy already knows exactly what to do. | Order engine cancels, then places. |
-| `PendingDbQuery(Vec<AssetType>)` | The strategy wants the engine to compare targets with the current book. | Order engine reads targets, working orders and parked orders, then decides. |
-| `NoAction` | Nothing to do. | — |
+| `EmitOrders { place_orders, cancel_orders }` | The strategy has already built the orders it wants, including IBKR-specific order types and brackets. | The engine cancels, then places, verbatim. |
+| `PendingDbQuery(Vec<AssetType>)` | The strategy maintains a *target* book and wants the engine to reconcile it. | The engine reads targets, working orders and parked orders, then sizes and places. |
+| `NoAction` | Nothing to do this bar. | — |
 
-The split matters. `EmitOrders` is the fast path: no database read on the bar
-thread, deterministic latency, used by simple rule strategies. `PendingDbQuery`
-is the slow path: the engine owns reconciliation, funding and order sizing, so
-the strategy only has to maintain its *target* book. It is also the only path
-that can park an order when cash is short.
+`EmitOrders` is the escape hatch for anything the target-book model cannot say:
+trailing stops, brackets, OCA groups, order types the engine does not construct.
+`PendingDbQuery` is the normal path: the strategy writes a target, the engine owns
+the difference, the cash check and the parking.
 
-## Where a strategy runs
+## Where it runs
 
-Each strategy has a consumer slot on the SPMC ring of every contract it
-subscribes to. The consumer thread:
-
-1. Aggregates 5-second bars into the strategy's timeframe.
-2. Calls `on_bar_update` synchronously.
-3. Hands the outcome to the order engine.
-
-The call is synchronous even though the engine needs the database. The consumer
-thread bridges with `Handle::block_on` for the `PendingDbQuery` path;
-`handle_bar_update_outcome` therefore must not be called from an async worker
-(the tests run it under `spawn_blocking`). Keeping the strategy synchronous is
-what makes it testable: no futures, no hidden yields, deterministic ordering per
-contract.
-
-Warm-up runs once per strategy before trading. It reads history through the
-consolidator, arms its internal state, and (for fund sleeves) contributes to the
-per-run capital calculation. `warmup_bars_required` is a hint, not a contract;
-the backtester ignores it in favour of an explicit window.
-
-Fills are pushed back only when `hooks_execution` is true, and only after the
-execution transaction commits. `on_fill` is therefore idempotent-by-contract: the
-same fill may be replayed by a reconnect sync.
+One thread per strategy (`{name}_strat`) drains that strategy's ring cursors and
+calls `on_bar_update` synchronously, then hands the outcome to the order engine.
+The `PendingDbQuery` path bridges to the database with `Handle::block_on`; the
+tests run the same code under `spawn_blocking`. Being synchronous is what makes a
+strategy testable: no futures, no hidden yields, deterministic order per
+contract. A slow strategy delays only its own bars.
 
 ## Composition
 
-`strategy_wrappers` provides a small combinator language:
+`strategy_wrappers` is a small combinator language for the target-book path:
 
-- `BasicStrategy` turns a row into `Intent`s.
-- Gates (`GateLogic`) transform intents or veto them; a chain is itself a gate.
-- `SharesGate` is the single truncation point: intents become whole shares.
-- `FundGate` participates in the shared fund pool and applies per-sleeve
-  capital scaling.
+- `BasicStrategy` turns a row into intents.
+- Gates transform or veto intents; a chain is itself a gate (`GateEnum::Chain` is
+  the only nesting point).
+- `SharesGate` is the single place intents become whole shares.
+- `FundGate` participates in the shared fund pool and applies per-sleeve scaling.
 
-The only nesting point is `GateEnum::Chain`; everything else is a leaf. The
-wrapper layer performs no I/O, which is why it can be property-tested without a
-database.
-
-The `blended5` fund (private) runs four sleeves — Connors, MACD, RSI, and a
-VBO/stack sleeve — each a `SleeveExecutor` with its own gate chain, all sharing
-one fund ledger. That design is described in [Funding and FX](funding.md).
+The wrapper layer performs no I/O, which is why it can be tested without a
+database. The private `blended5` fund is four `SleeveExecutor`s sharing one fund
+ledger; see [Funding and FX](funding.md).
 
 ## Drawbacks
 
-- Synchronous flushing plus `block_on` means a slow database read delays that
-  contract's bars; there is no per-strategy backpressure beyond the ring.
-- The outcome vocabulary is coarse: a strategy cannot express "place A, then
-  place B only if A fills" — that sequencing belongs to the engine or to
-  bracket orders.
-- `StrategyEnum` is closed at compile time. Adding a strategy requires editing
-  the enum invocation and `init_strategies`, by design: no runtime plugin
-  loading.
-- Warm-up is a single method with feature-flagged arguments; it is the least
+- The synchronous call plus `block_on` means a slow read delays that strategy's
+  bars; there is no backpressure beyond the ring.
+- The outcome vocabulary cannot express sequencing ("place A, then B if A
+  fills") — that is the engine's job or a bracket order.
+- `StrategyEnum` is closed at compile time; adding a strategy means editing the
+  enum invocation and `init_strategies`.
+- Warm-up is a single method with a feature-flagged argument, and it is the least
   uniform part of the trait.

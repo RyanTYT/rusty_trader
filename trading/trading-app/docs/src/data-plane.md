@@ -1,90 +1,73 @@
-# Data plane: bars, rings, consumers
+# Data plane: ring, producers, consumers
 
-The bot is driven by IBKR market-data subscriptions. The data plane turns those
-subscriptions into two things: real-time prices for decision-making, and
-aggregated bars for strategies and persistence.
+Live bars move through three things: one single-producer/multi-consumer ring per
+subscription, one producer thread that fills them, and consumers that drain them
+into Postgres and into strategies.
 
-## Producer per contract
+## The SPMC ring
 
-`MarketDataHandler` owns the subscription registry. A `DataSubscription` is
-identified by the instrument (symbol, exchange, currency, security type; options
-add expiry/strike/multiplier/right) and by what is being requested
-(`Trades`, `MidPoint`, `Bid`, `Ask`). Two strategies asking for the same
-instrument therefore share one subscription.
+Each `DataSubscription` (instrument + what-to-show) owns a ring of 128 slots.
+The market-data thread is the only writer; every consumer keeps its own cursor
+and pops independently, so a slow consumer neither blocks the producer nor the
+other consumers. A push that finds the ring full is retried a bounded number of
+times and then dropped — the ring is a decoupling buffer, not a queue with
+guaranteed delivery, and its capacity is what bounds how far behind a consumer
+can fall before it sees a gap.
 
-For each subscription, a producer thread (`MarketDataProducer`) owns the IBKR
-subscription and pushes bars into an SPMC ring:
+## Producers
 
-```text
-IBKR ──5s bars──▶ producer thread ──try_push──▶ SpmcRingBuffer<Bar, 128, 10>
-                                                     │            │
-                                                     ▼            ▼
-                                               DB consumer   strategy consumers
-```
+The bot's contract set is the union of what every strategy asks for plus the
+contracts needed for prices and FX. Duplicates collapse on `DataSubscription`, so
+each instrument is subscribed once no matter how many strategies use it.
 
-Design points:
+One OS thread (`market-data-producer-group`) owns every stream. It runs a
+synchronous loop — the IBKR client is blocking, so this is a kernel thread, not a
+Tokio task — polls all subscriptions every 5 seconds on the bar grid, and pushes
+each closed bar into that subscription's ring.
 
-- **One OS thread per contract.** `ibapi` is compiled with its `sync` feature;
-  every call blocks. Keeping producers on kernel threads isolates that blocking
-  from the Tokio runtime.
-- **The ring is lock-free** and bounded (capacity 128, ten consumer slots). A
-  full ring applies backpressure: the producer retries briefly, then logs a
-  dropped bar rather than blocking the subscription.
-- **Consumers are independent.** The DB consumer aggregates and persists bars;
-  each strategy consumer aggregates into its own timeframe. A slow DB write does
-  not stall a strategy, and vice versa.
-- **Timing is aligned to the bar clock.** Producers prime their schedule at
-  startup and wake ahead of the next boundary; `BAR_INTERVAL` is 5 s with a short
-  hot-window spin. Twelve consecutive misses trigger a resubscribe. Subscriptions
-  for the equity open begin roughly 30 s early so the first bar is not lost.
+The loop never blocks on a consumer: it pushes and moves on. Resubscription is
+driven from the same thread after missed bars (`STALE_AFTER = 60 s`), and equities
+start a little before the open so the first bar is not lost.
 
-## Aggregation
+## Consumers
 
-`aggregate_bars` turns 5-second bars into epoch-aligned buckets: 60 s for FX,
-300 s for equities/options. For each bucket it takes the first open, the extrema,
-the last close, and the volume sum. The bucket that is still forming is withheld
-until the next bar closes it; the pending bucket stays queued.
+Two kinds of consumer drain the rings, and they are deliberately separate.
+Bars arrive at 5 seconds and for the DB consumer, are aggregated to the storage timeframe (60 s for
+FX, 300 s for equities) while for Strategy consumer, are aggregated to whatever timeframe each strategy asked for. 
 
-Known wrinkle: a bucket already in progress when the process starts can be
-emitted as a partial bar. It is documented and tolerated; the strategy layer
-treats the first bar after warm-up as provisional.
+### DB consumer
+
+One thread drains every ring and writes the bars to TimescaleDB. It first
+updates the in-memory price cache, then fires a fire-and-forget upsert; a slow
+database therefore delays storage but not trading. Because all DB consumers
+share one thread, one slow table does not multiply into one slow thread per
+instrument.
+
+### Strategy consumer
+
+Each strategy has its own thread (`{name}_strat`). It drains the rings for its
+contracts, calls `on_bar_update` synchronously, and hands the returned outcome to
+the order engine (`PendingDbQuery` outcomes are executed with `Handle::block_on`).
+
+If a strategy is slow, it can miss or delay the next bar, and that delay
+compounds for that strategy. It does not affect the others: every strategy has
+its own thread and its own ring cursors, so one heavy strategy cannot stall a
+light one, and none of them can stall the DB consumer. The ring's fixed capacity
+is the limit on how much slack exists before the producer starts dropping bars
+for the slow consumer; proper backpressure accounting there is a known gap.
 
 ## Consolidator and prices
 
-`Consolidator` is the read-side facade used by strategies and the order engine:
-
-- **Price lookups** are memoised (15 min TTL) and keyed by contract + VWAP flag +
-  generic ticks.
-- **Strategy values** (SGD equity per strategy) are memoised for 60 s.
-- **Contract details** are cached for five days / 100 entries.
-- `refresh_if_stale` checks the newest stored bucket against
-  `last_bar_available`; when data is missing it populates history through the
-  same subscription machinery.
-- Trading-calendar rules are encoded in `last_bar_available` and
-  `is_fx_trading_datetime`: equities 09:30–16:30 New York on a 5-minute grid,
-  options 09:00–16:00, FX Sunday 17:00 to Friday 17:00, with New Year, Christmas
-  and Good Friday excluded.
-
-The backtester substitutes a `Consolidator::new_for_backtest` that never
-memoises: every read goes to the replay oracle, so results are deterministic.
-
-## DB consumer
-
-The DB consumer updates the in-memory price cache **before** the TimescaleDB
-upsert. The upsert is fire-and-forget; a failed write is logged, not retried.
-That ordering is deliberate: a stale DB row is recoverable (the next bucket
-overwrites it), a stale cache is not.
-
-In the grouped mode one thread services several subscriptions; the active set is
-recomputed each cycle from the contract scheduler, so subscriptions outside
-market hours cost nothing.
+Consumers do not read the ring directly for prices. The consolidator sits in
+front of it and memoises: 15 minutes for a current price, 60 seconds for a
+strategy's SGD value, and a 5-day / 100-entry contract-details cache. It also
+owns the session calendar: equities 09:30–16:30 New York on a 5-minute grid,
+options 09:00–16:00, FX Sunday 17:00 to Friday 17:00, with New York holidays and
+Good Friday excluded. That calendar is what decides whether "the last bar" is
+current or stale.
 
 ## Drawbacks
 
-- Thread-per-contract and 128/10 ring sizing impose a practical ceiling on the
-  number of simultaneous subscriptions.
-- The ring drops bars under sustained backpressure instead of blocking; the
-  strategy sees gaps rather than latency.
-- Price and value memoisation means a strategy can act on data up to 15 minutes
-  old unless it explicitly bypasses the cache.
-- The calendar knows holidays, not half-days or exchange-specific closures.
+- A missed bar is silent; only the consumer's missed-bar count reveals it
+    - Notably, if a warning shows, it simply means that for that "round" of polling, no bar arrived (but the bar might very well arrive and be drained on the next poll)
+- Tick-level data is not supported yet, but if needed, requires little engineering to incorporate (just update the subscription call site, and pass the config to the strategy consumer function)

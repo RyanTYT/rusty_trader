@@ -1,0 +1,31 @@
+/* Wide mermaid diagrams: scroll rather than shrink, and click to expand. */
+pre.mermaid {
+  overflow-x: auto;
+  text-align: center;
+  cursor: zoom-in;
+}
+
+pre.mermaid svg {
+  max-width: none !important;
+  min-width: 760px;
+  height: auto;
+}
+
+pre.mermaid.mermaid-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  margin: 0;
+  padding: 2rem;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-out;
+}
+
+pre.mermaid.mermaid-zoom svg {
+  max-width: 96vw !important;
+  max-height: 92vh;
+  min-width: 0;
+}

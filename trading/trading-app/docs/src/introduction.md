@@ -20,12 +20,12 @@ type and method, including private ones.
 If you have ten minutes:
 
 1. [Architecture](architecture.md) — the map.
-2. [Execution and the OMS](execution.md) — what happens when a fill arrives.
+2. [Executions and the OMS](execution.md) — what happens when a fill arrives.
 3. [Decisions and trade-offs](decisions.md) — the choices, and what they cost.
 
 If you are here to change code:
 
-1. [Persistence and transactions](persistence.md) — every write goes through this.
+1. [CRUD and macros](crud-and-macros.md) — every write goes through this.
 2. [Testing](testing.md) and [JSON scenario suites](scenarios.md) — how changes are verified without a gateway.
 3. [Known bugs](known_bugs.md) — what is deliberately not fixed.
 

@@ -56,7 +56,7 @@ The plan encodes state in `order_ref`:
 
 | Order | `order_ref` | Why |
 |---|---|---|
-| Opening head | `"{strategy}:{price}"` | The price is the reference for later funding; the suffix is also the parked-store key. |
+| Opening head | `"{strategy}:{price}"` | The price is the reference for later funding; the suffix is also the parked-store key. The `":{price}"` portion is later stripped on order submission |
 | Closing head | `"{strategy}"` | Matches the working orders it replaces. |
 | FX root | `"{strategy}"` | Executed immediately. |
 
@@ -93,15 +93,6 @@ run**, not process-global:
 
 The interior mutability assumes the run's single-thread execution contract; the
 `unsafe impl Sync` in `fund_gate.rs` documents why that is sound.
-
-## A bug worth remembering
-
-Option openings were silently dropped for months. The budget builder only saw
-the `CASH:` rows present in the diff slice it was given, and the engine passed
-each asset type's diffs separately — option diffs contain no cash rows, so every
-option opening had `available = 0`. The fix was not in the allocator: the engine
-now collates stock **and** option diffs (always including the cash rows) into one
-plan, so a stock closing can fund an option opening in the same pass.
 
 ## Drawbacks
 

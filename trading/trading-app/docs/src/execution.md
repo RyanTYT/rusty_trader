@@ -93,7 +93,7 @@ resolves the strategy, then spawns a task that owns a single `DbTxn`:
 4. If there is an open order: update or delete it, insert the transaction,
    apply the same deltas, commit, then hooks and release.
 
-Semantics that are easy to get wrong:
+The following rules are in place:
 
 - **Full fill** is `cumulative_quantity == ⟨order quantity⟩`; the row is deleted.
   There is no over-fill check.
@@ -102,10 +102,6 @@ Semantics that are easy to get wrong:
   execution's `shares`, not by the cumulative. IBKR's cumulative is authoritative
   for the counter because a reconnect can deliver a fill whose earlier partials
   were never seen.
-- **Signs**: `side == "BOT"` is positive for transactions and positions; cash is
-  the opposite. This is implemented in one place in each table's mapping so the
-  two can never disagree (an earlier version signed them from opposite sides;
-  see [Known bugs](known_bugs.md)).
 - **Cash**: position rows whose `stock` is `CASH:<currency>` are cash balances;
   for non-FX strategies an instrument position named `FX:a:b` is rewritten to
   `CASH:a` before the delta is applied.
@@ -124,15 +120,22 @@ directly. SQL triggers merge them into the transaction row:
 - when the transaction is inserted, a data-modifying CTE applies the latest staged
   fee and deletes only the rows it applied.
 
-Last report wins. The lock is what prevents a commission and its fill from
-missing each other under concurrency.
+Last report wins. The race that matters is a commission arriving while its fill is
+still uncommitted: `FOR UPDATE` cannot see a row another transaction has inserted
+but not committed, so the commission would find nothing, the fill's insert trigger
+would find no staged fee, and the commission would never be applied. The fix is an
+**execution-id lock**: `pg_advisory_xact_lock(hashtextextended(NEW.execution_id, 0))`
+is taken in the `BEFORE INSERT` trigger on `stock_transactions` and
+`option_transactions` and again at the top of `try_apply_commission_to_transaction`.
+Both sides serialise on the same execution id, so whichever arrives second sees
+the other's committed row.
 
 ## Drawbacks
 
 - `order_ref` parsing is a string protocol shared across strategies, the engine
   and the parked-order store. It is the most likely source of future bugs.
 - A dead client panics in `place_order`; only the checked variant is safe.
-- Over-fills are not detected; the code trusts IBKR's cumulative quantity.
+- Over-fills are not detected; the code trusts IBKR's cumulative quantity (though I doubt this ever happens in reality)
 - The controller is a process global, which makes two engines in one process
   impossible (intentional, but it also means tests must exercise the handlers
   directly rather than the controller).

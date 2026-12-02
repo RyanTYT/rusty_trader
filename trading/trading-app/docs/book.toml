@@ -12,3 +12,10 @@ build-dir = "book"
 default-theme = "rust"
 git-repository-url = "https://github.com/RyanTYT/rusty_trader"
 site-url = "/rusty_trader/"
+additional-css = ["custom.css"]
+additional-js = ["mermaid.min.js", "mermaid-init.js", "custom.js"]
+
+[preprocessor]
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"
