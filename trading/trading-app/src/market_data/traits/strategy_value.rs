@@ -139,7 +139,11 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                 let mut db = crate::database::db::DbDirect::connect(&pool);
                 let mut positions = Vec::new();
                 for asset in [AssetType::Stock, AssetType::Option] {
-                    positions.extend(db.current_positions(&asset).get_pos_by_strat(&strategy).await?);
+                    positions.extend(
+                        db.current_positions(&asset)
+                            .get_pos_by_strat(&strategy)
+                            .await?,
+                    );
                 }
                 Ok::<_, String>(positions)
             }
