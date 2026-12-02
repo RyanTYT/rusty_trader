@@ -349,6 +349,9 @@ macro_rules! implement_mem_crud {
                 pk: &$pk,
                 uk: &$uk,
             ) -> Result<u64, $crate::database::db::DbError> {
+                if ::crud_insertable::Insertable::opt_column_names(uk).is_empty() {
+                    return Ok(0);
+                }
                 let key = ($pk_key)(pk);
                 let strategies: Vec<String> = match ($pk_strategy)(pk) {
                     Some(strategy) => vec![strategy],
@@ -501,6 +504,9 @@ macro_rules! implement_mem_crud {
                 pk: &$pk,
                 uk: &$uk,
             ) -> Result<u64, $crate::database::db::DbError> {
+                if ::crud_insertable::Insertable::opt_column_names(uk).is_empty() {
+                    return Ok(0);
+                }
                 let id = ($pk_id)(pk);
                 for (_, account) in self.0.snapshot() {
                     let mut table = account.$table.write().expect("account table poisoned");
