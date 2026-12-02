@@ -32,11 +32,20 @@ use crate::broker::contract_broker::ContractBroker;
 //     schedule: BTreeMap<NaiveDate, Option<TradingHours>>,
 // }
 
-/// Trading-hours questions answered per contract.
+/// ```text
+/// pub trait ContractScheduler {
+///     // Required methods
+///     fn add_schedule(&mut self, contract: &Contract) -> Result<(), String>;
 ///
-/// Implementations are queried both from the bar producers (should I poll?) and
-/// from the align/prime helpers (what is the next boundary?), so they must be
-/// cheap after warm-up and safe to call concurrently.
+///     fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String> where I: IntoIterator<Item = Contract>;
+///
+///     fn is_trading(&self, contract: &Contract) -> Result<bool, String>;
+///
+///     fn get_next_latest_unavailable_data<'a>( &self, contracts: impl IntoIterator<Item = &'a Contract>, ) -> Result<DateTime<Utc>, String>;
+///
+///     fn get_next_earliest_available_data<'a>( &self, contracts: impl IntoIterator<Item = &'a Contract>, ) -> Result<DateTime<Utc>, String>;
+/// }
+/// ```
 pub trait ContractScheduler {
     /// Register one contract and fetch its schedule up front.
     fn add_schedule(&mut self, contract: &Contract) -> Result<(), String>;

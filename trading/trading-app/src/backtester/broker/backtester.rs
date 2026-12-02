@@ -10,6 +10,17 @@ use crate::backtester::client::client::BacktestClient;
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 
 /// One run's bar cursor.
+///
+/// ```text
+/// pub trait Backtester {
+///     // Required methods
+///     fn begin_warm_up(&self);
+///
+///     fn end_warm_up(&self);
+///
+///     fn get_next_bars(&self) -> Option<Vec<Option<HistoricalDataFullKeys>>>;
+/// }
+/// ```
 pub trait Backtester {
     /// Opens the warm-up: reads see the driver's clock until [`Self::end_warm_up`].
     fn begin_warm_up(&self);

@@ -101,9 +101,8 @@ struct BacktestFile {
 /// Backtest entry point: connect, migrate, read `backtest.json`, run.
 ///
 /// `multi_run: true` sends the active strategies through one
-/// [`run_multi_route`](trading_app::backtester::run_multi_route) pass over the
-/// union of contracts; otherwise each active strategy gets its own
-/// [`run_backtest`](trading_app::backtester::run_backtest).
+/// [`run`](trading_app::backtester::run) pass over the union of contracts;
+/// otherwise each active strategy gets its own `run` pass.
 ///
 /// # Errors
 ///

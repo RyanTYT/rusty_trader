@@ -1,7 +1,7 @@
-//! Port for streaming realtime bars from the broker.
+//! Trait for streaming realtime bars from the broker.
 //!
 //! The live producer group multiplexes several subscriptions on one OS thread,
-//! so the port returns a **lazy poll iterator** rather than a blocking stream:
+//! so the trait returns a **lazy poll iterator** rather than a blocking stream:
 //!
 //! - `next()` performs one non-blocking [`Subscription::try_next`] poll;
 //! - `Ok(bar)` is one realtime bar;
@@ -52,6 +52,13 @@ fn should_resubscribe(now: i64, last_seen: i64, trading: bool) -> bool {
 ///
 /// The returned iterator is non-blocking and is meant to be polled in a loop by
 /// the producer group; see the module docs for the `None`/`Err` contract.
+///
+/// ```text
+/// pub trait MarketDataFeed: Send + Sync {
+///     // Required method
+///     fn realtime_bars<S: ContractScheduler + Send + Sync + 'static>( &self, contract: Contract, what_to_show: WhatToShow, schedule: Arc<S>, ) -> impl Iterator<Item = Result<Bar, Error>> + Send;
+/// }
+/// ```
 pub trait MarketDataFeed: Send + Sync {
     /// Subscribes to 5-second bars for `contract`.
     ///

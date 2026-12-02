@@ -524,6 +524,21 @@ implement_crud_trait_for_interface!(
 /// All methods return `Result<_, String>` (the historical error style) and run
 /// on the executor the interface was built with, so they participate in the
 /// caller's transaction.
+
+/// ```text
+/// pub trait CurrentPositionsOps {
+///     // Required methods
+///     async fn get_pos_by_strat( &mut self, strategy: &str, ) -> Result<Vec<CurrentPositionsFullKeys>, String>;
+///
+///     async fn get_pos_by_pk( &mut self, pk: CurrentPositionsPrimaryKeys, ) -> Result<Option<CurrentPositionsFullKeys>, String>;
+///
+///     async fn get_all_pos_grouped(&mut self) -> Result<Vec<CurrentPositionsFullKeys>, String>;
+///
+///     async fn get_all_pos_grouped_by_strat( &mut self, ) -> Result<Vec<CurrentPositionsFullKeys>, String>;
+///
+///     async fn update_positions_additive( &mut self, pk: CurrentPositionsPrimaryKeys, uk: CurrentPositionsUpdateKeys, ) -> Result<(), String>;
+/// }
+/// ```
 pub trait CurrentPositionsOps {
     /// All rows for exactly `strategy`, in both tables of this variant only.
     ///

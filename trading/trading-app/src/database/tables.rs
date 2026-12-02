@@ -72,6 +72,20 @@ use crate::database::models_crud::transactions::transactions::TransactionsCRUD;
 /// # Ok(())
 /// # }
 /// ```
+///
+/// ```text
+/// pub trait DbTables: DbConn {
+///     // One accessor per table, borrowed from the session.
+///     fn logs(&mut self) -> LogsCRUD<'_>;
+///     fn staged_commissions(&mut self) -> StagedCommissionsCRUD<'_>;
+///     fn open_orders(&mut self, asset: &AssetType) -> OpenOrdersCRUD<'_>;
+///     fn open_stock_orders(&mut self) -> OpenStockOrdersCRUD<'_>;
+///     fn current_positions(&mut self, asset: &AssetType) -> CurrentPositionsCRUD<'_>;
+///     fn target_positions(&mut self, asset: &AssetType) -> TargetPositionsCRUD<'_>;
+///     fn transactions(&mut self, asset: &AssetType) -> TransactionsCRUD<'_>;
+///     // … one per remaining table
+/// }
+/// ```
 pub trait DbTables: DbConn {
     // ── standalone tables ──────────────────────────────────────────────
     /// Logs table (`logs.logs`). Append-only: the wrapper exposes `create`

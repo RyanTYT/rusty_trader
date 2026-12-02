@@ -21,7 +21,7 @@
 //!
 //! # Invariants
 //! - An opening head carries `order_ref = "{strategy}:{price}"`. That suffix is a parked-order
-//!   key only: [`place_backed_up_orders`](crate::execution::order_update_stream::event_handlers::execution)
+//!   key only: `place_backed_up_orders`
 //!   rewrites it to the bare strategy before submission, so it never reaches the open-order
 //!   table.
 //! - A fully funded opening is placed (`order_batches`); a partially funded one is parked

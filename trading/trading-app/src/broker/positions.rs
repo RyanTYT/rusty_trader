@@ -60,6 +60,19 @@ macro_rules! timeout_iter {
 /// The `Client` implementation panics when the subscription cannot be created
 /// (for example, an unknown execution filter); stream errors afterwards are
 /// reported as `Err` values.
+///
+/// ```text
+/// pub trait PositionsTracker {
+///     // Required methods
+///     fn get_executions( &self, filter: ExecutionFilter, ) -> impl Iterator<Item = Result<Executions, Error>>;
+///
+///     fn get_all_open_orders(&self) -> impl Iterator<Item = Result<Orders, Error>>;
+///
+///     fn get_account_updates( &self, account_id: &AccountId, ) -> impl Iterator<Item = Result<AccountUpdate, Error>>;
+///
+///     fn get_positions_multi( &self, account_id: Option<&AccountId>, model_code: Option<&ModelCode>, ) -> impl Iterator<Item = Result<PositionUpdateMulti, Error>>;
+/// }
+/// ```
 pub trait PositionsTracker {
     /// Streams executions matching `filter`.
     ///

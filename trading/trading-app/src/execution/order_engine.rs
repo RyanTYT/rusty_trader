@@ -112,10 +112,12 @@ use crate::{
 //     // pub(super) account: String,
 // }
 
-/// The order router a run is allowed to drive.
+/// ```text
+/// pub trait LocalOrderBroker: OrderRouter + Send + Sync + 'static {
+///     // Required methods
 ///
-/// Live submissions hop onto spawned tasks, so the router must be shareable;
-/// a replay keeps everything on its own thread and needs no such guarantee.
+/// }
+/// ```
 #[cfg(not(feature = "backtest"))]
 pub trait LocalOrderBroker: OrderRouter + Send + Sync + 'static {}
 #[cfg(not(feature = "backtest"))]

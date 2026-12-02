@@ -1,4 +1,4 @@
-//! Contract validation behind the [`ContractBroker`] port.
+//! Contract validation behind the [`ContractBroker`] trait.
 //!
 //! Strategies and event handlers hold a raw [`Contract`] (often built from a
 //! symbol alone). Before using it for an order or a position key, it must be
@@ -23,6 +23,15 @@ use crate::{
 /// Implementations must be cheap to call repeatedly: this sits on the fill and
 /// open-order paths. Return `None` when the contract cannot be resolved (unknown
 /// symbol, ambiguous option, IBKR error); callers treat that as "reject".
+///
+/// ```text
+/// pub trait ContractBroker {
+///     // Required methods
+///     fn get_validated_contract(&self, contract: Contract) -> Option<Contract>;
+///
+///     fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails>;
+/// }
+/// ```
 pub trait ContractBroker {
     /// Returns the validated contract, or `None` if it cannot be resolved.
     fn get_validated_contract(&self, contract: Contract) -> Option<Contract>;

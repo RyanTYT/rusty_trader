@@ -1,4 +1,4 @@
-//! Ports through which market data and strategy values are injected.
+//! Traits through which market data and strategy values are injected.
 //!
 //! The rest of the crate depends on these traits rather than on
 //! [`ibapi::Client`] or [`Consolidator`](crate::market_data::consolidator::Consolidator)
@@ -10,7 +10,7 @@
 //! - [`strategy_value::GetStrategyValue`] — SGD value of a strategy's positions.
 //!
 //! Contract resolution ([`ContractBroker`](crate::broker::contract_broker::ContractBroker))
-//! lives in [`crate::broker`] with the client-facing ports; it is not a
+//! lives in [`crate::broker`] with the client-facing traits; it is not a
 //! market-data read.
 //!
 //! `available_funds.rs` is **disabled** (its `pub mod` line is commented out):

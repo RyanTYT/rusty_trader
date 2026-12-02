@@ -1,4 +1,4 @@
-//! Minimal broker-side price port: one snapshot price.
+//! Minimal broker-side price trait: one snapshot price.
 //!
 //! This is the transport-level half of price lookup. It knows how to ask the
 //! broker for a snapshot, how to retry once with delayed data, and how to
@@ -32,16 +32,25 @@ pub enum PriceExtraction {
     Err(String),
 }
 
-/// Minimal port for a current price.
+/// Minimal trait for a current price.
 ///
 /// Implementations perform one snapshot request. They may switch the client to
 /// delayed data temporarily, but must restore the previous market-data type
 /// before returning.
+///
+/// ```text
+/// pub trait PriceSource {
+///     // Required methods
+///     fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String>;
+///
+///     fn historical_bars( &self, request: &HistoricalBarsRequest, ) -> Result<Vec<HistoricalBar>, String>;
+/// }
+/// ```
 pub trait PriceSource {
     /// Returns a snapshot price for `contract`.
     ///
     /// `vwap = true` requests the VWAP tick (233). The generic-tick list is not
-    /// part of this port; callers that need specific ticks should extend it.
+    /// part of this trait; callers that need specific ticks should extend it.
     fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String>;
 
     /// Fetches historical bars for one request window.

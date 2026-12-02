@@ -1,6 +1,6 @@
 //! SGD valuation of a strategy's book.
 //!
-//! [`GetStrategyValue`] is the read port used by fund gates and the HTTP
+//! [`GetStrategyValue`] is the read trait used by fund gates and the HTTP
 //! strategy-value endpoint. A value is computed as:
 //!
 //! 1. read the strategy's current stock positions (the stock table already
@@ -40,7 +40,12 @@ use crate::{
     market_data::consolidator::{Consolidator, MemoisedConsolidatorFns},
 };
 
-/// Reads a strategy's signed market value in SGD.
+/// ```text
+/// pub trait GetStrategyValue {
+///     // Required method
+///     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
+/// }
+/// ```
 pub trait GetStrategyValue {
     /// Returns `sum(quantity * SGD price)` over the strategy's positions.
     ///

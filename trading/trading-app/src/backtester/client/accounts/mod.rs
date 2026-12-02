@@ -4,7 +4,7 @@
 //! engine reads and writes for one strategy: current positions, target
 //! positions, open orders and transactions. The tables are keyed and shaped
 //! exactly like their SQL counterparts, so the same CRUD methods answer from
-//! memory when [`crate::backtester::session`] has an [`InMemSession`] installed
+//! memory when [`crate::backtester::session`] has an `InMemSession` installed
 //! and reach Postgres otherwise.
 //!
 //! [`Accounts`] owns one account per strategy and hands out handles that
