@@ -4,7 +4,7 @@
 //! Happy paths: the target-vs-current diff for one instrument and for a
 //! strategy, and the strategy-scoped clear. Each test talks to a live database.
 
-use crate::common::{SessionKind, TestDb, TestSession, tag};
+use crate::common::{tag, SessionKind, TestDb, TestSession};
 use trading_app::database::crud::CRUDTrait;
 use trading_app::database::models::{
     AssetType, CurrentOptionPositionsFullKeys, CurrentStockPositionsFullKeys, Status,
@@ -19,6 +19,7 @@ use trading_app::database::models_crud::target_positions::target_stock_positions
 use trading_app::database::tables::DbTables;
 
 async fn seed_strategy(s: &mut TestSession, name: &str) {
+    s.ensure_account(name);
     s.strategy()
         .create_or_ignore(&StrategyFullKeys {
             strategy: name.to_string(),
@@ -112,164 +113,164 @@ fn as_option(diff: &TargetPositionsQtyDiff) -> &TargetOptionPositionsQtyDiff {
 #[ignore = "requires a live database"]
 async fn diff_by_pk_is_empty_then_target_then_net_of_current() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
-        .await
-        .unwrap();
-    let strategy = tag("tp_pk_stock");
-    seed_strategy(&mut s, &strategy).await;
+    for kind in [SessionKind::Direct, SessionKind::Mem] {
+        let mut s = TestSession::new(&db.pool, kind).await.unwrap();
+        let strategy = tag("tp_pk_stock");
+        seed_strategy(&mut s, &strategy).await;
 
-    let target = target_stock(&tag("tp_target"), &strategy);
-    let pk = stock_pk(&target);
+        let target = target_stock(&tag("tp_target"), &strategy);
+        let pk = stock_pk(&target);
 
-    let empty = s
-        .target_positions(&AssetType::Stock)
-        .get_target_pos_diff_by_pk(pk.clone())
-        .await
-        .unwrap();
-    assert!(empty.is_empty());
+        let empty = s
+            .target_positions(&AssetType::Stock)
+            .get_target_pos_diff_by_pk(pk.clone())
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
 
-    s.target_stock_positions().create(&target).await.unwrap();
-    let one = s
-        .target_positions(&AssetType::Stock)
-        .get_target_pos_diff_by_pk(pk.clone())
-        .await
-        .unwrap();
-    assert_eq!(one.len(), 1);
-    assert_eq!(as_stock(&one[0]).qty_diff, 100.0);
-    assert_eq!(as_stock(&one[0]).current_qty, 0.0);
+        s.target_stock_positions().create(&target).await.unwrap();
+        let one = s
+            .target_positions(&AssetType::Stock)
+            .get_target_pos_diff_by_pk(pk.clone())
+            .await
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(as_stock(&one[0]).qty_diff, 100.0);
+        assert_eq!(as_stock(&one[0]).current_qty, 0.0);
 
-    s.current_stock_positions()
-        .create(&current_stock(
-            &tag("tp_current"),
-            &strategy,
-            &target.stock,
-            40.0,
-        ))
-        .await
-        .unwrap();
+        s.current_stock_positions()
+            .create(&current_stock(
+                &tag("tp_current"),
+                &strategy,
+                &target.stock,
+                40.0,
+            ))
+            .await
+            .unwrap();
 
-    let one = s
-        .target_positions(&AssetType::Stock)
-        .get_target_pos_diff_by_pk(pk)
-        .await
-        .unwrap();
-    assert_eq!(one.len(), 1);
-    assert_eq!(as_stock(&one[0]).qty_diff, 60.0);
-    assert_eq!(as_stock(&one[0]).current_qty, 40.0);
+        let one = s
+            .target_positions(&AssetType::Stock)
+            .get_target_pos_diff_by_pk(pk)
+            .await
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(as_stock(&one[0]).qty_diff, 60.0);
+        assert_eq!(as_stock(&one[0]).current_qty, 40.0);
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires a live database"]
 async fn diff_by_strat_returns_zero_one_many_and_excludes_other_strategies() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
-        .await
-        .unwrap();
-    let strategy = tag("tp_strat_a");
-    let other = tag("tp_strat_b");
-    seed_strategy(&mut s, &strategy).await;
-    seed_strategy(&mut s, &other).await;
+    for kind in [SessionKind::Direct, SessionKind::Mem] {
+        let mut s = TestSession::new(&db.pool, kind).await.unwrap();
+        let strategy = tag("tp_strat_a");
+        let other = tag("tp_strat_b");
+        seed_strategy(&mut s, &strategy).await;
+        seed_strategy(&mut s, &other).await;
 
-    let empty = s
-        .target_positions(&AssetType::Stock)
-        .get_target_pos_diff_by_strat(&strategy)
-        .await
-        .unwrap();
-    assert!(empty.is_empty());
+        let empty = s
+            .target_positions(&AssetType::Stock)
+            .get_target_pos_diff_by_strat(&strategy)
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
 
-    let first = target_stock(&tag("tp_s1"), &strategy);
-    let second = target_stock(&tag("tp_s2"), &strategy);
-    let foreign = target_stock(&tag("tp_s3"), &other);
-    s.target_stock_positions().create(&first).await.unwrap();
-    s.target_stock_positions().create(&second).await.unwrap();
-    s.target_stock_positions().create(&foreign).await.unwrap();
-    s.current_stock_positions()
-        .create(&current_stock(&tag("tp_c1"), &strategy, &first.stock, 30.0))
-        .await
-        .unwrap();
+        let first = target_stock(&tag("tp_s1"), &strategy);
+        let second = target_stock(&tag("tp_s2"), &strategy);
+        let foreign = target_stock(&tag("tp_s3"), &other);
+        s.target_stock_positions().create(&first).await.unwrap();
+        s.target_stock_positions().create(&second).await.unwrap();
+        s.target_stock_positions().create(&foreign).await.unwrap();
+        s.current_stock_positions()
+            .create(&current_stock(&tag("tp_c1"), &strategy, &first.stock, 30.0))
+            .await
+            .unwrap();
 
-    let rows = s
-        .target_positions(&AssetType::Stock)
-        .get_target_pos_diff_by_strat(&strategy)
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|r| as_stock(r).strategy == strategy));
+        let rows = s
+            .target_positions(&AssetType::Stock)
+            .get_target_pos_diff_by_strat(&strategy)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| as_stock(r).strategy == strategy));
 
-    let first_diff = rows
-        .iter()
-        .map(as_stock)
-        .find(|d| d.stock == first.stock)
-        .expect("first target");
-    assert_eq!(first_diff.qty_diff, 70.0);
-    assert_eq!(first_diff.current_qty, 30.0);
+        let first_diff = rows
+            .iter()
+            .map(as_stock)
+            .find(|d| d.stock == first.stock)
+            .expect("first target");
+        assert_eq!(first_diff.qty_diff, 70.0);
+        assert_eq!(first_diff.current_qty, 30.0);
 
-    let second_diff = rows
-        .iter()
-        .map(as_stock)
-        .find(|d| d.stock == second.stock)
-        .expect("second target");
-    assert_eq!(second_diff.qty_diff, 100.0);
-    assert_eq!(second_diff.current_qty, 0.0);
+        let second_diff = rows
+            .iter()
+            .map(as_stock)
+            .find(|d| d.stock == second.stock)
+            .expect("second target");
+        assert_eq!(second_diff.qty_diff, 100.0);
+        assert_eq!(second_diff.current_qty, 0.0);
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires a live database"]
 async fn clear_strat_pos_removes_only_that_strategy() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
-        .await
-        .unwrap();
-    let strategy = tag("tp_clear_a");
-    let other = tag("tp_clear_b");
-    seed_strategy(&mut s, &strategy).await;
-    seed_strategy(&mut s, &other).await;
+    for kind in [SessionKind::Direct, SessionKind::Mem] {
+        let mut s = TestSession::new(&db.pool, kind).await.unwrap();
+        let strategy = tag("tp_clear_a");
+        let other = tag("tp_clear_b");
+        seed_strategy(&mut s, &strategy).await;
+        seed_strategy(&mut s, &other).await;
 
-    let first = target_stock(&tag("tp_c1"), &strategy);
-    let second = target_stock(&tag("tp_c2"), &strategy);
-    let foreign = target_stock(&tag("tp_c3"), &other);
-    s.target_stock_positions().create(&first).await.unwrap();
-    s.target_stock_positions().create(&second).await.unwrap();
-    s.target_stock_positions().create(&foreign).await.unwrap();
+        let first = target_stock(&tag("tp_c1"), &strategy);
+        let second = target_stock(&tag("tp_c2"), &strategy);
+        let foreign = target_stock(&tag("tp_c3"), &other);
+        s.target_stock_positions().create(&first).await.unwrap();
+        s.target_stock_positions().create(&second).await.unwrap();
+        s.target_stock_positions().create(&foreign).await.unwrap();
 
-    s.target_positions(&AssetType::Stock)
-        .clear_strat_pos(&strategy)
-        .await
-        .unwrap();
+        s.target_positions(&AssetType::Stock)
+            .clear_strat_pos(&strategy)
+            .await
+            .unwrap();
 
-    let remaining = s.target_stock_positions().read_all().await.unwrap();
-    assert!(!remaining.iter().any(|r| r.strategy == strategy));
-    assert!(remaining.iter().any(|r| r.strategy == other));
+        let remaining = s.target_stock_positions().read_all().await.unwrap();
+        assert!(!remaining.iter().any(|r| r.strategy == strategy));
+        assert!(remaining.iter().any(|r| r.strategy == other));
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires a live database"]
 async fn option_diff_by_pk_nets_the_current_option_position() {
     let db = TestDb::setup().await;
-    let mut s = TestSession::new(&db.pool, SessionKind::Direct)
-        .await
-        .unwrap();
-    let strategy = tag("tp_pk_option");
-    seed_strategy(&mut s, &strategy).await;
+    for kind in [SessionKind::Direct, SessionKind::Mem] {
+        let mut s = TestSession::new(&db.pool, kind).await.unwrap();
+        let strategy = tag("tp_pk_option");
+        seed_strategy(&mut s, &strategy).await;
 
-    let target = target_option(&tag("tp_opt"), &strategy);
-    s.target_option_positions().create(&target).await.unwrap();
-    s.current_option_positions()
-        .create(&current_option(
-            &tag("tp_opt_current"),
-            &strategy,
-            &target,
-            40.0,
-        ))
-        .await
-        .unwrap();
+        let target = target_option(&tag("tp_opt"), &strategy);
+        s.target_option_positions().create(&target).await.unwrap();
+        s.current_option_positions()
+            .create(&current_option(
+                &tag("tp_opt_current"),
+                &strategy,
+                &target,
+                40.0,
+            ))
+            .await
+            .unwrap();
 
-    let rows = s
-        .target_positions(&AssetType::Option)
-        .get_target_pos_diff_by_pk(option_pk(&target))
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(as_option(&rows[0]).qty_diff, 60.0);
-    assert_eq!(as_option(&rows[0]).current_qty, 40.0);
+        let rows = s
+            .target_positions(&AssetType::Option)
+            .get_target_pos_diff_by_pk(option_pk(&target))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(as_option(&rows[0]).qty_diff, 60.0);
+        assert_eq!(as_option(&rows[0]).current_qty, 40.0);
+    }
 }

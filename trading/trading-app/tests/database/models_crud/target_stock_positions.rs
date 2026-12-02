@@ -88,6 +88,7 @@ pub async fn setup(s: &mut crate::common::TestSession) {
         })
         .await
         .expect("seed strategy");
+    s.ensure_account(STRATEGY);
 }
 
-crud_suite!(target_stock_positions, self);
+crud_suite!(mem, target_stock_positions, self);

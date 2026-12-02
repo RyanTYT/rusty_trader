@@ -5,24 +5,33 @@
 //! generic CRUD contract is covered uniformly.
 
 macro_rules! crud_suite {
+    // Tables the replay accounts own: the same contract also runs against the
+    // in-memory lane, reached through `in_mem!`. These arms come first so
+    // `mem` is not parsed as an accessor.
+    (mem, $accessor:ident, $fx:ident) => {
+        crud_suite!(@tests [SessionKind::Direct, SessionKind::Txn, SessionKind::Mem], $accessor, $fx, uk, #[ignore = "requires a live database"]);
+    };
+    (mem, $accessor:ident, $fx:ident, $upsert_uk:ident) => {
+        crud_suite!(@tests [SessionKind::Direct, SessionKind::Txn, SessionKind::Mem], $accessor, $fx, $upsert_uk, #[ignore = "requires a live database"]);
+    };
     ($accessor:ident, $fx:ident) => {
         crud_suite!($accessor, $fx, uk);
     };
     ($accessor:ident, $fx:ident, $upsert_uk:ident) => {
-        crud_suite!(@tests $accessor, $fx, $upsert_uk, #[ignore = "requires a live database"]);
+        crud_suite!(@tests [SessionKind::Direct, SessionKind::Txn], $accessor, $fx, $upsert_uk, #[ignore = "requires a live database"]);
     };
     // Known-bug variant: `create_or_update` cannot satisfy its contract for
     // this table, so the upsert test is kept as an ignored marker instead of
     // being silently dropped.
     ($accessor:ident, $fx:ident, $upsert_uk:ident, ignore_upsert: $reason:literal) => {
-        crud_suite!(@tests $accessor, $fx, $upsert_uk, #[ignore = $reason]);
+        crud_suite!(@tests [SessionKind::Direct, SessionKind::Txn], $accessor, $fx, $upsert_uk, #[ignore = $reason]);
     };
-    (@tests $accessor:ident, $fx:ident, $upsert_uk:ident, $($upsert_attr:tt)*) => {
+    (@tests $kinds:expr, $accessor:ident, $fx:ident, $upsert_uk:ident, $($upsert_attr:tt)*) => {
         use crate::common::{SessionKind, TestDb, TestSession, tag};
         use trading_app::database::crud::CRUDTrait;
         use trading_app::database::tables::DbTables;
 
-        const KINDS: [SessionKind; 2] = [SessionKind::Direct, SessionKind::Txn];
+        const KINDS: &[SessionKind] = &$kinds;
 
         async fn session(pool: &sqlx::PgPool, kind: SessionKind) -> TestSession {
             TestSession::new(pool, kind).await.expect("begin session")
@@ -32,7 +41,7 @@ macro_rules! crud_suite {
         #[ignore = "requires a live database"]
         async fn create_read_delete() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let fk = $fx::fk(&tag(stringify!($accessor)));
@@ -56,7 +65,7 @@ macro_rules! crud_suite {
         #[ignore = "requires a live database"]
         async fn create_or_ignore_is_idempotent() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let fk = $fx::fk(&tag(stringify!($accessor)));
@@ -81,7 +90,7 @@ macro_rules! crud_suite {
         $($upsert_attr)*
         async fn create_or_update_upserts() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let fk = $fx::fk(&tag(stringify!($accessor)));
@@ -106,7 +115,7 @@ macro_rules! crud_suite {
         #[ignore = "requires a live database"]
         async fn update_is_partial() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let fk = $fx::fk(&tag(stringify!($accessor)));
@@ -129,7 +138,7 @@ macro_rules! crud_suite {
         #[ignore = "requires a live database"]
         async fn update_missing_returns_zero() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let pk = $fx::pk_other(&tag(stringify!($accessor)));
@@ -146,7 +155,7 @@ macro_rules! crud_suite {
         #[ignore = "requires a live database"]
         async fn all_none_update_returns_zero() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let fk = $fx::fk(&tag(stringify!($accessor)));
@@ -172,7 +181,7 @@ macro_rules! crud_suite {
         #[ignore = "requires a live database"]
         async fn read_all_contains_created_rows() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let fks: Vec<_> = (0..3)
@@ -202,7 +211,7 @@ macro_rules! crud_suite {
         #[ignore = "requires a live database"]
         async fn read_for_update_returns_row() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let fk = $fx::fk(&tag(stringify!($accessor)));
@@ -226,7 +235,7 @@ macro_rules! crud_suite {
         #[ignore = "requires a live database"]
         async fn missing_reads_and_deletes_are_ok() {
             let db = TestDb::setup().await;
-            for kind in KINDS {
+            for &kind in KINDS {
                 let mut s = session(&db.pool, kind).await;
                 $fx::setup(&mut s).await;
                 let pk = $fx::pk_other(&tag(stringify!($accessor)));
