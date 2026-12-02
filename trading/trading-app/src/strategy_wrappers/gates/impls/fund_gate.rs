@@ -243,6 +243,10 @@ pub struct PoolState {
     /// unready pools fail CLOSED at the gate (emit nothing). Atomic because
     /// the four sleeves' warm-ups run as separate tasks.
     pub(crate) ready: AtomicBool,
+    /// `true` while a sleeve drives its warm-up replay through the chain:
+    /// that replay fabricates a flush (`own_eq_sgd: 0.0`), so the gate must
+    /// not participate in it (no book write, no ring push, no `seen` bit).
+    warming: AtomicBool,
     /// Fund ledger for THIS run. The per-run replacement for the old
     /// `FUND_LEDGER` thread-local: the run owns it, every sleeve thread
     /// reads/writes the same instance through the `Arc<PoolState>` the
@@ -314,6 +318,7 @@ impl PoolState {
             fund_scales: UnsafeCell::new(Vec::new()),
             fund_subs: UnsafeCell::new(Vec::new()),
             ready: AtomicBool::new(false),
+            warming: AtomicBool::new(false),
             ledger: RwLock::new(None),
         }
     }
@@ -428,6 +433,16 @@ impl PoolState {
     /// fail CLOSED at the gate).
     pub fn ready(&self) -> bool {
         self.ready.load(Ordering::Relaxed)
+    }
+
+    /// Mark a warm-up replay window: the gate emits nothing and touches no
+    /// pool state while this is set.
+    pub fn set_warming(&self, on: bool) {
+        self.warming.store(on, Ordering::Relaxed);
+    }
+
+    fn warming(&self) -> bool {
+        self.warming.load(Ordering::Relaxed)
     }
 
     /// Month reallocation trigger (called from the sleeve's flush path in
@@ -1244,6 +1259,11 @@ impl GateLogic for FundGate {
         // itself lives in the POOL (keyed by that idx).
         let idx = self.producer.get_producer_idx();
         let p = self.pool.clone();
+        // Warm-up replay: a fabricated flush (own_eq_sgd 0.0), never a
+        // participant — no book write, no ring push, no `seen` bit.
+        if p.warming() {
+            return Ok(Payload::Intents(Vec::new()));
+        }
         if p.ready() {
             // ── 1) fresh emissions overwrite the pool-owned book
             //       (absolute, legacy `sub_cur[si][sym] = q`); unnamed
