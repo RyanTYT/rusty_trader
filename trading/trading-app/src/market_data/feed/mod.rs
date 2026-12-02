@@ -24,16 +24,10 @@
 pub mod consumer;
 pub mod producer;
 
-use std::{
-    collections::HashMap,
-    hash::Hash,
-    sync::{Arc, Weak},
-    time::Duration,
-};
+use std::{collections::HashMap, hash::Hash, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
 use ibapi::{
-    Client,
     contracts::{Contract, SecurityType},
     market_data::realtime::{Bar, WhatToShow},
 };

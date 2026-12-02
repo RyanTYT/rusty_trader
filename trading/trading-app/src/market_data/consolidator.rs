@@ -27,36 +27,21 @@
 //!
 //! These helpers `panic!` on asset types they do not model rather than guessing.
 
-use crate::database::tables::DbTables;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike};
 use chrono_tz::{America::New_York, Tz};
-use ibapi::{
-    Client,
-    contracts::ContractDetails,
-    market_data::historical::ToDuration,
-    prelude::{Contract, SecurityType},
-};
+use ibapi::{Client, contracts::ContractDetails, prelude::Contract};
 use moka::sync::Cache;
-use nyse_holiday_cal::HolidayCal;
 use sqlx::PgPool;
 
 use crate::broker::data_broker::{DataBroker, DefaultDataBroker};
 
 use crate::{
     contract::HashContract,
-    database::{
-        models::AssetType,
-        models_crud::historical_data::historical_data::{
-            HistoricalDataOps, HistoricalDataPrimaryKeysWoTime,
-        },
-    },
+    database::models::AssetType,
     helpers::memoise::{AnyMemoized, Memoized},
-    market_data::{
-        feed::MarketDataHandler,
-        traits::historical_data_supplier::{HistoricalDataConfig, PriceSupplier},
-    },
+    market_data::feed::MarketDataHandler,
     schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
 };
 
