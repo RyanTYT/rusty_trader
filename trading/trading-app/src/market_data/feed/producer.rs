@@ -9,10 +9,10 @@
 //! 1. at startup it drains any backlog and anchors its deadline to the newest
 //!    observed bar time ([`align_and_prime_schedule_producers`]);
 //! 2. every `BAR_INTERVAL` (5 s) it sleeps until the deadline, then spins for
-//!    up to `HOT_WINDOW` (500 ms) calling `try_next` on each trading
-//!    subscription and pushing each bar into its ring;
-//! 3. a subscription that produced no bar in a cycle counts as a miss; after
-//!    12 consecutive misses it is cancelled and re-subscribed;
+//!    up to `HOT_WINDOW` (500 ms) polling each trading subscription's stream
+//!    and pushing each bar into its ring;
+//! 3. silence and subscription errors are handled by the stream itself: a
+//!    stale subscription is re-created lazily by [`MarketDataFeed`];
 //! 4. when the contract scheduler says a contract is between sessions, the
 //!    subscription is re-created at the next available boundary.
 //!
@@ -20,38 +20,33 @@
 //!
 //! A full ring is *not* silently dropped: the producer retries the push up to
 //! 10 times, incrementing `bar_push_retries`; if all retries fail the bar is
-//! logged as lost. Misses and subscription errors are exposed as per-symbol
-//! `bar_missed_<symbol>` / `bar_sub_errors_<symbol>` gauges, and arrival lag as
-//! `bar_arrival_lag_seconds`.
+//! logged as lost. Subscription failures are counted as
+//! `bar_sub_errors_<symbol>` by the stream implementation, and arrival lag is
+//! exposed as `bar_arrival_lag_seconds`.
 //!
 //! # Panics
 //!
-//! The producer thread treats an unusable client or scheduler as fatal: a dead
-//! `Weak<Client>`, a failed `realtime_bars` subscription, or a scheduler lookup
-//! error panics the thread. There is no in-thread recovery; the owning
-//! [`crate::market_data::feed::MarketDataHandler`] must be rebuilt.
+//! A scheduler lookup error panics the thread. There is no in-thread recovery;
+//! the owning [`crate::market_data::feed::MarketDataHandler`] must be rebuilt.
 
 use std::{
     sync::{
-        Arc, Weak,
         atomic::{AtomicBool, Ordering},
+        Arc,
     },
     time::{Duration, Instant, SystemTime},
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
 use ibapi::{
-    Client,
-    client::Subscription,
-    contracts::{Contract, SecurityType},
+    contracts::Contract,
     market_data::realtime::{Bar, WhatToShow},
+    Error,
 };
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 
 use crate::{
-    broker::market_data_feed::MarketDataFeed,
-    market_data::feed::consumer::helper::next_boundary,
-    schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
+    broker::market_data_feed::MarketDataFeed, market_data::feed::consumer::helper::next_boundary, schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
 };
 
 /// Cadence of the producer loop; IBKR realtime bars are 5-second bars.
@@ -127,88 +122,215 @@ impl Drop for MarketDataProducer {
 
 /// Spawns the producer thread for a batch of subscriptions.
 ///
-/// Every producer in `producers` is subscribed with 5-second realtime bars and
-/// `Extended` trading hours, except `ForexPair` which uses `Regular` (FX has no
-/// extended session). The returned handle owns the thread; dropping it signals
-/// shutdown but does not join.
+/// One stream per producer is created by `feed`; the feed owns the trading-hours
+/// choice and the silence/error recovery policy. The returned handle owns the
+/// thread; dropping it signals shutdown but does not join.
 ///
 /// # Panics
 ///
-/// Panics while spawning the thread, when the client is already dead, or when a
-/// `realtime_bars` subscription fails. Panics inside the spawned closure abort
-/// the producer group (logged by [`MarketDataProducer::async_drop`]).
-pub fn begin_producer_thread_grouped<
-    F,
-    S,
-    const BUFFER_SIZE: usize,
-    const MAX_NO_OF_CONSUMERS: usize,
->(
-    feed: F,
-    contract_scheduler: Arc<S>,
+/// Panics while spawning the thread. Panics inside the spawned closure abort the
+/// producer group (logged by [`MarketDataProducer::async_drop`]).
+pub fn begin_producer_thread_grouped<const BUFFER_SIZE: usize, const MAX_NO_OF_CONSUMERS: usize, Feed>(
+    feed: Feed,
+    contract_scheduler: Arc<IbkrContractScheduler>,
     producers: Vec<IbkrBarProducer<BUFFER_SIZE, MAX_NO_OF_CONSUMERS>>,
 ) -> MarketDataProducer
 where
-    F: MarketDataFeed + Clone + Send + 'static,
-    S: ContractScheduler + Send + Sync + 'static,
+    Feed: MarketDataFeed + Send + 'static,
 {
     let is_alive = Arc::new(AtomicBool::new(true));
     let cloned_is_alive = is_alive.clone();
-
     let thread_handle = std::thread::Builder::new()
-        .name("market-data-producer-group".to_string())
+        .name("grp_prod".to_string())
         .spawn(move || {
-            let mut streams: Vec<_> = producers
-                .iter()
+            let mut subscriptions = producers
+                .into_iter()
                 .map(|producer| {
-                    feed.realtime_bars(
-                        producer.contract.clone(),
-                        producer.what_to_show,
-                        contract_scheduler.clone(),
+                    (
+                        hotpath::measure_block!("ibkr_realtime_bars_subscribe", {
+                            feed.realtime_bars(
+                                producer.contract.clone(),
+                                producer.what_to_show.clone(),
+                                contract_scheduler.clone(),
+                            )
+                        }),
+                        producer,
                     )
                 })
-                .collect();
+                .collect::<Vec<_>>();
+
+            // Per-contract gauges — pass format!() directly to hotpath::gauge!; it
+            // takes impl Into<Arc<str>> and aggregates by content, so no Box::leak
+            // / &'static str cache is needed.
+            for (_, p) in subscriptions.iter() {
+                hotpath::gauge!(format!("bar_sub_errors_{}", p.contract.symbol)).set(0.0);
+            }
+            // Aggregate gauge: ring-full events = consumer can't keep up = the
+            // leading overload indicator. (Replaces hotpath::channel! queue-size,
+            // which can't wrap the custom spmc-ring — only 6 specific crates.)
+            hotpath::gauge!("bar_push_retries").set(0.0);
+
+            let mut next_available_times: Vec<DateTime<Utc>> = match subscriptions
+                .iter()
+                .map(
+                    |(_ib_producer, spmc_producer)| -> Result<DateTime<Utc>, String> {
+                        let next_time = contract_scheduler
+                            .get_next_earliest_available_data(std::iter::once(&spmc_producer.contract))?;
+                        Ok(next_time - TimeDelta::seconds(30))
+                    },
+                )
+                .collect()
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    panic!("Failed to get next earliest available data for some contract: {e:?}");
+                }
+            };
+            let mut next_deadline = hotpath::measure_block!("align_and_prime_schedule", {
+                align_and_prime_schedule_producers(&contract_scheduler, &mut subscriptions)
+            });
 
             while cloned_is_alive.load(Ordering::Acquire) {
-                let mut progressed = false;
-                for (producer, stream) in producers.iter().zip(streams.iter_mut()) {
-                    match stream.next() {
-                        Some(Ok(bar)) => {
-                            progressed = true;
-                            let mut bar = bar;
-                            let mut pushed = false;
-                            for _ in 0..10 {
-                                match producer.producer.try_push(bar) {
-                                    Ok(()) => {
-                                        pushed = true;
+                let now = Utc::now();
+                for idx in 0..next_available_times.len() {
+                    if now >= next_available_times[idx] {
+                        // Assumes no contract schedule has a downtime shorter than 30s
+                        next_available_times[idx] = match contract_scheduler
+                            .get_next_earliest_available_data(std::iter::once(
+                                &subscriptions[idx].1.contract,
+                            )) {
+                            Ok(v) => {
+                                let next_time = v - TimeDelta::seconds(30);
+                                if now >= next_time {
+                                    subscriptions[idx].0 = feed.realtime_bars(
+                                        subscriptions[idx].1.contract.clone(),
+                                        subscriptions[idx].1.what_to_show.clone(),
+                                        contract_scheduler.clone(),
+                                    );
+
+                                    match contract_scheduler.get_next_latest_unavailable_data(
+                                        std::iter::once(&subscriptions[idx].1.contract)
+                                    ) {
+                                        Ok(v) => v + TimeDelta::seconds(5),
+                                        Err(e) => panic!("Couldn't fetch contract data for get_next_latest_unavailable_data: {e:?}")
+                                    }
+                                } else {
+                                    next_time
+                                }
+                            },
+                            Err(e) => panic!(
+                                "Couldn't fetch contract data for get_next_earliest_available_data: {e:?}"
+                            ),
+                        };
+                    }
+                    
+                }
+                let active_producers: Vec<usize> = subscriptions
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, (_, spmc_producer))| {
+                        if contract_scheduler
+                            .is_trading(&spmc_producer.contract)
+                            .expect("Expected consumer contract to be in scheduler")
+                        {
+                            Some(idx)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let mut received = vec![false; active_producers.len()];
+
+                sleep_until_system_time(next_deadline);
+                let spin_deadline = Instant::now() + HOT_WINDOW; // one window either side of the boundary
+                hotpath::measure_block!("producer_grouped_spin_loop", {
+                    loop {
+                        let mut all_done = true;
+
+                        for (received_idx, ref_idx) in active_producers.iter().enumerate() {
+                            if received[received_idx] {
+                                continue;
+                            }
+
+                            let idx = *ref_idx;
+                            let (stream, spmc_producer) = subscriptions.get_mut(idx).unwrap();
+                            let mut did_pop = false;
+                            loop {
+                                match hotpath::measure_block!("ibkr_bar_next_wait", {
+                                    stream.next()
+                                }) {
+                                    Some(Ok(mut bar)) => {
+                                        did_pop = true;
+                                        // Staleness signal — how late is this bar relative to the
+                                        // expected boundary? Positive = late = about to trade on
+                                        // stale data. hotpath_gauge_max{key=...} gives the peak lag
+                                        // per scrape window (the alertable staleness signal).
+                                        let lag = SystemTime::now()
+                                            .duration_since(next_deadline)
+                                            .map(|d| d.as_secs_f64())
+                                            .unwrap_or_else(|e| -(e.duration().as_secs_f64()));
+                                        hotpath::gauge!("bar_arrival_lag_seconds").set(lag);
+                                        let mut is_pushed = false;
+                                        for _ in 0..10 {
+                                            match spmc_producer.producer.try_push(bar) {
+                                                Ok(_) => {
+                                                    is_pushed = true;
+                                                    break;
+                                                }
+                                                Err(bar_returned) => {
+                                                    bar = bar_returned;
+                                                    // Ring full — consumer too slow. Each retry
+                                                    // is a backlog event (the overload signal
+                                                    // hotpath_channel_queue_size would have given).
+                                                    hotpath::gauge!("bar_push_retries").inc(1.0);
+                                                }
+                                            }
+                                        }
+                                        if !is_pushed {
+                                            tracing::error!(
+                                                "Failed to push bar for {} into Ring Buffer",
+                                                spmc_producer.contract.symbol
+                                            )
+                                        }
+                                    }
+                                    Some(Err(e)) => {
+                                        tracing::warn!(
+                                            "Realtime bar stream for {} errored: {e:?}",
+                                            spmc_producer.contract.symbol
+                                        );
+                                        // Let the feed re-subscribe on the next poll
+                                        // instead of leaving the cycle early.
+                                        all_done = false;
                                         break;
                                     }
-                                    Err(returned) => {
-                                        bar = returned;
-                                        hotpath::gauge!("bar_push_retries").inc(1.0);
+                                    None => {
+                                        if did_pop {
+                                            received[received_idx] = true;
+                                        } else {
+                                            all_done = false
+                                        }
+                                        break;
                                     }
                                 }
                             }
-                            if !pushed {
-                                tracing::error!(
-                                    "Failed to push bar for {} into Ring Buffer",
-                                    producer.contract.symbol
-                                );
-                            }
                         }
-                        Some(Err(error)) => tracing::warn!(
-                            "Realtime bar stream error for {}: {error:?}",
-                            producer.contract.symbol
-                        ),
-                        None => {}
+
+                        if all_done || Instant::now() >= spin_deadline {
+                            break;
+                        }
+
+                        if SPIN_BACKOFF.is_zero() {
+                            std::hint::spin_loop();
+                        } else {
+                            std::thread::sleep(SPIN_BACKOFF);
+                        }
                     }
-                }
-                if !progressed {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                });
+
+                next_deadline += BAR_INTERVAL;
             }
-            tracing::info!("Market data producer group killed");
         })
-        .expect("Expected to be able to spawn producer thread");
+        .expect("Expected to be able to spawn IBKR producer thread");
 
     MarketDataProducer {
         is_alive,
@@ -216,16 +338,33 @@ where
     }
 }
 
+/// Runs once at thread startup, before the steady-state loop. For every
+/// currently-trading consumer, drains whatever backlog is sitting in its
+/// ring buffer (dispatching each bar — nothing gets silently discarded),
+/// and records the timestamp of the last bar it saw. The returned deadline
+/// is derived from the latest observed `bar.time` rather than guessed from
+/// local `SystemTime`, so the steady-state schedule is anchored to what the
+/// producers are actually doing, not what we assume they're doing.
+///
+/// Consumers that aren't trading yet at startup are skipped here; they'll
+/// simply be picked up by the active-set snapshot once they start trading,
+/// on whatever schedule the group has already settled into.
+///
+/// Returns the first steady-state deadline: one `BAR_INTERVAL` after the newest
+/// observed bar, or the next wall-clock 5-second boundary when nothing was
+/// trading at startup. The function gives up after 20 s and returns a deadline
+/// based on whatever was observed, so startup cannot hang forever.
 pub fn align_and_prime_schedule_producers<
     const BUFFER_CAPACITY: usize,
     const NUM_CONSUMERS: usize,
+    I,
 >(
     contract_scheduler: &IbkrContractScheduler,
-    producers: &[(
-        Subscription<Bar>,
-        IbkrBarProducer<BUFFER_CAPACITY, NUM_CONSUMERS>,
-    )],
-) -> SystemTime {
+    producers: &mut [(I, IbkrBarProducer<BUFFER_CAPACITY, NUM_CONSUMERS>)],
+) -> SystemTime
+where
+    I: Iterator<Item = Result<Bar, Error>>,
+{
     let n = producers.len();
     let mut observed = vec![None; n];
     let mut settled = vec![false; n];
@@ -237,7 +376,7 @@ pub fn align_and_prime_schedule_producers<
     loop {
         let mut progressed = false;
 
-        for (i, (ib_producer, spmc_producer)) in producers.iter().enumerate() {
+        for (i, (ib_producer, spmc_producer)) in producers.iter_mut().enumerate() {
             if settled[i] {
                 continue;
             }
@@ -248,8 +387,8 @@ pub fn align_and_prime_schedule_producers<
                 settled[i] = true;
                 continue;
             }
-            match ib_producer.try_next() {
-                Some(mut bar) => {
+            match ib_producer.next() {
+                Some(Ok(mut bar)) => {
                     observed[i] = Some(bar.date);
                     let mut is_pushed = false;
                     for _ in 0..10 {
@@ -270,6 +409,13 @@ pub fn align_and_prime_schedule_producers<
                         );
                     }
                     progressed = true;
+                }
+                Some(Err(e)) => {
+                    tracing::warn!(
+                        "Realtime bar stream for {} errored while priming: {e:?}",
+                        spmc_producer.contract.symbol
+                    );
+                    settled[i] = true;
                 }
                 None => {
                     if observed[i].is_some() {
@@ -292,7 +438,7 @@ pub fn align_and_prime_schedule_producers<
     //   (for up to 250ms)
     match observed.iter().flatten().max().copied() {
         Some(latest) => {
-            for (i, (ib_producer, spmc_producer)) in producers.iter().enumerate() {
+            for (i, (ib_producer, spmc_producer)) in producers.iter_mut().enumerate() {
                 if !contract_scheduler
                     .is_trading(&spmc_producer.contract)
                     .expect("Expected schedule to be populated")
@@ -302,8 +448,8 @@ pub fn align_and_prime_schedule_producers<
 
                 let mut max_wait = 50;
                 while observed[i] != Some(latest) {
-                    match ib_producer.try_next() {
-                        Some(mut bar) => {
+                    match ib_producer.next() {
+                        Some(Ok(mut bar)) => {
                             observed[i] = Some(bar.date);
                             let mut is_pushed = false;
                             for _ in 0..10 {
@@ -323,6 +469,13 @@ pub fn align_and_prime_schedule_producers<
                                     spmc_producer.contract.symbol
                                 );
                             }
+                        }
+                        Some(Err(e)) => {
+                            tracing::warn!(
+                                "Realtime bar stream for {} errored while waiting for alignment: {e:?}",
+                                spmc_producer.contract.symbol
+                            );
+                            break;
                         }
                         None => {
                             std::thread::sleep(Duration::from_millis(5));

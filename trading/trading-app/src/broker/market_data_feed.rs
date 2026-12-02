@@ -119,6 +119,7 @@ impl MarketDataFeed for Arc<Client> {
                 match api.realtime_bars(&contract, BarSize::Sec5, what_to_show, trading_hours) {
                     Ok(fresh) => subscription = Some(fresh),
                     Err(error) => {
+                        hotpath::gauge!(format!("bar_sub_errors_{}", contract.symbol)).inc(1.0);
                         tracing::warn!(
                             "Failed to resubscribe realtime bars for {}: {error:?}",
                             contract.symbol
