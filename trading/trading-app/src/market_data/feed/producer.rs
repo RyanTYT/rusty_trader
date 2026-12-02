@@ -31,22 +31,24 @@
 
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
 use ibapi::{
+    Error,
     contracts::Contract,
     market_data::realtime::{Bar, WhatToShow},
-    Error,
 };
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 
 use crate::{
-    broker::market_data_feed::MarketDataFeed, market_data::feed::consumer::helper::next_boundary, schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
+    broker::market_data_feed::MarketDataFeed,
+    market_data::feed::consumer::helper::next_boundary,
+    schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
 };
 
 /// Cadence of the producer loop; IBKR realtime bars are 5-second bars.
@@ -130,7 +132,11 @@ impl Drop for MarketDataProducer {
 ///
 /// Panics while spawning the thread. Panics inside the spawned closure abort the
 /// producer group (logged by [`MarketDataProducer::async_drop`]).
-pub fn begin_producer_thread_grouped<const BUFFER_SIZE: usize, const MAX_NO_OF_CONSUMERS: usize, Feed>(
+pub fn begin_producer_thread_grouped<
+    const BUFFER_SIZE: usize,
+    const MAX_NO_OF_CONSUMERS: usize,
+    Feed,
+>(
     feed: Feed,
     contract_scheduler: Arc<IbkrContractScheduler>,
     producers: Vec<IbkrBarProducer<BUFFER_SIZE, MAX_NO_OF_CONSUMERS>>,
@@ -162,6 +168,7 @@ where
             // Per-contract gauges — pass format!() directly to hotpath::gauge!; it
             // takes impl Into<Arc<str>> and aggregates by content, so no Box::leak
             // / &'static str cache is needed.
+            #[allow(unused_variables)]
             for (_, p) in subscriptions.iter() {
                 hotpath::gauge!(format!("bar_sub_errors_{}", p.contract.symbol)).set(0.0);
             }

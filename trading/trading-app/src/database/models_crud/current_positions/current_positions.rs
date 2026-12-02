@@ -465,6 +465,7 @@ impl CurrentPositionsUpdateKeys {
 #[hotpath::measure_all]
 impl<'a> CurrentPositionsCRUD<'a> {
     /// The asset class this wrapper reads.
+    #[cfg(feature = "backtest")]
     fn asset_type(&self) -> AssetType {
         match self {
             Self::Stock(_) => AssetType::Stock,

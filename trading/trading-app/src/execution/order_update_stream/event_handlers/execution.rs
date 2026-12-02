@@ -56,15 +56,11 @@ use crate::{
             OpenStockOrdersFullKeys, OpenStockOrdersUpdateKeys,
         },
         models_crud::{
-            current_positions::current_positions::{
-                CurrentPositionsOps, CurrentPositionsPrimaryKeys, CurrentPositionsUpdateKeys,
-            },
+            current_positions::current_positions::CurrentPositionsPrimaryKeys,
             open_orders::open_orders::{
                 OpenOrdersFullKeys, OpenOrdersPrimaryKeys, OpenOrdersUpdateKeys,
             },
-            transactions::transactions::{
-                TransactionsFullKeys, TransactionsPrimaryKeys, execution_time_from,
-            },
+            transactions::transactions::{TransactionsPrimaryKeys, execution_time_from},
         },
     },
     execution::{
@@ -280,34 +276,30 @@ where
 
         // By here, there is an incoming execution + a matching open order.
         let open_order = open_order_opt.unwrap();
-        let (mut executions, filled, quantity, strategy_name, stock) = match &open_order {
+        let (mut executions, filled, quantity, strategy_name) = match &open_order {
             &OpenOrdersFullKeys::Stock(OpenStockOrdersFullKeys {
                 ref executions,
                 filled,
                 quantity,
                 ref strategy,
-                ref stock,
                 ..
             }) => (
                 executions.clone(),
                 filled,
                 quantity,
                 strategy.clone(),
-                stock.clone(),
             ),
             &OpenOrdersFullKeys::Options(OpenOptionOrdersFullKeys {
                 ref executions,
                 filled,
                 quantity,
                 ref strategy,
-                ref stock,
                 ..
             }) => (
                 executions.clone(),
                 filled,
                 quantity,
                 strategy.clone(),
-                stock.clone(),
             ),
         };
 
@@ -427,34 +419,6 @@ where
         });
     });
     Ok(())
-}
-
-/// Applies an additive position change inside an open transaction.
-///
-/// Delegates to
-/// [`CurrentPositionsOps::update_positions_additive`](crate::database::models_crud::current_positions::current_positions::CurrentPositionsOps),
-/// passing `BacktestMode::Db`
-/// when the `backtest` feature is on so the SQL path (rather than the in-memory
-/// book) is used.
-async fn update_position(
-    db: &mut crate::database::db::DbTxn,
-    asset_type: &AssetType,
-    pk: CurrentPositionsPrimaryKeys,
-    uk: CurrentPositionsUpdateKeys,
-) -> Result<(), String> {
-    let mut current_positions_crud = db.current_positions(asset_type);
-    #[cfg(feature = "backtest")]
-    {
-        current_positions_crud
-            .update_positions_additive(pk, uk)
-            .await
-    }
-    #[cfg(not(feature = "backtest"))]
-    {
-        current_positions_crud
-            .update_positions_additive(pk, uk)
-            .await
-    }
 }
 
 /// Releases parked orders that the currency balance now covers.
