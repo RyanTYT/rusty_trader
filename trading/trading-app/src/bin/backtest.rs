@@ -4,8 +4,7 @@
 //! Build & run:
 //!   cargo run --bin backtest --features backtest
 //!
-//! Reads `backtest.json` (working dir) for the full config — mirrors
-//! `optimiser_params.json`:
+//! Reads `backtest.json` (working dir) for the full config:
 //! ```json
 //! {
 //!   "config": {
@@ -18,30 +17,16 @@
 //!     "active": true,
 //!     "contracts": [{"stock":"QQQ","primary_exchange":"NASDAQ","currency":"USD"}],
 //!     "params": {"daily_vol_threshold":0.04, ...}
-//!   },
-//!   "relative": {
-//!     "active": true,
-//!     "benchmark": {"stock":"SPY","primary_exchange":"ARCA","currency":"USD"},
-//!     "contracts": [{"stock":"NVDA",...}, ...],
-//!     "params": {"rs_pct_threshold":0.80, ...}
 //!   }
 //! }
 //! ```
 //! The `config` section holds the backtest-wide scalars; the per-strategy
-//! sections (flattened) hold each strategy's `active` flag, contracts,
-//! + directly-defined params (NOT distributions — the optimizer sweeps
-//! distributions; the backtester runs one backtest per active strategy with
-//! these exact values).
+//! sections (flattened) hold each strategy's `active` flag, contracts, and
+//! directly-defined params.
 //!
-//! The binary does EVERYTHING:
-//!   1. Connects to test-db (TEST_TRADING_DB_URL or DATABASE_URL).
-//!   2. Runs SQLx migrations (so the schema exists — no sqlx-cli needed).
-//!   3. Calls `run_backtest` which:
-//!      a. Data loader (IBKR via with_gateway_retry, Alpaca fallback) — for
-//!         the union of all active strategies' contracts + benchmarks.
-//!      b. Replayer (real on_bar_update + real handle_bar_update_outcome).
-//!      c. Results (PnL, equity curve, max DD, Sharpe, etc.) →
-//!         backtest_results_{name}.json per strategy.
+//! The binary connects, migrates, builds one [`BacktestConfig`] for the active
+//! strategies, and hands it to [`run`] on the blocking pool. It writes the
+//! per-strategy result files and the rollup.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -50,8 +35,10 @@ use chrono::{DateTime, Utc};
 use ibapi::contracts::Contract;
 use serde::Deserialize;
 
-use trading_app::backtester::config::{BacktestConfig, BacktestMode, BacktestPeriod};
+use trading_app::backtester::config::{BacktestConfig, BacktestMode, BacktestPeriod, Storage};
 use trading_app::backtester::helpers::fill_model::CommissionModel;
+use trading_app::backtester::helpers::results::write_rollup;
+use trading_app::backtester::run;
 use trading_app::contract::build_contract_from_stock;
 use trading_app::strategy::{ContractEntry, StrategySpec};
 
@@ -79,15 +66,12 @@ struct BacktestConfigSection {
     commission_model: Option<String>,
     /// Results file path (default `backtest_results.json`).
     output_path: Option<String>,
-    /// Run the active strategies together in one multi pass instead of
-    /// separately (default false = one run per strategy, the legacy shape).
-    multi_run: Option<bool>,
     /// Lag bar fills by the order's own printed bars (default 0 = fill on
     /// the decision bar's own bar). Absent own-bar slots don't count.
     fill_lag_bars: Option<u64>,
 }
 
-/// The top-level `backtest.json` — the `config` section + the per-strategy
+/// The top-level `backtest.json`: the `config` section + the per-strategy
 /// sections (flattened: each strategy name → its spec).
 ///
 /// Inactive strategies are parsed but contribute no contracts and are not run.
@@ -100,9 +84,8 @@ struct BacktestFile {
 
 /// Backtest entry point: connect, migrate, read `backtest.json`, run.
 ///
-/// `multi_run: true` sends the active strategies through one
-/// [`run`](trading_app::backtester::run) pass over the union of contracts;
-/// otherwise each active strategy gets its own `run` pass.
+/// The active strategies share one pass over the union of their contracts;
+/// `run` seeds the capital evenly across them.
 ///
 /// # Errors
 ///
@@ -111,7 +94,7 @@ struct BacktestFile {
 /// - `backtest.json` is missing/unparseable, the period is incomplete, a mode
 ///   or commission string is invalid, or no active strategy defines a
 ///   contract;
-/// - the routing/replay call itself fails.
+/// - the replay call itself fails.
 #[tokio::main]
 async fn main() -> Result<(), String> {
     tracing_subscriber::fmt()
@@ -138,40 +121,19 @@ async fn main() -> Result<(), String> {
         return Err(format!("migration error: {e}"));
     }
 
-    // 1. Read backtest.json (working dir) — the config section + the
-    //    per-strategy sections (active flag, contracts, directly-defined
-    //    params).
-    let params_file = std::path::Path::new("backtest.json");
-    let content = std::fs::read_to_string(params_file)
+    let content = std::fs::read_to_string("backtest.json")
         .map_err(|e| format!("read backtest.json: {e} — expected in the working dir"))?;
     let file: BacktestFile =
         serde_json::from_str(&content).map_err(|e| format!("parse backtest.json: {e}"))?;
 
-    // 2. Build the period (TimeRange from start/end, or NumBars).
-    let period = if let Some(n) = file.config.num_bars {
-        BacktestPeriod::NumBars(n)
+    let period = build_period(&file.config)?;
+    let mode = file.config.mode.as_deref().unwrap_or("db");
+    let storage = if mode.eq_ignore_ascii_case("in_memory") {
+        Storage::Memory
     } else {
-        let start_str = file
-            .config
-            .start
-            .as_ref()
-            .ok_or("config.start (RFC3339) or config.num_bars required")?;
-        let end_str = file
-            .config
-            .end
-            .as_ref()
-            .ok_or("config.end (RFC3339) or config.num_bars required")?;
-        let start = DateTime::parse_from_rfc3339(start_str)
-            .map_err(|e| format!("config.start: {e}"))?
-            .with_timezone(&Utc);
-        let end = DateTime::parse_from_rfc3339(end_str)
-            .map_err(|e| format!("config.end: {e}"))?
-            .with_timezone(&Utc);
-        BacktestPeriod::TimeRange { start, end }
+        Storage::Postgres
     };
-
     let capital = file.config.starting_capital_sgd.unwrap_or(100_000.0);
-    let mode = BacktestMode::from_str(file.config.mode.as_deref().unwrap_or("db"))?;
     let stock_bar_interval =
         chrono::Duration::seconds(file.config.stock_bar_interval_secs.unwrap_or(300));
     let forex_bar_interval =
@@ -184,15 +146,13 @@ async fn main() -> Result<(), String> {
         .output_path
         .clone()
         .unwrap_or_else(|| "backtest_results.json".to_string());
-    let multi_run = file.config.multi_run.unwrap_or(false);
-    let fill_lag_bars = file.config.fill_lag_bars.unwrap_or(0);
 
-    // 3. Build the subscribed contracts — the union of all ACTIVE strategies'
-    //    contracts + their benchmark (the relative strategy's benchmark is
-    //    fetched in warm_up_data under primary_exchange "ARCA", so it must be
-    //    subscribed). Inactive strategies' contracts are NOT loaded.
+    // The union of all ACTIVE strategies' contracts + their benchmarks (the
+    // relative strategy fetches its benchmark during warm-up, so it must be
+    // subscribed). Inactive strategies' contracts are not loaded.
     let mut subscribed: Vec<Contract> = Vec::new();
-    for (_name, spec) in &file.strategies {
+    let mut active: HashMap<String, StrategySpec> = HashMap::new();
+    for (name, spec) in &file.strategies {
         if !spec.active {
             continue;
         }
@@ -202,8 +162,9 @@ async fn main() -> Result<(), String> {
         if let Some(bench) = &spec.benchmark {
             push_unique_contract(&mut subscribed, bench);
         }
+        active.insert(name.clone(), spec.clone());
     }
-    if subscribed.is_empty() {
+    if active.is_empty() || subscribed.is_empty() {
         return Err(
             "no active strategies define any contracts — backtest.json must define at least one contract"
                 .into(),
@@ -212,72 +173,89 @@ async fn main() -> Result<(), String> {
     tracing::info!(
         "backtest.json: {} strategy/strategies ({} active), {} subscribed contract/s",
         file.strategies.len(),
-        file.strategies.values().filter(|s| s.active).count(),
+        active.len(),
         subscribed.len(),
     );
 
-    // Multi dispatch: when the config requests it, run the ACTIVE
-    // strategies together in ONE multi pass over the union of contracts
-    // (each strategy universe-filters foreign bars internally) — any mode,
-    // any strategy set. Otherwise fall through to the legacy per-strategy
-    // loop below.
-    let active: Vec<(&String, &StrategySpec)> =
-        file.strategies.iter().filter(|(_, s)| s.active).collect();
-    if multi_run && !active.is_empty() {
-        let strategies: HashMap<String, StrategySpec> = active
-            .iter()
-            .map(|(name, s)| ((*name).clone(), (*s).clone()))
-            .collect();
-        let config = BacktestConfig::new(capital)
-            .stock_bar_interval(stock_bar_interval)
-            .forex_bar_interval(forex_bar_interval)
-            .period(period.clone())
-            .slippage_bps(slippage_bps)
-            .commission_model(commission_model)
-            .mode(mode)
-            .contracts(subscribed)
-            .output_path(&output_path)
-            .multi_run(true)
-            .fill_lag_bars(fill_lag_bars)
-            .strategies(strategies);
-        trading_app::backtester::run_multi_route(pool.clone(), config).await?;
-        return Ok(());
+    let config = BacktestConfig::new(capital)
+        .stock_bar_interval(stock_bar_interval)
+        .forex_bar_interval(forex_bar_interval)
+        .period(period)
+        .slippage_bps(slippage_bps)
+        .commission_model(commission_model)
+        .mode(BacktestMode::from_str(mode)?)
+        .contracts(subscribed)
+        .output_path(&output_path)
+        .fill_lag_bars(file.config.fill_lag_bars.unwrap_or(0))
+        .strategies(active);
+
+    // `run` is synchronous and owns thread-local replay state, so it goes on
+    // the blocking pool; the handle lets it drive its async bridges.
+    let handle = tokio::runtime::Handle::current();
+    let out = tokio::task::spawn_blocking(move || run(pool, &config, None, &handle))
+        .await
+        .map_err(|e| format!("backtest task failed: {e}"))??;
+
+    write_outputs(&out, &output_path, mode_label(storage), capital)?;
+    Ok(())
+}
+
+/// Period from `start`/`end`, or the newest `num_bars`.
+fn build_period(config: &BacktestConfigSection) -> Result<BacktestPeriod, String> {
+    if let Some(n) = config.num_bars {
+        return Ok(BacktestPeriod::NumBars(n));
     }
+    let start = config
+        .start
+        .as_ref()
+        .ok_or("config.start (RFC3339) or config.num_bars required")?;
+    let end = config
+        .end
+        .as_ref()
+        .ok_or("config.end (RFC3339) or config.num_bars required")?;
+    Ok(BacktestPeriod::TimeRange {
+        start: DateTime::parse_from_rfc3339(start)
+            .map_err(|e| format!("config.start: {e}"))?
+            .with_timezone(&Utc),
+        end: DateTime::parse_from_rfc3339(end)
+            .map_err(|e| format!("config.end: {e}"))?
+            .with_timezone(&Utc),
+    })
+}
 
-    for (strategy_name, strategy_config) in file.strategies.iter() {
-        if !strategy_config.active {
-            continue;
-        }
-        let mut strategies = HashMap::new();
-        strategies.insert(strategy_name.clone(), strategy_config.clone());
-        // 4. Build the BacktestConfig + run.
-        let config = BacktestConfig::new(capital)
-            .stock_bar_interval(stock_bar_interval)
-            .forex_bar_interval(forex_bar_interval)
-            .period(period.clone())
-            .slippage_bps(slippage_bps)
-            .commission_model(commission_model)
-            .mode(mode)
-            .contracts(
-                strategy_config
-                    .contracts
-                    .iter()
-                    .map(|contract| {
-                        build_contract_from_stock(
-                            &contract.stock,
-                            &contract.primary_exchange,
-                            &contract.currency,
-                        )
-                    })
-                    .collect(),
-            )
-            .output_path(&output_path)
-            .fill_lag_bars(fill_lag_bars)
-            .strategies(strategies);
-
-        trading_app::backtester::run_backtest(pool.clone(), config).await?;
+/// Storage label for the rollup file.
+fn mode_label(storage: Storage) -> &'static str {
+    match storage {
+        Storage::Memory => "in_memory",
+        Storage::Postgres => "db",
     }
+}
 
+/// Writes one `backtest_results_{name}.json` per strategy plus the rollup file
+/// at `output_path`.
+fn write_outputs(
+    out: &trading_app::backtester::RunOutput,
+    output_path: &str,
+    mode: &str,
+    starting_capital: f64,
+) -> Result<(), String> {
+    for (name, results) in &out.results {
+        let path = format!("backtest_results_{name}.json");
+        results.write_json(&path)?;
+        println!(
+            "=== {name} === final equity {:.2} — results in {path}",
+            results.final_equity
+        );
+    }
+    write_rollup(
+        &out.results,
+        &out.rollup,
+        output_path,
+        mode,
+        starting_capital,
+        out.residual,
+    )?;
+    println!("=== rollup === written to {output_path}");
     Ok(())
 }
 
