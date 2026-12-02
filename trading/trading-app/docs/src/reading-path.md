@@ -1,6 +1,6 @@
-# Reading path — follow `init_app`
+# Reading path for the rustdocs — follow `init_app`
 
-`init_app` is the whole live system in one function: it connects to IB Gateway, opens the parked-order store, builds the strategy roster, wires the bar rings, reconciles against the broker, allocates capital, starts the order stream, and warms each strategy up. Everything else is reachable from there.
+`init_app` is the full lifecycle in one function: it connects to IB Gateway, opens the parked-order store, builds the strategy roster, wires the bar rings, reconciles against the broker, allocates capital, starts the order stream, and warms each strategy up. In other words, everything notable is defined to be used in this function.
 
 Each step below links to the rustdoc page for that item; every rustdoc page has a **[src]** link in its header that jumps to the exact source line.
 
@@ -19,8 +19,9 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
 5. **Trading hours** — [`IbkrContractScheduler::new`](reference/trading_app/schedule/contract_scheduler/struct.IbkrContractScheduler.html)
    plus `add_all_schedules`; IBKR contract details become UTC intervals.
 6. **Bar plane** — [`MarketDataHandler::new`](reference/trading_app/market_data/feed/struct.MarketDataHandler.html)
-   then `load_all_subscription_producers`: one producer thread per [`DataSubscription`](reference/trading_app/market_data/feed/struct.DataSubscription.html),
-   one SPMC ring per subscription.
+   then `load_all_subscription_producers`: one producer OS thread for every
+   subscription (the union of all strategies' contracts), one SPMC ring per
+   [`DataSubscription`](reference/trading_app/market_data/feed/struct.DataSubscription.html).
 7. **Read facade** — [`Consolidator::new`](reference/trading_app/market_data/consolidator/struct.Consolidator.html)
    wraps the handler with memoised prices, contracts and strategy values.
 8. **Execution events** — one `SpmcRingBuffer<ExecutionData, 64, 1>` per strategy, then
@@ -45,7 +46,3 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
 - **Strategy contract** → [`strategy`](reference/trading_app/strategy/strategy/trait.StrategyExecutor.html): `on_bar_update`, `BarUpdateOutcome`, `StrategyDetails`.
 - **Persistence** → [`database`](reference/trading_app/database/index.html): `DbTxn`/`DbDirect`, `DbTables`, `CRUD`.
 - **Replay** → [Backtesting](backtesting.md); the `backtester` module is only compiled with the `backtest` feature, so it is absent from the default rustdoc build.
-
-## Why the guide is separate
-
-Rustdoc shows one item at a time; it cannot render an annotated copy of a function with links on each line. This chapter is the narrative equivalent: the order is the call order, and each step links to the item. If the code order changes, update this page — it is the one place that asserts a reading sequence.

@@ -64,6 +64,24 @@ _None._
   (un-ignored; the staggered companion still passes).
 
 
+### Warm-up replay poisoned the fund ledger
+
+`FundGate::on_bar_update` participates in the pool whenever `PoolState::ready`.
+Warm-up replays the gate chain over historical bars with a fabricated flush
+context whose `own_eq_sgd` is `0.0`, so every replayed bar marked the pool as
+"has pushed" and stored a zero equity for that sleeve. On the first live session
+the producer mask completed with the zero still in place, `FundLedger::on_slot`
+seeded `saved_own` from it, and the next reconcile booked the sleeve's entire
+equity (~11.6 k on 12.5 k) as profit. The ledger then sized that sleeve at 5.4×
+for the rest of the month, and the error propagated through the month-end
+reallocation to every sleeve: 2.45 % of the pooled result.
+
+The fix is a `warming` flag on `PoolState` that `SleeveExecutor::warm_up_data`
+sets around the warm replay; the gate returns empty intents while it is set.
+The earlier symptom guard in `on_slot` (skip a reconcile whose previous equity
+is non-positive) was removed with it — the root cause is that warm-up must
+never submit, not that zero equities must be special-cased.
+
 ### `last_bar_available` close-time off-by-one (fixed; do not use)
 
 - `src/market_data/consolidator.rs:426` used `if last_bar > close_time`, so a

@@ -1,26 +1,31 @@
 # Architecture
 
-Status: describes the code as committed. The proposed public facade is parked
-for later; see [future-api.md](future-api.md). This page is the map — the
-module and item docs are the reference.
+This page is the map; the module and item docs are the reference.
 
 ## Bird's-eye
 
-```text
-                    IBKR gateway
-                         │
-        ┌────────────────┼─────────────────┐
-        │                │                 │
-        ▼                ▼                 ▼
-  market_data       order_update_stream  syncer
-  (bars, prices)    (status/open/exec)   (startup/reconnect)
-        │                │                 │
-        ▼                ▼                 ▼
-    strategy  ──────▶ execution ───────▶ database
-   (outcomes)        (orders, fills)     (TimescaleDB)
-        ▲
-        │
-  strategy_wrappers (gates, blended5 fund)
+```mermaid
+flowchart LR
+    IBKR[IBKR gateway]
+    MD["market_data<br/>bars, prices"]
+    OUS["order_update_stream<br/>status / open / exec"]
+    SY["syncer<br/>startup / reconnect"]
+    ST["strategy<br/>outcomes"]
+    SW["strategy_wrappers<br/>gates, blended5 fund"]
+    EX["execution<br/>orders, fills"]
+    DB[("database<br/>TimescaleDB")]
+    SRV["server<br/>read-only API"]
+
+    IBKR --> MD
+    IBKR --> OUS
+    IBKR --> SY
+    MD --> ST
+    SW -.-> ST
+    ST --> EX
+    OUS --> EX
+    SY --> EX
+    EX --> DB
+    DB --> SRV
 ```
 
 - `market_data` turns IBKR subscriptions into consolidated bars and prices, and
@@ -43,7 +48,7 @@ module and item docs are the reference.
 | `strategy` | Strategy contract, intents, fund | `Strategy`, `BarUpdateOutcome`, `StrategyDetails`, `blended5_fund` |
 | `strategy_wrappers` | Gate/chain composition | `GateLogic`, `FundGate`, `PoolState` |
 | `execution` | Orders, fills, sync | `OrderEngine`, `OrderIBKR`, `OrderStore`, `SyncerEngine`, `OrderUpdateStreamController` |
-| `backtester` | Historical replay | `BacktestMode`, replay contexts, oracle, output |
+| `backtester` | Historical replay over the production strategy code | `run`, `BacktestClient`, `HistoricalData`, `Accounts` |
 | `init_app` | Live bootstrap | configuration, strategy parameters, controllers |
 | `server` | HTTP reads | axum routes, `ApplicationState` |
 
@@ -130,16 +135,27 @@ The `blended5` fund runs four sleeves against one pool:
 
 ## Backtesting
 
-`backtest` swaps the live wiring for a historical replay of the same strategy
-code:
+The replay is **one loop with two storages**, not two implementations:
 
-- `BacktestMode::InMemory` — thread-local in-memory position/transaction state;
-  replay reads and writes never touch Postgres.
-- `BacktestMode::Db` — replay persists to the database through the normal CRUD
-  layer.
+- `run(pool, config, bars, handle)` in `src/backtester/mod.rs` drives every pass.
+- `BacktestClient` implements the broker traits (`OrderRouter`, `PriceSource`,
+  `ContractBroker`, `DataBroker`, `Backtester`) over a historical dataset, its
+  own order book, accounts and fill models. It is deliberately `!Send`/`!Sync`;
+  the live traits were split (`SharedBroker`, `LocalOrderBroker`) so that the
+  bound does not leak.
+- `Storage::Memory` installs a thread-local `InMemSession`; `in_mem!` in the CRUD
+  layer routes every position, target, order and transaction call to the
+  per-strategy `Accounts` row stores, and Postgres is never touched.
+- `Storage::Postgres` installs no session: the same loop writes through the
+  normal CRUD path, so the run can be inspected with SQL.
 
-The clock, oracle and output/rollup code are backtest-only. JSON scenario cases
-under `tests/execution` exercise the same handlers against a live test database.
+Settlement is the one write path shared by both: `apply_execution` writes the
+transaction, the instrument position and the cash leg, live handler and replay
+alike. Strategies see the same `Consolidator`, the same `OrderEngine` and the
+same `on_fill`; only the clock and the broker behind them change.
+
+Details, including warm-up, fill models, funding and output, are in
+[Backtesting](backtesting.md).
 
 ## Concurrency and blocking
 

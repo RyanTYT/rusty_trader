@@ -1,192 +1,150 @@
 # Decisions and trade-offs
 
-This page is the design log. Each entry records the choice, why it was made, and
-what it costs. The costs are real; none of these is free.
+Many decisions were made along the way - whether to use a combined table for Stock and Options;
+whether to use async or sync design; what DB crate to use; how to design the BarUpdateOutcome; 
+how to subscribe to and distribute data, etc, etc. Alas, here are five that I think either were
+particularly interesting, or a decision learned from an experience.
 
-## 1. Synchronous `ibapi`, one OS thread per contract
+## 1. CRUD magic
 
-**Choice.** Compile `ibapi` with its `sync` feature and keep every blocking call
-on a kernel thread, bridging to Tokio for database work.
+**Choice**: 
 
-**Why.** The async IBKR clients hid subscription state behind global callbacks;
-with the sync client, every subscription is explicit and the strategy boundary
-stays synchronous. A shower thought, not a benchmark, decided it — and it remains
-the choice with the biggest downstream effect.
+As with basically any other app today, a database is used, and as with any other app,
+the basic CRUD operations are probably required on every table. Rather than have 200+
+lines of boilerplate code for each table (and there are *many* tables), I designed a 
+macro for which one defines primary keys via `Option`-ness. So, non-primary keys will
+all be Optionals.
 
-**Cost.** Threads are expensive, calls cannot be cancelled, and every async
-consumer needs a `Handle::block_on` bridge.
+**Why not an ORM**:
 
-**Again?** Yes, at this scale. At hundreds of contracts it would need a
-thread-pool redesign.
+I used an ORM back in Y1 of my university days, but didn't find they were much more
+useful than writing the sql query yourself. "Oh, but the ORM can optimise your query!".
+Well, a fun fact about sqlx is that it caches the queries for me so it basically does the
+efficiency work already, while sql query wise, it is my understanding that ORMs don't contribute
+much in that regard, not to mention that once the sql query gets more complex, the ORM all
+but fails to be a decent alternative.
 
-## 2. Strategies are pure functions of bars
+**Benefits:**
 
-**Choice.** `on_bar_update(&mut self, &Contract, &HistoricalDataFullKeys,
-&Arc<Consolidator>) -> Result<BarUpdateOutcome, String>`. No client, no pool, no
-futures.
+- One macro to rule them all: just one macro to call on the CRUD and it initialises all 
+  the boilerplate SQL code
+- More complex queries could simply be defined on the impl itself
+- Compile-time checks with sqlx queries
 
-**Why.** It makes strategies deterministic and testable, and keeps broker
-knowledge in one place.
+**Costs:**
 
-**Cost.** Any I/O a strategy wants must be expressed as an outcome or go through
-the consolidator; the return type is a small, coarse protocol.
+- took a while to design the full macro, even with AI's help
+- Lifetimes leak into call sites (`CRUD<'a, …>`), two handles from one
+session cannot be alive at once, and the macro cannot express a join. 
 
-## 3. SPMC rings between producers and consumers
+## 2. Optimistic open-order rows
 
-**Choice.** One producer per subscription pushes 5 s bars into
-`SpmcRingBuffer<Bar, 128, 10>`; the DB and each strategy consume independently.
+**Choice:**
 
-**Why.** A slow database write must not stall a strategy, and N strategies on one
-contract must not create N subscriptions.
+When the order engine submits an open order to IBKR, it simultaneounly writes a new 
+row to the OpenOrders table with `(order_perm_id = -1, order_id)`. I initially thought 
+this wasn't necessary, but this is actually basically necessary for correctness. In 
+handle_bar_update_outcome, when it handles the PendingDbQuery arm, it checks the tables
+for open orders, if the open order hadn't received an ack, there would be no open order
+stored, and a duplicate open order would be sent. This, thus, acts as an internal ledger.
 
-**Cost.** Bounded rings drop bars under sustained backpressure (no blocking), and
-capacity is a compile-time constant.
+**Benefits:**
 
-## 4. One order-update controller, not per-order listeners
+The benefits are more so an avoidance of the costs:
 
-**Choice.** A process singleton owns the IBKR order/execution subscription and
-routes every event to a handler.
+- without this, duplicate open orders are very likely to occur, resulting in very wrong positions
 
-**Why.** The first version listened per order; events arrived for orders nobody
-was listening to, and reconnects lost state. A single stream makes recovery and
-deduplication tractable.
+**Costs:** 
 
-**Cost.** Only one controller per process; tests must exercise handlers directly,
-and the controller's OS thread must be joined asynchronously.
+- Slightly more annoying code: every reader must understand `-1`. The parked-order path and the
+reconciler both special-case it
+- When updating from the ack, one has to delete the row and add it (because one cannot update primary key of a row)
 
-## 5. Optimistic open-order rows
+## 3. Split stock and option tables, runtime dispatch
 
-**Choice.** Write `(perm_id = -1, order_id)` before IBKR acknowledges, replace it
-when the acknowledgement arrives.
+**Choice:** 
 
-**Why.** The bot can reconcile immediately after placing, even if the ack is
-delayed or lost.
+When trying to incorporate multiple asset types, one has a choice - attributes as colums
+or incorporated directly into the stock name string. I know many implementations do the latter.
+However, with a DB, searching then adds another layer of inconvenience - one cannot easily directlyquery for a particular strike price for an option or a particular expiry date for an option. Thus,
+I deemed the option attributes *must-be queryable* attributes and why I needed those columns. Why they are a different table? - I was betting that the options table is likely to get clogged up with
+a lot of data if ever used and so it would be better to separate the 2 for clarity and not to
+muddy the waters between the 2.
 
-**Cost.** Every consumer must understand the `-1` sentinel, and a crash between
-submit and ack leaves a row that only the reconciler can repair.
+Two physical tables per concept (`current_*`, `target_*`, `open_*_orders`, `*_transactions`), 
+an interface enum selected by `AssetType`, and `DbError::KeyVariantMismatch` when 
+a key's variant does not match the table.
 
-## 6. One database transaction per business event
+An option's identity is `(stock, primary_exchange, currency, expiry,
+strike, multiplier, option_type)`; a stock's is the first three.
 
-**Choice.** A fill is one `DbTxn` covering the duplicate check, the open-order
-mutation, the transaction insert, and both position deltas. Hooks and parked
-orders run after commit.
+**Benefits:**
 
-**Why.** The previous code spawned independent tasks per write; partial failures
-left orders deleted but positions unmoved. The transaction makes the group
-observable only in consistent states.
+- Good indexes for the tables
+- No wastage of space with NULLs
+- The recombination of the tables under the exposed surface largely mitigates the cost of more verbose/harder to follow code
 
-**Cost.** Longer-held locks, and a lost-update race that had to be closed with
-`read_for_update`. Transaction boundaries now have to be chosen deliberately per
-event.
+**Costs:**
 
-## 7. Typed CRUD macros, then executor-holding handles
+- Runtime dispatch where a compile-time one would be nicer; a wrong
+`AssetType` is a runtime error, not a compile error.
+- Migrations double, and every new concept must be added in both shapes or explicitly documented as stock-only.
 
-**Choice.** Derive the key structs from `Option`-ness, generate SQL binders, and
-make `CRUD<'a, FK, PK, UK>` hold an `Exec<'a>` instead of a pool.
+## 4. Commissions applied by SQL triggers
 
-**Why.** The derives removed ~100 hand-written methods; the executor seam made
-"run these writes in one transaction" expressible in the type system. A CRUD
-handle that outlives its session is now a compile error.
+**Choice:**
 
-**Cost.** Lifetimes leak into call sites, handles are exclusive, and the macro
-layer cannot express joins.
+As far as I could tell, there were 2 broad solutions for this, to either implement
+this in the DB directly, or match internally, tracking using internal structures.
+However, doing the latter would incur a persistence cost. Let's say a commission report came,
+but not the execution report, and the system crashes unexpectedly. Using this latter solution,
+the DB would be completely empty and one would have no trace of a transaction even happening.
+The former solution, however, has a much better chance of at least the commission being recorded.
 
-**Again?** Yes for the derives; the executor migration was worth the weekend of
-mechanical edits.
+Yet, even implementing in the DB has different routes. A tempting solution for me was to implement
+as another sql call right after insertion. If it was done this way, that would mean at every point,
+one would have to find every point of insertion of the execution or otherwise and add this code.
 
-## 8. Split stock and option tables, runtime dispatch
+Notably, with a separate table staged_commissions, that exists solely to stage commissions for the
+execution report, a directly designed trigger on the table fixes the issues elegantly:
 
-**Choice.** Two physical tables per concept, an interface enum selected by
-`AssetType`, and a `KeyVariantMismatch` error instead of a union key.
+- the trigger acquires a lock: `pg_advisory_xact_lock(hashtextextended(NEW.execution_id, 0))` based on the execution id
+- Commission reports are staged in `trading.staged_commissions`; 
+trigger on the transaction tables merges them, and a trigger on the staging table
+applies to an existing transaction. Latest report wins.
+- ordering is now serial for a particular execution id!
 
-**Why.** Option identity has four extra columns; a single table would be mostly
-NULLs and every index would carry them.
+**Costs**
+- Business logic in SQL, invisible to the Rust type system
+- Additional lock on the recording path
 
-**Cost.** Runtime dispatch where a compile-time one would be nicer, and twice the
-migrations.
+## 5. Trait seams and a mirrored test tree
 
-## 9. Commissions applied by SQL triggers
+**Choice:**
 
-**Choice.** Stage commission reports; triggers merge them into the transaction
-row with `SELECT … FOR UPDATE` and last-write-wins.
+Define the client's capabilities as traits — `PriceSource`,
+`ContractBroker`, `MarketDataFeed`, `OrderFeed`, `PositionsTracker`,
+`OrderRouter`, `DataBroker` — and build the consolidator and the order engine
+against them. Each defined trait on the client represents the scope of functions
+required to be implemented for any new broker.
 
-**Why.** Commissions and fills arrive independently. Doing the merge in Rust
-meant every writer had to remember it; a trigger cannot be bypassed.
 
-**Cost.** The logic lives in SQL, invisible to the Rust type system, and must be
-tested through the database. The first version (apply only when `fees = 0`) lost
-or stuck commissions under concurrency.
+**Benefits:**
+- Tests live under `tests/` mirroring `src/`, with one `FakeClient`
+implementing every trait and JSON scenario cases.
+- Backtester basically implements its own custom Client that impl all the traits and
+  everything flows easily from there.
+- If new broker interfaces are ever required, the implementation surface should be 
+  clear and simple to understand
+- The generics used (instead of dyn) allows for Rust's generic monomorphisation to
+  abstract the code into a zero-cost abstraction without any runtime vtable cost
+  (at the cost of some compile-time)
 
-## 10. Parked orders in redb
+**Costs:**
+- More interfaces
 
-**Choice.** Orders that cannot be funded are serialised to a local redb store
-keyed by strategy.
-
-**Why.** They must survive restarts without polluting the trading tables, and
-must not be visible to the broker.
-
-**Cost.** A second persistence system with its own failure modes, a string-keyed
-`order_ref` protocol, and manual reconciliation against working orders.
-
-## 11. Fund state per run, captured by `Arc`
-
-**Choice.** `PoolState` is created at construction, captured by every gate, and
-never looked up globally at flush time. The ledger lives behind an `RwLock`
-inside the run.
-
-**Why.** Two concurrent backtests must not share capital; a process-global pool
-made that impossible.
-
-**Cost.** Construction-time thread-local lookup, an `unsafe impl Sync` justified
-by a single-thread execution contract, and a rule that warm-up must run on the
-run's own thread.
-
-## 12. Trait seams and a mirrored test tree
-
-**Choice.** `OrderRouter`, `PriceSupplier`, `ContractBroker`, `PositionsTracker`;
-tests live under `tests/` mirroring `src/`, with a generic CRUD macro and JSON
-scenario cases.
-
-**Why.** Live-gateway smoke tests were slow, flaky and could not express failure
-modes. The seams make the engine deterministic; the mirrored tree keeps test
-code out of production files.
-
-**Cost.** More upfront interfaces, fakes that can drift from reality, and a
-scenario runner that is deliberately sequential.
-
-## 13. Private strategies, generated public skeleton
-
-**Choice.** The public repo is produced by a marker-based patch export that
-strips private regions and regenerates entry points; strategies never leave the
-private tree.
-
-**Why.** The framework is worth sharing; the alpha is not.
-
-**Cost.** Two trees to keep honest, generated files that must compile after
-stripping, and a leak audit that has to be maintained alongside the code.
-
-## 14. Two backtest lanes
-
-**Choice.** `InMemory` for speed, `Db` for realism, sharing strategies and fill
-models.
-
-**Why.** Parameter sweeps cannot afford a database round trip per bar; parity
-checks need the real CRUD path.
-
-**Cost.** The lanes are not bit-identical, and bugs can hide in the difference.
-
----
-
-## What I would revisit
-
-- **`order_ref` is stringly-typed.** A small enum or a typed key would remove the
-  most error-prone convention in the system.
-- **Hard-coded SGD and account id.** They are constants in several modules; a
-  `RunConfig` would be cleaner.
-- **`unsafe impl Sync` for `PoolState`.** It is justified by the run contract,
-  but the justification lives in a comment, not in the type system.
-- **Thread-per-contract.** Fine now; the first thing to redesign at scale.
-- **Global controller latch.** Correct for one process, hostile to embedding.
-- **Documentation drift.** The docs are now part of the reviewed tree, but
-  nothing fails the build when they fall behind; a link/example check in CI
-  would help.
+Take a look at:
+The same three implementations everywhere: `Arc<Client>` live,
+`Arc<BacktestClient>` in replay, `Arc<FakeClient>` in tests. See
+[Code architecture](code-architecture.md) for the trait table and what is built
+on it.

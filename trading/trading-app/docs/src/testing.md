@@ -17,7 +17,7 @@ tests/
 ├── init_app/          roster and strategy map
 ├── schedule/          contract + broker schedulers
 ├── helpers/           pure helpers
-├── backtester/        replay, oracle, output, methods
+├── backtester/        replay loop, client, accounts, dataset
 └── exchange_mappings.rs
 ```
 
@@ -63,7 +63,7 @@ A table provides a fixture module (`fk`, `pk`, `pk_other`, `uk`, `uk_none`,
 `conflicting`, `check`, `check_updated`, `matches`, optional `setup`) and calls
 `crud_suite!(accessor, fixture)`. Seventeen tables use it; historical tables pass
 a complete `uk_full` because a partial upsert cannot satisfy their NOT NULL
-columns (the `ON CONFLICT` rule from [Persistence](persistence.md)).
+columns (the `ON CONFLICT` rule from [Database schema](database-schema.md)).
 
 On top of that sit per-function suites: open orders, transactions, current
 positions, target positions, historical data, batch operations, and a
@@ -88,19 +88,27 @@ applied fee and one position move.
 
 ## Seams and fakes
 
-The engine talks to four ports:
+The engine talks to traits, and every one of them has a fake:
 
-| Port | Role |
-|---|---|
-| `OrderRouter` | submit/cancel orders (`Client` in live, `FakeOrderRouter` in tests) |
-| `PriceSupplier` | current price (`Consolidator`/oracle in live) |
-| `ContractBroker` | validate a contract (`Consolidator`) |
-| `PositionsTracker` | lazily stream executions, open orders, account updates, positions |
+| Trait | Role | Live | Backtest |
+|---|---|---|---|
+| `OrderRouter` | submit/cancel orders | `Client` | `BacktestClient` |
+| `PriceSource` | current price of a contract | `Client` | `BacktestClient` |
+| `ContractBroker` | validate/describe a contract | `Consolidator` | `BacktestClient` |
+| `DataBroker` | historical bars, session ends | `Client` | `BacktestClient` |
+| `PositionsTracker` | stream executions, orders, account updates | `Client` | — |
 
-None of them is IBKR-specific. The fakes are scripted: `FakeBroker` takes vectors
-of `Result<Executions/Orders/AccountUpdate/PositionUpdateMulti, ibapi::Error>` and
-drains them as iterators, which lets a test express "stream error after the
-second event" without a socket.
+`tests/common/fake_client.rs::FakeClient` implements all of them with one state
+object: queue bars, executions, orders and account updates, then assert what the
+engine submitted. `FakeConsolidator` wraps it for the `PriceSupplier` seam (which
+takes a three-argument `get_current_price`), and `FakeScheduler` stands in for
+the contract scheduler. The rule is one fake per seam, not per test: `FakeClient`
+is the single implementation, and core-engine traits such as `GetStrategyValue`
+are never faked.
+
+The backtest client is the third implementation of the same traits, which is what
+keeps the replay honest: a trait change breaks either the fake, the client or
+both, before it can quietly change a strategy's view of the world.
 
 ## JSON scenario suites
 
