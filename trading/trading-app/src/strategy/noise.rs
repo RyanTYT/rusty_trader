@@ -1,7 +1,7 @@
 use crate::database::tables::DbTables;
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::America::New_York;
@@ -34,7 +34,7 @@ use crate::{
             },
         },
     },
-    market_data::{consolidator::Consolidator, traits::strategy_value::GetStrategyValue},
+    market_data::consolidator::Consolidator,
     strategy::{
         portfolio_functions::proportional_integer_reduce,
         strategy::{BarUpdateOutcome, StrategyExecutor, StrategyFund},

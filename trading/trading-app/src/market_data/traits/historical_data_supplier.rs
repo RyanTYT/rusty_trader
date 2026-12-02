@@ -21,15 +21,10 @@
 //! both bid and ask for FX.
 
 use crate::database::tables::DbTables;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, NaiveTime, TimeZone, Utc};
-use ibapi::{
-    Client,
-    client::Subscription,
-    market_data::MarketDataType,
-    prelude::{Contract, SecurityType, TickTypes},
-};
+use ibapi::prelude::{Contract, SecurityType};
 use rust_decimal::str;
 use yfinance_rs::{Ticker, YfClient};
 
