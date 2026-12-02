@@ -154,8 +154,8 @@ cargo run --release --bin local_backtest -- path/to/config.json
 The JSON `config` section holds the period (`start`/`end` RFC3339 or `num_bars`),
 capital, mode (`in_memory`/`postgres`), bar interval, slippage, commission model,
 fill lag and an optional parquet `bars_path`; the per-strategy sections hold
-`active`, `contracts` and `params`. With `multi_run: true` every active strategy
-shares one market pass and one client.
+`active`, `contracts` and `params`. Every active strategy shares one market
+pass and one client, with the capital seeded evenly across them.
 
 `local_backtest` replays a parquet file (private tree only); `backtest` reads the
 database instead.
