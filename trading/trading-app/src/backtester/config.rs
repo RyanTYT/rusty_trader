@@ -123,12 +123,6 @@ pub struct BacktestConfig {
     /// read their params from `spec.params` (cfg-gated; fall back to
     /// hardcoded defaults for unset keys).
     pub strategies: HashMap<String, StrategySpec>,
-    /// Run the active strategies TOGETHER in one multi pass (shared clock,
-    /// one equity rollup) instead of separately, one per-strategy run each.
-    /// Parsed from `backtest.json`'s config object (`"multi_run": true`);
-    /// the multi route seeds each strategy `starting_capital_sgd / n` and
-    /// keeps the residual ≈ 0.
-    pub multi_run: bool,
     /// Fill lag in the ORDER's own printed bars: a submitted order parks as a
     /// pending fill intent and evaluates `fill_lag_bars` own bars AFTER the
     /// decision bar (0 = fill immediately on the decision bar's own bar, the
@@ -159,7 +153,6 @@ impl BacktestConfig {
             )],
             output_path: "backtest_results.json".to_string(),
             strategies: HashMap::new(),
-            multi_run: false,
             fill_lag_bars: 0,
         }
     }
@@ -173,13 +166,6 @@ impl BacktestConfig {
     /// Where this run keeps its account state (see [`Storage`]).
     pub fn storage(&self) -> Storage {
         self.mode.storage()
-    }
-
-    /// Run the active strategies together in one multi pass instead of
-    /// separately (see the field docs).
-    pub fn multi_run(mut self, multi_run: bool) -> Self {
-        self.multi_run = multi_run;
-        self
     }
 
     /// Lag bar fills by the order's own printed bars (see the field docs).

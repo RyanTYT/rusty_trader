@@ -66,7 +66,6 @@ fn config_new_has_documented_defaults() {
     assert_eq!(cfg.mode, BacktestMode::Db);
     assert_eq!(cfg.output_path, "backtest_results.json");
     assert!(cfg.strategies.is_empty());
-    assert!(!cfg.multi_run);
     assert_eq!(cfg.fill_lag_bars, 0);
 
     // Default subscribed contract: QQQ / NASDAQ / USD on SMART.
@@ -90,7 +89,6 @@ fn config_builder_sets_every_scalar_field() {
         .slippage_bps(7.5)
         .commission_model(CommissionModel::Fixed)
         .mode(BacktestMode::InMemory)
-        .multi_run(true)
         .fill_lag_bars(3)
         .output_path("out.json");
 
@@ -106,7 +104,6 @@ fn config_builder_sets_every_scalar_field() {
     assert_eq!(cfg.slippage_bps, 7.5);
     assert_eq!(cfg.commission_model, CommissionModel::Fixed);
     assert_eq!(cfg.mode, BacktestMode::InMemory);
-    assert!(cfg.multi_run);
     assert_eq!(cfg.fill_lag_bars, 3);
     assert_eq!(cfg.output_path, "out.json");
 }

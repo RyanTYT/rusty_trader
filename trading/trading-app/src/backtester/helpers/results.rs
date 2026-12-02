@@ -20,6 +20,48 @@ use chrono::{DateTime, Duration, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use serde::Serialize;
 
+/// Writes the run rollup at `output_path`: mode, starting capital, unallocated
+/// residual, per-strategy final equity, and the pooled equity curve.
+///
+/// # Errors
+///
+/// Serialization failure or an unwritable path.
+pub fn write_rollup(
+    results: &[(String, BacktestResults)],
+    rollup: &[EquitySnapshot],
+    output_path: &str,
+    mode: &str,
+    starting_capital: f64,
+    residual: f64,
+) -> Result<(), String> {
+    let json = serde_json::json!({
+        "mode": mode,
+        "starting_capital_sgd": starting_capital,
+        "residual_sgd": residual,
+        "per_strategy_final_equity_sgd": results
+            .iter()
+            .map(|(name, r)| (name.clone(), serde_json::json!(r.final_equity)))
+            .collect::<serde_json::Map<String, serde_json::Value>>(),
+        "rollup_equity_curve": rollup
+            .iter()
+            .map(|p| serde_json::json!({
+                "time_ms": p.time.timestamp_millis(),
+                "cash": p.cash,
+                "positions_value": p.positions_value,
+                "equity": p.equity,
+            }))
+            .collect::<Vec<_>>(),
+    });
+    let path = output_path.trim_end_matches(".json").to_string() + ".json";
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&json).map_err(|e| format!("serialize rollup: {e}"))?,
+    )
+    .map_err(|e| format!("write rollup {path}: {e}"))?;
+    tracing::info!("Rollup written to {path}");
+    Ok(())
+}
+
 /// One point of a run's equity history.
 #[derive(Debug, Clone)]
 pub struct EquitySnapshot {
