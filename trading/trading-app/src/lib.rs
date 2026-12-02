@@ -184,36 +184,36 @@
 //! `docs/src/glossary.md`,
 //! `docs/src/known_bugs.md`.
 
+/// Historical replay and backtesting (feature `backtest`).
+#[cfg(feature = "backtest")]
+pub mod backtester;
 /// Client-facing traits (`OrderRouter`, `DataBroker`, `PriceSource`, …) that every layer builds on.
 pub mod broker;
-/// Bar consolidation, price providers, and SPMC ring distribution.
-pub mod market_data;
-/// Order placement, fills, position updates, and IBKR synchronisation.
-pub mod execution;
+/// Local contract vocabulary and row ⇄ IBKR contract conversions.
+pub mod contract;
 /// TimescaleDB models, executors, CRUD and table accessors.
 pub mod database;
+/// Order placement, fills, position updates, and IBKR synchronisation.
+pub mod execution;
+/// Small shared helpers (memoisation, timeouts, queues, …).
+pub mod helpers;
+/// IB Gateway process lifecycle.
+pub mod ibc;
+/// Live application bootstrap: config, strategies, controllers, shutdown.
+#[cfg(not(feature = "backtest"))]
+pub mod init_app;
+/// Logging setup and market-hours helpers.
+pub mod logger;
+/// Bar consolidation, price providers, and SPMC ring distribution.
+pub mod market_data;
+/// Trading-session and scheduling helpers.
+pub mod schedule;
+/// Read-only axum HTTP API (prices, FX, strategy values, health).
+pub mod server;
 /// Strategy definitions, intents/outcomes, and the `blended5` fund.
 pub mod strategy;
 /// Gate/chain composition around strategies.
 pub mod strategy_wrappers;
-/// Historical replay and backtesting (feature `backtest`).
-#[cfg(feature = "backtest")]
-pub mod backtester;
-/// Read-only axum HTTP API (prices, FX, strategy values, health).
-pub mod server;
-/// Live application bootstrap: config, strategies, controllers, shutdown.
-#[cfg(not(feature = "backtest"))]
-pub mod init_app;
-/// Trading-session and scheduling helpers.
-pub mod schedule;
-/// Small shared helpers (memoisation, timeouts, queues, …).
-pub mod helpers;
-/// Logging setup and market-hours helpers.
-pub mod logger;
-/// IB Gateway process lifecycle.
-pub mod ibc;
-/// Local contract vocabulary and row ⇄ IBKR contract conversions.
-pub mod contract;
 
 /// Test-only re-exports of internal items that are otherwise `pub(crate)` or private.
 /// This module is gated on `test-utils` feature (or `test` cfg for unit tests).
