@@ -2,7 +2,8 @@
 //!
 //! Role: one connection pool and one serialized test slot, plus a small
 //! session abstraction so the same CRUD assertions run against both
-//! `DbDirect` (pool-backed, non-atomic) and `DbTxn` (one transaction).
+//! `DbDirect` (pool-backed, non-atomic), `DbTxn` (one transaction) and
+//! `Mem` (the replay accounts, reached through `in_mem!`).
 
 #![allow(dead_code)]
 
@@ -10,13 +11,19 @@ pub mod fake_client;
 pub mod fake_scheduler;
 pub mod scenario;
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use chrono::Utc;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::{Mutex, MutexGuard};
 
+use trading_app::backtester::client::BacktestClient;
+use trading_app::backtester::client::accounts::Accounts;
+use trading_app::backtester::client::dataset::HistoricalData;
+use trading_app::backtester::config::BacktestConfig;
+use trading_app::backtester::session::{ReplaySession, SessionGuard, install};
 use trading_app::database::db::{DbConn, DbDirect, DbTxn, Exec};
 
 /// Serializes tests that build the process-wide order-update controller.
@@ -75,14 +82,18 @@ impl TestDb {
 pub enum SessionKind {
     Direct,
     Txn,
+    Mem,
 }
 
-/// One of the two supported execution targets, exposing the same `DbConn`
-/// surface so a test can be written once and run under both.
+/// One of the supported execution targets, exposing the same `DbConn`
+/// surface so a test can be written once and run under all of them.
 pub struct TestSession {
     kind: SessionKind,
     direct: Option<DbDirect>,
     txn: Option<DbTxn>,
+    accounts: Option<Accounts>,
+    mem_seeds: Vec<(String, f64)>,
+    _guard: Option<SessionGuard>,
 }
 
 impl TestSession {
@@ -92,13 +103,57 @@ impl TestSession {
                 kind,
                 direct: Some(DbDirect::connect(pool)),
                 txn: None,
+                accounts: None,
+                mem_seeds: Vec::new(),
+                _guard: None,
             },
             SessionKind::Txn => Self {
                 kind,
                 direct: None,
                 txn: Some(DbTxn::begin(pool).await.map_err(|e| e.to_string())?),
+                accounts: None,
+                mem_seeds: Vec::new(),
+                _guard: None,
             },
+            SessionKind::Mem => {
+                let client = Arc::new(BacktestClient::new(
+                    pool.clone(),
+                    tokio::runtime::Handle::current(),
+                    BacktestConfig::new(100_000.0),
+                    HistoricalData::from_bars(Arc::new(Vec::new())),
+                    None,
+                ));
+                let accounts = client.accounts().clone();
+                let guard = install(Arc::new(ReplaySession::new(client)));
+                Self {
+                    kind,
+                    direct: Some(DbDirect::connect(pool)),
+                    txn: None,
+                    accounts: Some(accounts),
+                    mem_seeds: Vec::new(),
+                    _guard: Some(guard),
+                }
+            }
         })
+    }
+
+    /// Opens an empty account for `name` in the memory lane.
+    ///
+    /// The database lane gets the same guarantee from the `strategy` FK, so
+    /// fixtures call this next to their `create_or_ignore` seed. It rebuilds
+    /// the registry, so it must run before the test writes any row.
+    pub fn ensure_account(&mut self, name: &str) {
+        if self.kind != SessionKind::Mem {
+            return;
+        }
+        if self.mem_seeds.iter().any(|(seeded, _)| seeded == name) {
+            return;
+        }
+        self.mem_seeds.push((name.to_string(), 0.0));
+        self.accounts
+            .as_ref()
+            .expect("mem session has accounts")
+            .replace(&self.mem_seeds, Utc::now());
     }
 
     /// Commit a transaction; a no-op for `Direct`.
@@ -137,6 +192,13 @@ impl DbConn for TestSession {
                 .expect("direct session has a DbDirect")
                 .exec(),
             SessionKind::Txn => self.txn.as_mut().expect("txn session has a DbTxn").exec(),
+            // Intercepted tables return before touching the executor; the
+            // tables the accounts layer does not own still go to Postgres.
+            SessionKind::Mem => self
+                .direct
+                .as_mut()
+                .expect("mem session has a DbDirect")
+                .exec(),
         }
     }
 }

@@ -80,7 +80,13 @@ async fn read_last_n_returns_latest_full_buckets_ascending() {
 
     let agg = s
         .historical_data(&AssetType::Stock)
-        .read_last_n(stock_pk(&rows[0]), 1, 2)
+        .read_last_n(
+            stock_pk(&rows[0]),
+            1,
+            2,
+            #[cfg(feature = "backtest")]
+            None,
+        )
         .await
         .unwrap();
 
@@ -103,7 +109,12 @@ async fn read_last_bar_errors_when_empty_and_returns_latest() {
 
     assert!(
         s.historical_data(&AssetType::Stock)
-            .read_last_bar(pk.clone(), 1)
+            .read_last_bar(
+                pk.clone(),
+                1,
+                #[cfg(feature = "backtest")]
+                Utc::now()
+            )
             .await
             .is_err(),
         "no bars means no last bar"
@@ -113,7 +124,12 @@ async fn read_last_bar_errors_when_empty_and_returns_latest() {
 
     let last = s
         .historical_data(&AssetType::Stock)
-        .read_last_bar(pk, 1)
+        .read_last_bar(
+            pk,
+            1,
+            #[cfg(feature = "backtest")]
+            Utc::now(),
+        )
         .await
         .unwrap();
     assert_eq!(close_of(&last), 120.0);
@@ -132,7 +148,13 @@ async fn read_last_vwap_returns_none_then_the_close() {
 
     assert!(
         s.historical_data(&AssetType::Stock)
-            .read_last_vwap(pk.clone(), None, VwapBarValue::Close)
+            .read_last_vwap(
+                pk.clone(),
+                None,
+                VwapBarValue::Close,
+                #[cfg(feature = "backtest")]
+                Utc::now()
+            )
             .await
             .unwrap()
             .is_none(),
@@ -143,7 +165,13 @@ async fn read_last_vwap_returns_none_then_the_close() {
 
     let vwap = s
         .historical_data(&AssetType::Stock)
-        .read_last_vwap(pk, None, VwapBarValue::Close)
+        .read_last_vwap(
+            pk,
+            None,
+            VwapBarValue::Close,
+            #[cfg(feature = "backtest")]
+            Utc::now(),
+        )
         .await
         .unwrap()
         .expect("one bar means a VWAP");

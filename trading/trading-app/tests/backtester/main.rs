@@ -1,15 +1,10 @@
 //! Backtester integration tests.
 //!
-//! Mirrors the `src/backtester` layout: one module per source subfolder
-//! (`setup`, `oracle`, `execution`, `output`, `methods`), plus `support` with
-//! shared pure fixtures (contracts, fixed bars, a fake `PriceSupplier`, float
-//! assertions).
+//! Mirrors the `src/backtester` layout: `execution` covers the pure fill-model
+//! and synthetic-execution helpers, and `support` holds the shared fixtures
+//! (contracts, fixed bars, float assertions).
 //!
-//! Nothing here touches IBKR or the network. `BacktestPriceSupplier` is built
-//! with a lazy `PgPool` (no connection is ever opened); every other test is
-//! pure logic. No database is used — see `blocked` notes in each module and the
-//! final report for the client/DB-bound surface that is intentionally not
-//! exercised.
+//! Nothing here touches IBKR or the network. No database is used.
 //!
 //! Run with:
 //!   cargo test --test backtester --features backtest
@@ -20,8 +15,4 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod execution;
-mod methods;
-mod oracle;
-mod output;
-mod setup;
 mod support;
