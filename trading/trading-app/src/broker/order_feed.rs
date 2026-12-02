@@ -26,6 +26,13 @@ use std::sync::Arc;
 use ibapi::{Client, Error, client::Subscription, orders::OrderUpdate};
 
 /// Source of order updates for the order-update controller.
+///
+/// ```text
+/// pub trait OrderFeed: Send + Sync {
+///     // Required method
+///     fn order_updates(&self) -> impl Iterator<Item = Result<OrderUpdate, Error>> + Send;
+/// }
+/// ```
 pub trait OrderFeed: Send + Sync {
     /// Returns a pollable iterator of order events for this client.
     ///

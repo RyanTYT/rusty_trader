@@ -1,6 +1,6 @@
 //! Price reads and historical-bar population.
 //!
-//! [`PriceSupplier`] is the port used everywhere a price is needed (fund gates,
+//! [`PriceSupplier`] is the trait used everywhere a price is needed (fund gates,
 //! strategy values, the HTTP server, backtests). The live implementation on
 //! [`Consolidator`] resolves a price in this order:
 //!
@@ -15,8 +15,8 @@
 //! Yahoo Finance when the error indicates a permission/subscription problem.
 //! The client is always switched back to real-time data before returning.
 //!
-//! [`Consolidator::populate_historical_data`] is the write side used by the
-//! freshness checks: it requests bars from IBKR, drops the still-forming newest
+//! `Consolidator::populate_historical_data` is the write side used by the
+//! freshness checks (live build only): it requests bars from IBKR, drops the still-forming newest
 //! bucket, and upserts the rest (optionally through the batch channel), fetching
 //! both bid and ask for FX.
 
@@ -64,7 +64,7 @@ use crate::{
 #[allow(dead_code)]
 const DUKASCOPY_BASE_URL: &str = "https://jetta.dukascopy.com/v1/candles/minute";
 
-/// Request shape for [`PriceSupplier::populate_historical_data`].
+/// Request shape for `PriceSupplier::populate_historical_data`.
 ///
 /// `use_batching` selects the batch channel instead of per-row upserts; the
 /// caller must have opened the channels for that asset type first.
@@ -93,10 +93,14 @@ impl HistoricalDataConfig {
     }
 }
 
-/// Port for current and historical prices.
+/// ```text
+/// pub trait PriceSupplier {
+///     // Required methods
+///     fn get_current_price( &self, contract: Contract, vwap: bool, generic_ticks: &[&str], ) -> Result<f64, String>;
 ///
-/// Implementations must be safe to call from synchronous strategy code;
-/// `get_current_price` may block while it waits for a tick.
+///     async fn populate_historical_data( &self, contract: &Contract, config: &HistoricalDataConfig, ) -> Result<(), String>;
+/// }
+/// ```
 #[async_trait::async_trait]
 pub trait PriceSupplier {
     /// Returns the current price for `contract`.

@@ -122,6 +122,27 @@ impl<'a, FK, PK, UK> CRUD<'a, FK, PK, UK> {
 /// # Ok(())
 /// # }
 /// ```
+
+/// ```text
+/// pub trait CRUDTrait {
+///     // Required methods
+///     async fn create(&mut self, raw_item: &FullKeys) -> Result<(), DbError>;
+///
+///     async fn create_or_ignore(&mut self, raw_item: &FullKeys) -> Result<(), DbError>;
+///
+///     async fn create_or_update(&mut self, pk: &PrimaryKeys, uk: &UpdateKeys) -> Result<(), DbError>;
+///
+///     async fn read(&mut self, raw_pk: &PrimaryKeys) -> Result<Option<FullKeys>, DbError> where FullKeys: Unpin + for<'r> FromRow<'r, sqlx::postgres::PgRow>;
+///
+///     async fn read_for_update(&mut self, raw_pk: &PrimaryKeys) -> Result<Option<FullKeys>, DbError> where FullKeys: Unpin + for<'r> FromRow<'r, sqlx::postgres::PgRow>;
+///
+///     async fn read_all(&mut self) -> Result<Vec<FullKeys>, DbError> where FullKeys: Unpin + for<'r> FromRow<'r, sqlx::postgres::PgRow>;
+///
+///     async fn update( &mut self, raw_pk: &PrimaryKeys, raw_update: &UpdateKeys, ) -> Result<u64, DbError>;
+///
+///     async fn delete(&mut self, raw_pk: &PrimaryKeys) -> Result<(), DbError>;
+/// }
+/// ```
 #[async_trait]
 pub trait CRUDTrait<FullKeys, PrimaryKeys, UpdateKeys>
 where
@@ -636,8 +657,8 @@ macro_rules! implement_all_crud_methods {
             ) -> Result<(), crate::database::db::DbError> {
                 $(
                     #[cfg(feature = "backtest")]
-                    crate::in_mem!($mem, |mem| mem.create(raw_item).await)
-                )?;
+                    crate::in_mem!($mem, |mem| mem.create(raw_item).await);
+                )?
                 self.$delegator.create(raw_item).await
             }
             async fn create_or_ignore(
@@ -646,8 +667,8 @@ macro_rules! implement_all_crud_methods {
             ) -> Result<(), crate::database::db::DbError> {
                 $(
                     #[cfg(feature = "backtest")]
-                    crate::in_mem!($mem, |mem| mem.create_or_ignore(raw_item).await)
-                )?;
+                    crate::in_mem!($mem, |mem| mem.create_or_ignore(raw_item).await);
+                )?
                 self.$delegator.create_or_ignore(raw_item).await
             }
             async fn read(
@@ -659,8 +680,8 @@ macro_rules! implement_all_crud_methods {
             {
                 $(
                     #[cfg(feature = "backtest")]
-                    crate::in_mem!($mem, |mem| mem.read(raw_pk).await)
-                )?;
+                    crate::in_mem!($mem, |mem| mem.read(raw_pk).await);
+                )?
                 self.$delegator.read(raw_pk).await
             }
             async fn read_for_update(
@@ -672,8 +693,8 @@ macro_rules! implement_all_crud_methods {
             {
                 $(
                     #[cfg(feature = "backtest")]
-                    crate::in_mem!($mem, |mem| mem.read_for_update(raw_pk).await)
-                )?;
+                    crate::in_mem!($mem, |mem| mem.read_for_update(raw_pk).await);
+                )?
                 self.$delegator.read_for_update(raw_pk).await
             }
             async fn create_or_update(
@@ -683,8 +704,8 @@ macro_rules! implement_all_crud_methods {
             ) -> Result<(), crate::database::db::DbError> {
                 $(
                     #[cfg(feature = "backtest")]
-                    crate::in_mem!($mem, |mem| mem.create_or_update(pk, uk).await)
-                )?;
+                    crate::in_mem!($mem, |mem| mem.create_or_update(pk, uk).await);
+                )?
                 self.$delegator.create_or_update(pk, uk).await
             }
             async fn read_all(&mut self) -> Result<Vec<$FullKeys>, crate::database::db::DbError>
@@ -693,8 +714,8 @@ macro_rules! implement_all_crud_methods {
             {
                 $(
                     #[cfg(feature = "backtest")]
-                    crate::in_mem!($mem, |mem| mem.read_all().await)
-                )?;
+                    crate::in_mem!($mem, |mem| mem.read_all().await);
+                )?
                 self.$delegator.read_all().await
             }
             async fn update(
@@ -704,8 +725,8 @@ macro_rules! implement_all_crud_methods {
             ) -> Result<u64, crate::database::db::DbError> {
                 $(
                     #[cfg(feature = "backtest")]
-                    crate::in_mem!($mem, |mem| mem.update(raw_pk, raw_update).await)
-                )?;
+                    crate::in_mem!($mem, |mem| mem.update(raw_pk, raw_update).await);
+                )?
                 self.$delegator.update(raw_pk, raw_update).await
             }
             async fn delete(
@@ -714,8 +735,8 @@ macro_rules! implement_all_crud_methods {
             ) -> Result<(), crate::database::db::DbError> {
                 $(
                     #[cfg(feature = "backtest")]
-                    crate::in_mem!($mem, |mem| mem.delete(raw_pk).await)
-                )?;
+                    crate::in_mem!($mem, |mem| mem.delete(raw_pk).await);
+                )?
                 self.$delegator.delete(raw_pk).await
             }
         }

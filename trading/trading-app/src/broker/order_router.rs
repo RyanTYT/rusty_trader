@@ -1,4 +1,4 @@
-//! The order-submission port.
+//! The order-submission trait.
 //!
 //! One narrow capability: hand an [`OrderIBKR`] to the broker and cancel by
 //! order id. Live execution uses the IB `Client`; tests and the backtester
@@ -17,6 +17,15 @@ use crate::execution::order_engine::OrderIBKR;
 /// Implementations must be cheap to call from a spawned task and must not
 /// block on the broker's acknowledgement; results arrive asynchronously
 /// through the order-update stream.
+///
+/// ```text
+/// pub trait OrderRouter {
+///     // Required methods
+///     fn place_local_order(&self, order_ibkr: &OrderIBKR) -> i32;
+///
+///     fn cancel_local_order(&self, order_id: i32);
+/// }
+/// ```
 pub trait OrderRouter {
     /// Submits `order_ibkr` and returns the broker's order id.
     ///

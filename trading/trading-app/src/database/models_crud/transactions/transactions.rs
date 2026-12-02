@@ -417,6 +417,15 @@ implement_crud_trait_for_interface!(
 ///
 /// The implementation runs against the variant selected when the handle was
 /// built, so the caller chooses the table by choosing the asset class.
+
+/// ```text
+/// pub trait TransactionsOps {
+///     // Required methods
+///     async fn read_last_transaction( &mut self, pk: TransactionsUnderlyingPrimaryKeys, ) -> Result<Option<TransactionsFullKeys>, String>;
+///
+///     async fn read_all_transactions_of_strat( &mut self, strategy: &str, since_opt: Option<DateTime<Utc>>, ) -> Result<Vec<TransactionsFullKeys>, String>;
+/// }
+/// ```
 pub trait TransactionsOps {
     /// Returns the newest transaction for one underlying, or `None` when the
     /// instrument has no rows.

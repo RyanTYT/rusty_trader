@@ -292,6 +292,17 @@ implement_crud_trait_for_interface!(
 );
 
 /// Reads the target-versus-current book and clears a strategy's targets.
+
+/// ```text
+/// pub trait TargetPositionsOps {
+///     // Required methods
+///     async fn get_target_pos_diff_by_pk( &mut self, pk: TargetPositionsPrimaryKeys, ) -> Result<Vec<TargetPositionsQtyDiff>, String>;
+///
+///     async fn get_target_pos_diff_by_strat( &mut self, strategy: &str, ) -> Result<Vec<TargetPositionsQtyDiff>, String>;
+///
+///     async fn clear_strat_pos(&mut self, strategy: &str) -> Result<(), String>;
+/// }
+/// ```
 #[async_trait]
 pub trait TargetPositionsOps {
     /// Returns the difference for one exact instrument.

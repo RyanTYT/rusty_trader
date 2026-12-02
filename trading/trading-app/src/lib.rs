@@ -2,48 +2,126 @@
 //! backtesting.
 //!
 //! This is an application crate with a testable library core. The binary in
-//! `src/main.rs` wires the live process; the reusable pieces live in the
-//! modules below. It is **not** a published library API yet — see
-//! `docs/future-api.md` for the parked plan to
-//! expose a narrow facade.
+//! `src/main.rs` wires the live process; `src/bin/local_backtest.rs` drives a
+//! replay. It is **not** a published library API yet — see
+//! `docs/future-api.md` for the parked plan to expose a narrow facade.
 //!
-//! # Architecture
+//! # Design notes (mdbook)
+//!
+//! The prose companion to these docs is the mdbook in `docs/`:
+//!
+//! - `docs/src/architecture.md` — the system: what runs, in what order.
+//! - `docs/src/code-architecture.md` — the code: the client traits, what is
+//!   built on them, and how the database layer is put together.
+//! - `docs/src/backtesting.md` — the replay lane end to end.
+//!
+//! Build it with `mdbook serve docs` (or `mdbook build docs`), or browse the
+//! generated `docs/book/index.html`.
+//!
+//! # System architecture
 //!
 //! ```text
 //!   IBKR gateway
-//!        │
+//!        │  bars, prices, contract details, executions, order events
 //!        ▼
-//!   market_data ──▶ bars, prices, ring buffers
+//!   broker traits  ◄── implemented by the live `ibapi::Client`
 //!        │
-//!        ▼
-//!   strategy ─────▶ BarUpdateOutcome (orders or a DB query)
-//!        │
-//!        ▼
-//!   execution ────▶ IBKR orders, fills, position/transaction writes
-//!        │
-//!        ▼
-//!   database ─────▶ TimescaleDB (positions, transactions, open orders, …)
+//!        ├──▶ market_data::Consolidator ──▶ bars, prices, contracts, FX,
+//!        │                                  strategy value
+//!        │                                        │
+//!        │                                        ▼
+//!        │                                  strategy::on_bar_update
+//!        │                                        │ BarUpdateOutcome
+//!        │                                        ▼
+//!        └──▶ execution::OrderEngine ─────────────┘  place / cancel / fills
+//!                     │
+//!                     ▼
+//!                 database (DbTxn / DbDirect)
 //! ```
 //!
-//! - [`database`] — the persistence layer: models, the [`Exec`](crate::database::exec::Exec)
-//!   executor wrapper, [`DbTxn`](crate::database::db::DbTxn) /
-//!   [`DbDirect`](crate::database::db::DbDirect) sessions, the CRUD macros and
-//!   the [`DbTables`](crate::database::tables::DbTables) accessors.
-//! - [`execution`] — order placement and cancellation, the order-update stream,
-//!   the execution/commission/open-order handlers, and startup/reconnect sync.
-//! - [`strategy`] — strategy definitions, the intent/outcome types, and the
-//!   `blended5` fund (sleeves, gates, ledger, monthly reallocation).
-//! - [`strategy_wrappers`] — the gate/chain composition around a strategy.
-//! - [`market_data`] — consolidation of IBKR bars, price providers, and the
-//!   SPMC ring buffers that fan data out to strategies.
-//! - `backtester` — historical replay in `InMemory` or `Db` mode (feature
-//!   `backtest`).
-//! - [`server`] — the axum read-only HTTP API (prices, FX, strategy values,
-//!   health).
-//! - [`init_app`] — live bootstrap: configuration, strategy construction,
-//!   controllers and shutdown.
+//! Three processes share this graph: live (`init_app`), replay (`backtester`,
+//! feature `backtest`) and the test suite. Only the client at the bottom
+//! changes; the layers above it are the same code.
 //!
-//! [`helpers`], [`ibc`], [`logger`] and [`schedule`] are support modules.
+//! # Code architecture
+//!
+//! ## The client is the foundation, and it is a parameter
+//!
+//! Nothing in the core calls IBKR directly. Every capability the core needs is
+//! a small trait in [`broker`], and the concrete client is supplied by
+//! composition:
+//!
+//! | Trait | Capability | Live | Replay | Tests |
+//! |---|---|---|---|---|
+//! | [`OrderRouter`](crate::broker::order_router::OrderRouter) | place / cancel orders | `Client` | `BacktestClient` | `FakeClient` |
+//! | [`PriceSource`](crate::broker::price_source::PriceSource) | one snapshot price | `Client` | `BacktestClient` | `FakeClient` |
+//! | [`ContractBroker`](crate::broker::contract_broker::ContractBroker) | validate / describe a contract | `Consolidator` | `BacktestClient` | `FakeClient` |
+//! | [`DataBroker`](crate::broker::data_broker::DataBroker) | `PriceSource` + `ContractBroker` + `Clone` | `Arc<Client>` | `Arc<BacktestClient>` | `Arc<FakeClient>` |
+//! | [`PositionsTracker`](crate::broker::positions::PositionsTracker) | stream executions, orders, account updates | `Client` | — | `FakeClient` |
+//! | [`OrderFeed`](crate::broker::order_feed::OrderFeed) | account-wide order stream | `Arc<Client>` | — | `FakeClient` |
+//! | [`MarketDataFeed`](crate::broker::market_data_feed::MarketDataFeed) | realtime bars | `Arc<Client>` | dataset | `FakeClient` |
+//!
+//! The two big consumers require **different subsets**, and both take what they
+//! need as parameters rather than owning a client:
+//!
+//! - [`Consolidator`](crate::market_data::consolidator::Consolidator) is
+//!   generic over `B: DataBroker` and `S: ContractScheduler`. It reads market
+//!   data, contract details and historical bars, and never places an order.
+//!   Live code writes `Consolidator` (which defaults to `Arc<Client>`), tests
+//!   write `Consolidator<Arc<FakeClient>, FakeScheduler>`, the replay writes
+//!   `Consolidator<Arc<BacktestClient>, IbkrContractScheduler>`.
+//! - [`OrderEngine`](crate::execution::order_engine::OrderEngine) takes the
+//!   *order* client and the *market* client separately:
+//!   `handle_bar_update_outcome<R: LocalOrderBroker, M: PriceSupplier>(&self,
+//!   weak_client: &Weak<R>, consolidator: &Weak<M>, …)`. The order client routes
+//!   and cancels; the market client prices the trade.
+//! - Strategies need `PriceSupplier + ContractBroker + GetStrategyValue`,
+//!   bundled as `StrategyBroker`.
+//!
+//! The two clients **may be the same object or different ones**, as long as each
+//! implements the trait its consumer asks for: live passes `Arc<Client>` and the
+//! consolidator to the engine, the replay passes `Arc<BacktestClient>` for both,
+//! and a test can pass a market-only fake and an order-recording fake.
+//!
+//! ## Layers above the client, in reading order
+//!
+//! 1. [`broker`] — the traits themselves, plus the live and marker impls. Nothing
+//!    above this layer knows `ibapi` types beyond `Contract`.
+//! 2. [`market_data`] — the [`Consolidator`](crate::market_data::consolidator::Consolidator)
+//!    (prices, validated contracts, FX, strategy value), the producer/consumer
+//!    rings that carry bars, and the
+//!    [`PriceSupplier`](crate::market_data::traits::historical_data_supplier::PriceSupplier)
+//!    trait strategies see.
+//! 3. [`execution`] — the [`OrderEngine`](crate::execution::order_engine::OrderEngine)
+//!    (turn a [`BarUpdateOutcome`](crate::strategy::strategy::BarUpdateOutcome)
+//!    into orders), FX planning, parked orders, settlement, and the live
+//!    order-update stream / syncer.
+//! 4. [`database`] — schema types, the typed CRUD macros, and the
+//!    [`DbTxn`](crate::database::db::DbTxn) / [`DbDirect`](crate::database::db::DbDirect)
+//!    sessions everything writes through.
+//! 5. [`strategy`] — strategy definitions, intents/outcomes, the `blended5` fund.
+//! 6. [`strategy_wrappers`] — gate/chain composition around a strategy.
+//! 7. [`backtester`] (feature `backtest`), `init_app` (live), `server` (reads) —
+//!    the three compositions of the same graph.
+//! 8. [`helpers`], [`ibc`], [`logger`], [`schedule`] — support.
+//!
+//! # Persistence and transactions
+//!
+//! All model access goes through [`database`]. A [`DbTxn`](crate::database::db::DbTxn)
+//! owns one `sqlx::Transaction` and auto-rolls back when dropped, so a
+//! multi-write handler must `commit()` explicitly. [`DbDirect`](crate::database::db::DbDirect)
+//! is a pooled connection without `BEGIN`; use it for single statements and
+//! sequences that do not need atomicity. Model handles borrow the session and
+//! are exclusive: run one operation at a time, then drop the handle.
+//!
+//! The execution handler deliberately writes one transaction per execution
+//! (open-order update/delete + transaction + position/cash updates) and only
+//! forwards the strategy hook and places backed-up orders **after** commit.
+//!
+//! The replay swaps the *destination*, not the calls: an `in_mem!` guard at the
+//! top of the CRUD methods routes the same statements into the run's
+//! [`Accounts`](crate::backtester::client::accounts::Accounts) when a replay
+//! session is installed. See [Backtesting](crate::backtester).
 //!
 //! # Key concepts
 //!
@@ -67,34 +145,28 @@
 //!   is **per run** (construction-time TLS + captured `Arc`), not process
 //!   global; the ledger lives in the run.
 //!
-//! # Persistence and transactions
-//!
-//! All model access goes through [`database`]. A [`DbTxn`](crate::database::db::DbTxn)
-//! owns one `sqlx::Transaction` and auto-rolls back when dropped, so a
-//! multi-write handler must `commit()` explicitly. [`DbDirect`](crate::database::db::DbDirect)
-//! is a pooled connection without `BEGIN`; use it for single statements and
-//! sequences that do not need atomicity. Model handles borrow the session and
-//! are exclusive: run one operation at a time, then drop the handle.
-//!
-//! The execution handler deliberately writes one transaction per execution
-//! (open-order update/delete + transaction + position/cash updates) and only
-//! forwards the strategy hook and places backed-up orders **after** commit.
-//!
 //! # Feature flags
 //!
-//! - `backtest` — compiles `backtester` and excludes [`init_app`]; replay
+//! - `backtest` — compiles `backtester` and excludes `init_app`; replay
 //!   code is `#[cfg(feature = "backtest")]`.
 //! - `test-utils` — exposes `test_internals` so integration tests can reach
 //!   `pub(crate)` helpers without widening production visibility.
 //!
 //! # Testing
 //!
+//! Because every outside capability is a trait, the test suite mocks at the
+//! trait, not at the module: `tests/common/fake_client.rs::FakeClient` is the
+//! single implementation of all broker-side traits (bars, prices, contracts,
+//! orders, executions, account updates), `FakeConsolidator` wraps it for the
+//! `PriceSupplier` seam and `FakeScheduler` for the contract scheduler. No
+//! core-engine trait is ever faked.
+//!
 //! `tests/` mirrors `src/` (`tests/database`, `tests/execution`,
 //! `tests/market_data`, …). Database tests are `#[ignore]` by default and
 //! require `TEST_DATABASE_URL`; they truncate the target database on setup and
 //! teardown. Complex execution flows are table-driven JSON scenario cases
-//! stored next to their runners. See `docs/test_plan.md` and
-//! `docs/scenarios.md`.
+//! stored next to their runners. See `docs/src/testing.md` and
+//! `docs/src/scenarios.md`.
 //!
 //! # Documentation conventions
 //!
@@ -107,41 +179,41 @@
 //! sections where they apply; private helpers may use plain prose.
 //!
 //! Related documents:
-//! `docs/architecture.md`,
-//! `docs/glossary.md`,
-//! `docs/future-api.md`,
-//! `docs/known_bugs.md`.
+//! `docs/src/architecture.md` (system),
+//! `docs/src/code-architecture.md` (code),
+//! `docs/src/glossary.md`,
+//! `docs/src/known_bugs.md`.
 
-/// Historical replay and backtesting (feature `backtest`).
-#[cfg(feature = "backtest")]
-pub mod backtester;
-/// Client-facing ports (`OrderRouter`, `PositionsTracker`, …) used by execution.
+/// Client-facing traits (`OrderRouter`, `DataBroker`, `PriceSource`, …) that every layer builds on.
 pub mod broker;
-/// Local contract vocabulary and row ⇄ IBKR contract conversions.
-pub mod contract;
-/// TimescaleDB models, executors, CRUD and table accessors.
-pub mod database;
-/// Order placement, fills, position updates, and IBKR synchronisation.
-pub mod execution;
-/// Small shared helpers (memoisation, timeouts, queues, …).
-pub mod helpers;
-/// IB Gateway process lifecycle.
-pub mod ibc;
-/// Live application bootstrap: config, strategies, controllers, shutdown.
-#[cfg(not(feature = "backtest"))]
-pub mod init_app;
-/// Logging setup and market-hours helpers.
-pub mod logger;
 /// Bar consolidation, price providers, and SPMC ring distribution.
 pub mod market_data;
-/// Trading-session and scheduling helpers.
-pub mod schedule;
-/// Read-only axum HTTP API (prices, FX, strategy values, health).
-pub mod server;
+/// Order placement, fills, position updates, and IBKR synchronisation.
+pub mod execution;
+/// TimescaleDB models, executors, CRUD and table accessors.
+pub mod database;
 /// Strategy definitions, intents/outcomes, and the `blended5` fund.
 pub mod strategy;
 /// Gate/chain composition around strategies.
 pub mod strategy_wrappers;
+/// Historical replay and backtesting (feature `backtest`).
+#[cfg(feature = "backtest")]
+pub mod backtester;
+/// Read-only axum HTTP API (prices, FX, strategy values, health).
+pub mod server;
+/// Live application bootstrap: config, strategies, controllers, shutdown.
+#[cfg(not(feature = "backtest"))]
+pub mod init_app;
+/// Trading-session and scheduling helpers.
+pub mod schedule;
+/// Small shared helpers (memoisation, timeouts, queues, …).
+pub mod helpers;
+/// Logging setup and market-hours helpers.
+pub mod logger;
+/// IB Gateway process lifecycle.
+pub mod ibc;
+/// Local contract vocabulary and row ⇄ IBKR contract conversions.
+pub mod contract;
 
 /// Test-only re-exports of internal items that are otherwise `pub(crate)` or private.
 /// This module is gated on `test-utils` feature (or `test` cfg for unit tests).

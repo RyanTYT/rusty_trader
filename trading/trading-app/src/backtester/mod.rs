@@ -1,22 +1,50 @@
 //! Backtester — replays historical bars through the production strategy code
-//! with a simulated broker, one pass shared by the in-memory and Postgres lanes.
+//! with a simulated broker.
+//!
+//! # Module map (reading order)
+//!
+//! 1. [`config`](crate::backtester::config) — what a pass is configured with: window, capital, bar
+//!    interval, slippage, commission, fill lag, `Storage`, strategies.
+//! 2. [`client`](crate::backtester::client) — the broker itself: [`BacktestClient`](crate::backtester::client::client::BacktestClient)
+//!    (dataset + clock + order book + settlement), [`dataset`](crate::backtester::client::dataset)
+//!    (the bar grid and its cursor) and [`accounts`](crate::backtester::client::accounts)
+//!    (the per-strategy row stores).
+//! 3. [`broker`](crate::backtester::broker) — the trait implementations: `PriceSource`, `ContractBroker`,
+//!    `OrderRouter`, `DataBroker` and `Backtester` for `Arc<BacktestClient>`,
+//!    one file each.
+//! 4. [`session`](crate::backtester::session) — the thread-local replay session installed by `run`, and the
+//!    `current()` lookup the CRUD layer's `in_mem!` guard uses.
+//! 5. [`helpers`](crate::backtester::helpers) — fill models, synthetic executions, results/statistics,
+//!    valuation and the session calendar.
+//! 6. this module — `run`, the single loop that wires the above in order.
 //!
 //! # Architecture
-//! One pass owns a [`BacktestClient`] (bars, clock, accounts, orders,
-//! settlement), a [`Consolidator`] bound to it, and an [`OrderEngine`]. The
+//!
+//! The backtester is **the third implementation of the client traits**, not a
+//! parallel engine. A pass owns a
+//! [`BacktestClient`](crate::backtester::client::client::BacktestClient) (bars,
+//! clock, accounts, orders, settlement), a
+//! [`Consolidator`](crate::market_data::consolidator::Consolidator) bound to it,
+//! and an [`OrderEngine`](crate::execution::order_engine::OrderEngine). The
 //! strategy talks to the consolidator, the engine places orders through the
-//! client's [`OrderRouter`](crate::broker::order_router::OrderRouter), and
-//! every settlement goes through [`apply_execution`] — so the memory lane is
-//! served by the thread-local session's accounts and the Postgres lane writes
-//! the same rows through SQL. The loop is identical in both lanes; only the
-//! session guard, the prologue/epilogue and the equity source differ.
+//! client's [`OrderRouter`](crate::broker::order_router::OrderRouter), and every
+//! settlement goes through
+//! [`apply_execution`](crate::execution::settlement::apply_execution) — so the
+//! memory lane is served by the thread-local session's accounts and the
+//! Postgres lane writes the same rows through SQL. The loop is identical in
+//! both; only the session guard, the prologue/epilogue and the equity source
+//! differ.
+//!
+//! The client is deliberately `!Send` and `!Sync`: the replay is one OS thread,
+//! and the session asserts that. The live-only bounds live in the
+//! `SharedBroker` / `LocalOrderBroker` markers, so this module never has to
+//! pretend to be thread-safe.
 //!
 //! # Determinism
+//!
 //! Active strategies are visited in name-sorted order. Warm-up is positioned at
 //! the configured window start, so the warm feed is exactly the bars before the
 //! first replayed slot.
-//!
-//! [`apply_execution`]: crate::execution::settlement::apply_execution
 
 pub mod broker;
 pub mod client;

@@ -535,6 +535,15 @@ implement_crud_trait_for_interface!(
 
 #[async_trait::async_trait]
 /// Strategy-scoped operations that do not fit the generic CRUD surface.
+
+/// ```text
+/// pub trait OpenOrdersOps {
+///     // Required methods
+///     async fn get_orders_for_strat( &mut self, strategy: &str, ) -> Result<Vec<OpenOrdersFullKeys>, String>;
+///
+///     async fn delete_orders_for_strat(&mut self, strategy: &str) -> Result<u64, String>;
+/// }
+/// ```
 pub trait OpenOrdersOps {
     /// Every working order whose `strategy` column equals `strategy`.
     ///

@@ -8,8 +8,8 @@
 //!
 //! The point of the type is to make the common reads cheap and consistent:
 //! [`PriceSupplier`] prices are cached for 15 minutes, strategy values for 60
-//! seconds, and contract details for 5 days (max 100 entries). Histogram
-//! freshness is maintained by [`Consolidator::update_at_least_n_days_data`],
+//! seconds, and contract details for 5 days (max 100 entries). In the live
+//! build histogram freshness is maintained by `update_at_least_n_days_data`,
 //! which checks bar counts in TimescaleDB before asking IBKR for more.
 //!
 //! Under `feature = "backtest"` the broker is the replay `BacktestClient` and
@@ -247,7 +247,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
 impl Consolidator<Arc<crate::backtester::client::BacktestClient>> {
     /// Builds a replay consolidator whose reads go to `broker`.
     ///
-    /// Unlike [`Consolidator::new`], this installs **no** memoised price or
+    /// Unlike `Consolidator::new`, this installs **no** memoised price or
     /// strategy-value functions (`memoisers` is empty); every read reaches the
     /// replay client. That keeps backtests deterministic and replayable.
     pub fn new_for_backtest(

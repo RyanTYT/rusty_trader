@@ -19,6 +19,13 @@ use crate::broker::{contract_broker::ContractBroker, price_source::PriceSource};
 ///
 /// Implementors must be cheap to clone (`Arc`-like); the consolidator clones
 /// the broker into memoised closures and spawned tasks.
+///
+/// ```text
+/// pub trait DataBroker: PriceSource + ContractBroker + Clone {
+///     // Required method
+///     fn disconnect(&self) {}
+/// }
+/// ```
 pub trait DataBroker: PriceSource + ContractBroker + Clone {
     /// Releases broker resources when the consolidator is dropped.
     ///
@@ -54,6 +61,6 @@ impl<T: DataBroker> SharedBroker for T {}
 pub type DefaultDataBroker = Arc<Client>;
 
 /// Broker type a plain `Consolidator` uses in a backtest build: the replay
-/// client, which implements the same broker-side ports as `Arc<Client>`.
+/// client, which implements the same broker-side traits as `Arc<Client>`.
 #[cfg(feature = "backtest")]
 pub type DefaultDataBroker = Arc<crate::backtester::client::BacktestClient>;

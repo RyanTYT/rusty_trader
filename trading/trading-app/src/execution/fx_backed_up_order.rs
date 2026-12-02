@@ -4,7 +4,7 @@
 //! cash in the required currency, the funding planner parks the order here
 //! instead of dropping it: [`OrderStore`](crate::execution::fx_backed_up_order::OrderStore) keeps it on disk until a later
 //! cash movement makes it placeable. The syncer and
-//! [`place_backed_up_orders`](crate::execution::order_update_stream::event_handlers::execution)
+//! `place_backed_up_orders`
 //! read the store back and submit whatever has become affordable.
 //!
 //! # Storage layout

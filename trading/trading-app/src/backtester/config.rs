@@ -11,7 +11,7 @@
 //! defaults for unset keys).
 //!
 //! The `backtest` bin builds a `BacktestConfig` via the fluent builder + the
-//! parsed JSON, then passes it to [`crate::backtester::run_backtest`].
+//! parsed JSON, then passes it to [`crate::backtester::run`].
 
 use std::collections::HashMap;
 

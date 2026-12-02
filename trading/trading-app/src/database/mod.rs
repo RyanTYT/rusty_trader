@@ -13,6 +13,43 @@
 //!    enums (stock/option/forex dispatch).
 //! 6. [`tables`](crate::database::tables) — [`tables::DbTables`](crate::database::tables::DbTables): one accessor per table on any session.
 //!
+//! # How it is built
+//!
+//! There is one statement engine, not one per table. [`CRUD`](crate::database::crud::CRUD)
+//! is generic over an [`Exec`](crate::database::exec::Exec) and over the table's
+//! key struct, and every SQL string it runs is assembled at runtime from the
+//! `Insertable` fields (`pri_*` always, `opt_*` only when `Some`). That single
+//! engine is what makes partial updates and generated identity columns work
+//! without a statement per operation.
+//!
+//! On top of it:
+//!
+//! - [`DbTxn`](crate::database::db::DbTxn) / [`DbDirect`](crate::database::db::DbDirect)
+//!   are the two *sessions* — a transaction, or a pool/direct connection.
+//!   [`DbTables`](crate::database::tables::DbTables) is blanket-implemented for
+//!   both, so call sites name the table and call the operation.
+//! - [`models_crud`](crate::database::models_crud) is one wrapper per table
+//!   (e.g. [`models_crud::current_positions`](crate::database::models_crud::current_positions))
+//!   plus the stock/option/forex dispatch enums. The
+//!   [`implement_all_crud_methods!`](macro@crate::implement_all_crud_methods)
+//!   macro generates the eight operations on a wrapper;
+//!   [`implement_crud_trait_for_interface!`](macro@crate::implement_crud_trait_for_interface)
+//!   does the same for the dispatch enums.
+//! - [`models`](crate::database::models) holds the row, key and enum types
+//!   mirrored from the SQL schema; the `ExtractPrimaryKeys` / `ExtractFullKeys`
+//!   derives (from the `crud_models` crate) generate the key structs and the
+//!   `Insertable` impl.
+//!
+//! # Where it sits
+//!
+//! Above the database layer nothing knows about SQL: strategies and the order
+//! engine call the `*Ops` traits, and the `*Ops` traits are implemented by these
+//! wrappers. That is what lets the replay lane reuse this layer unchanged — in
+//! `Storage::Postgres` it writes the SQL, in `Storage::Memory` the
+//! [`in_mem!`](macro@crate::in_mem) guard at the top of each `*Ops` impl serves
+//! the request from the session's [`Accounts`](crate::backtester::client::accounts)
+//! instead. The interception lives here, not in the strategies.
+//!
 //! Typical use:
 //!
 //! ```no_run
