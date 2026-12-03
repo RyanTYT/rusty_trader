@@ -46,7 +46,7 @@ fn insert_or_update_dedupes_on_contract() {
 
     let loaded = store.load_orders("s").unwrap().unwrap();
     assert_eq!(loaded.len(), 2);
-    let mut quantities: Vec<f64> = loaded.iter().map(|o| o.order.total_quantity).collect();
+    let mut quantities: Vec<f64> = loaded.iter().map(|o| o.order().total_quantity).collect();
     quantities.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert_eq!(quantities, vec![5.0, 20.0]);
 }
@@ -89,11 +89,11 @@ fn remove_all_valid_orders_respects_the_budget() {
 
     let ready = store.remove_all_valid_orders("s", "USD", 60.0).unwrap();
     assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].order.order_ref, "strat:10");
+    assert_eq!(ready[0].order().order_ref, "strat:10");
 
     let kept = store.load_orders("s").unwrap().unwrap();
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].order.order_ref, "strat:20");
+    assert_eq!(kept[0].order().order_ref, "strat:20");
 }
 
 #[test]

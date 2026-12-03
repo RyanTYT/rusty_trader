@@ -154,7 +154,7 @@ async fn place_orders_links_a_child_to_its_parent() {
 
     let placed = router.placed();
     assert_eq!(placed.len(), 2);
-    assert_eq!(placed[1].order.parent_id, 1000);
+    assert_eq!(placed[1].order().parent_id, 1000);
 }
 
 #[tokio::test]

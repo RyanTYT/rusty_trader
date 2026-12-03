@@ -88,8 +88,8 @@ impl FromJson for OrderIBKR {
 
 impl ToJson for OrderIBKR {
     fn to_json(&self) -> Value {
-        let contract = &self.contract;
-        let order = &self.order;
+        let contract = self.contract();
+        let order = self.order();
         json!({
             "symbol": contract.symbol.as_str(),
             "security_type": format!("{:?}", contract.security_type),
