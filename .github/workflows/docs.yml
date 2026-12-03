@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -41,7 +41,26 @@ jobs:
           cargo install mdbook-mermaid --version 0.17.1 --locked
 
       - name: Build rustdoc and the book
-        run: ./trading/trading-app/docs/build.sh
+        run: |
+          set +e
+          ./trading/trading-app/docs/build.sh > /tmp/build.log 2>&1
+          status=$?
+          tail -n 200 /tmp/build.log
+          if [ $status -ne 0 ]; then
+            {
+              echo "# docs build failure"
+              echo
+              echo '```text'
+              tail -c 15000 /tmp/build.log
+              echo '```'
+            } > .ci-failure.md
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add -f .ci-failure.md
+            git commit -q -m "ci: capture the docs build failure [skip ci]"
+            git push -q origin HEAD:main
+            exit $status
+          fi
 
       - uses: actions/upload-pages-artifact@v3
         with:
