@@ -4,6 +4,23 @@ A personal live-trading stack for Interactive Brokers (IBKR). A Rust trading bot
 
 > **Scope:** run against a paper-trading account at personal scale. This is not production financial infrastructure and makes no claims about fitness for live capital.
 
+## Documentation
+
+| What | Link |
+| --- | --- |
+| Design guide (mdbook) | **<https://ryantyt.github.io/rusty_trader/>** |
+| API reference, live build (`init_app`, `server`, …) | <https://ryantyt.github.io/rusty_trader/reference/trading_app/> |
+| API reference, replay build (feature `backtest`) | <https://ryantyt.github.io/rusty_trader/reference/trading_app_backtest/> |
+
+Start with the guide if you want the system picture — [Architecture](https://ryantyt.github.io/rusty_trader/architecture.html), then [Code architecture](https://ryantyt.github.io/rusty_trader/code-architecture.html), then the [reading path](https://ryantyt.github.io/rusty_trader/reading-path.html). The reference is two rustdoc trees because `init_app` and the backtester are mutually exclusive: the live build excludes `backtest`, the replay build compiles it.
+
+Both are rebuilt from `trading/trading-app/docs/` on every push to `main` by `.github/workflows/docs.yml`. To build them locally:
+
+```sh
+./trading/trading-app/docs/build.sh   # guide + both reference trees into docs/book/
+./trading/trading-app/docs/serve.sh   # same, then serve on http://127.0.0.1:3000
+```
+
 ## What's in the repo
 
 | Path | What it is | Port | Docs |
@@ -34,7 +51,7 @@ flowchart LR
 
 The defining constraint in `trading-app` is that **`ibapi` is compiled with its `sync` feature**: every IBKR call blocks, so blocking I/O lives on `std::thread`s while DB work runs on tokio, bridged by `Handle`. That split keeps the strategy layer pure. For the reasoning, see [Threading model & sync ibapi](trading/trading-app/README.md#threading-model--sync-ibapi).
 
-Inside the bot, one producer thread per contract pushes 5-second bars into a lock-free SPMC ring; DB and strategy consumers aggregate them independently; the strategy returns a `BarUpdateOutcome`, and the order engine owns placement, FX funding, and reconciliation.
+Inside the bot, one producer thread for all subscriptions pushes 5-second bars into one lock-free SPMC ring per `DataSubscription`; DB and strategy consumers aggregate them independently; the strategy returns a `BarUpdateOutcome`, and the order engine owns placement, FX funding, and reconciliation.
 
 ## Quickstart (dev)
 
