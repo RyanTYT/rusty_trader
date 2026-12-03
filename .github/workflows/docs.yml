@@ -1,4 +1,4 @@
-name: docs
+name: docs # v2
 
 on:
   push:
