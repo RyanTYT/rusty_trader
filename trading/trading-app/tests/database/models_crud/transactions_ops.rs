@@ -4,7 +4,7 @@
 //! Happy paths only: zero, one and many rows, ordering and the optional
 //! `since` filter. Each test talks to a live database.
 
-use crate::common::{tag, SessionKind, TestDb, TestSession};
+use crate::common::{tag, TestDb, TestSession, KINDS};
 use chrono::{Duration, Utc};
 use trading_app::database::crud::CRUDTrait;
 use trading_app::database::models::{
@@ -64,7 +64,7 @@ fn option_underlying(row: &OptionTransactionsFullKeys) -> TransactionsUnderlying
 #[ignore = "requires a live database"]
 async fn read_last_transaction_stock_returns_none_then_latest() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("tx_last_stock");
         seed_strategy(&mut s, &strategy).await;
@@ -113,7 +113,7 @@ async fn read_last_transaction_stock_returns_none_then_latest() {
 #[ignore = "requires a live database"]
 async fn read_last_transaction_option_returns_none_then_row() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("tx_last_option");
         seed_strategy(&mut s, &strategy).await;
@@ -146,7 +146,7 @@ async fn read_last_transaction_option_returns_none_then_row() {
 #[ignore = "requires a live database"]
 async fn read_all_transactions_of_strat_filters_and_orders() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("tx_all_a");
         let other = tag("tx_all_b");

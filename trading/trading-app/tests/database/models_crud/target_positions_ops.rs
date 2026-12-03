@@ -4,7 +4,7 @@
 //! Happy paths: the target-vs-current diff for one instrument and for a
 //! strategy, and the strategy-scoped clear. Each test talks to a live database.
 
-use crate::common::{tag, SessionKind, TestDb, TestSession};
+use crate::common::{tag, TestDb, TestSession, KINDS};
 use trading_app::database::crud::CRUDTrait;
 use trading_app::database::models::{
     AssetType, CurrentOptionPositionsFullKeys, CurrentStockPositionsFullKeys, Status,
@@ -113,7 +113,7 @@ fn as_option(diff: &TargetPositionsQtyDiff) -> &TargetOptionPositionsQtyDiff {
 #[ignore = "requires a live database"]
 async fn diff_by_pk_is_empty_then_target_then_net_of_current() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("tp_pk_stock");
         seed_strategy(&mut s, &strategy).await;
@@ -163,7 +163,7 @@ async fn diff_by_pk_is_empty_then_target_then_net_of_current() {
 #[ignore = "requires a live database"]
 async fn diff_by_strat_returns_zero_one_many_and_excludes_other_strategies() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("tp_strat_a");
         let other = tag("tp_strat_b");
@@ -218,7 +218,7 @@ async fn diff_by_strat_returns_zero_one_many_and_excludes_other_strategies() {
 #[ignore = "requires a live database"]
 async fn clear_strat_pos_removes_only_that_strategy() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("tp_clear_a");
         let other = tag("tp_clear_b");
@@ -247,7 +247,7 @@ async fn clear_strat_pos_removes_only_that_strategy() {
 #[ignore = "requires a live database"]
 async fn option_diff_by_pk_nets_the_current_option_position() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("tp_pk_option");
         seed_strategy(&mut s, &strategy).await;
