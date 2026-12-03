@@ -4,7 +4,7 @@
 //! Happy paths for the strategy and primary-key reads, the two grouped
 //! views, and the additive upsert. Each test talks to a live database.
 
-use crate::common::{tag, SessionKind, TestDb, TestSession};
+use crate::common::{tag, TestDb, TestSession, KINDS};
 use chrono::Utc;
 use trading_app::database::crud::CRUDTrait;
 use trading_app::database::models::{
@@ -79,7 +79,7 @@ fn as_stock(row: &CurrentPositionsFullKeys) -> Option<&CurrentStockPositionsFull
 #[ignore = "requires a live database"]
 async fn get_pos_by_strat_returns_zero_one_many() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let a = tag("cp_strat_a");
         let b = tag("cp_strat_b");
@@ -126,7 +126,7 @@ async fn get_pos_by_strat_returns_zero_one_many() {
 #[ignore = "requires a live database"]
 async fn get_pos_by_pk_returns_none_and_some() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("cp_pk");
         seed_strategy(&mut s, &strategy).await;
@@ -157,7 +157,7 @@ async fn get_pos_by_pk_returns_none_and_some() {
 #[ignore = "requires a live database"]
 async fn get_all_pos_grouped_sums_quantity_and_weights_price() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let a = tag("cp_group_a");
         let b = tag("cp_group_b");
@@ -193,7 +193,7 @@ async fn get_all_pos_grouped_sums_quantity_and_weights_price() {
 #[ignore = "requires a live database"]
 async fn get_all_pos_grouped_by_strat_keeps_strategies_separate() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let a = tag("cp_by_strat_a");
         let b = tag("cp_by_strat_b");
@@ -237,7 +237,7 @@ async fn get_all_pos_grouped_by_strat_keeps_strategies_separate() {
 #[ignore = "requires a live database"]
 async fn update_positions_additive_accumulates_and_averages() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("cp_add");
         seed_strategy(&mut s, &strategy).await;
@@ -277,7 +277,7 @@ async fn update_positions_additive_accumulates_and_averages() {
 #[ignore = "requires a live database"]
 async fn update_positions_additive_flips_average_when_opposite_order_is_larger() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.unwrap();
         let strategy = tag("cp_flip");
         seed_strategy(&mut s, &strategy).await;

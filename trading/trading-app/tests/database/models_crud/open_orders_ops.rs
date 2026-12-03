@@ -4,7 +4,7 @@
 //! Happy paths only: zero, one and many rows for the strategy, and the
 //! strategy-scoped delete. Each test talks to a live database.
 
-use crate::common::{tag, SessionKind, TestDb, TestSession};
+use crate::common::{tag, TestDb, TestSession, KINDS};
 use trading_app::database::crud::CRUDTrait;
 use trading_app::database::models::{
     AssetType, OpenOptionOrdersFullKeys, OpenStockOrdersFullKeys, Status, StrategyFullKeys,
@@ -41,7 +41,7 @@ fn option_order(tag: &str, strategy: &str) -> OpenOptionOrdersFullKeys {
 #[ignore = "requires a live database"]
 async fn stock_orders_for_strategy_returns_zero_one_many() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.expect("session");
 
         let strategy = tag("oo_stock_a");
@@ -94,7 +94,7 @@ async fn stock_orders_for_strategy_returns_zero_one_many() {
 #[ignore = "requires a live database"]
 async fn option_orders_for_strategy_returns_zero_one_many() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.expect("session");
 
         let strategy = tag("oo_option_a");
@@ -147,7 +147,7 @@ async fn option_orders_for_strategy_returns_zero_one_many() {
 #[ignore = "requires a live database"]
 async fn delete_orders_for_strategy_removes_only_that_strategy() {
     let db = TestDb::setup().await;
-    for kind in [SessionKind::Direct, SessionKind::Mem] {
+    for &kind in KINDS {
         let mut s = TestSession::new(&db.pool, kind).await.expect("session");
 
         let strategy = tag("oo_delete_a");
