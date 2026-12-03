@@ -1,19 +1,19 @@
-//! The replay client: one run's market state, order book and settlement.
-//!
-//! [`BacktestClient`] is the backtest lane's stand-in for the live
-//! [`Client`](ibapi::Client). It carries the bar cursor, the slot's published
-//! bars, the FX table and the per-strategy [`Accounts`], and implements every
-//! port the core reads through: [`PriceSource`], [`ContractBroker`],
-//! [`OrderRouter`] and, through [`Arc`], [`DataBroker`].
-//!
-//! The client is single-threaded by design: a run owns it on its replay
-//! thread, so its interior state uses [`RefCell`]/[`Cell`] rather than locks.
-//! It must never be moved into a spawned task.
-//!
-//! [`PriceSource`]: crate::broker::price_source::PriceSource
-//! [`ContractBroker`]: crate::broker::contract_broker::ContractBroker
-//! [`OrderRouter`]: crate::broker::order_router::OrderRouter
-//! [`DataBroker`]: crate::broker::data_broker::DataBroker
+#![doc = r"The replay client: one run's market state, order book and settlement.
+
+[`BacktestClient`] is the backtest lane's stand-in for the live
+[`Client`](ibapi::Client). It carries the bar cursor, the slot's published
+bars, the FX table and the per-strategy [`Accounts`], and implements every
+port the core reads through: [`PriceSource`], [`ContractBroker`],
+[`OrderRouter`] and, through [`Arc`], [`DataBroker`].
+
+The client is single-threaded by design: a run owns it on its replay
+thread, so its interior state uses [`RefCell`]/[`Cell`] rather than locks.
+It must never be moved into a spawned task.
+
+[`PriceSource`]: crate::broker::price_source::PriceSource
+[`ContractBroker`]: crate::broker::contract_broker::ContractBroker
+[`OrderRouter`]: crate::broker::order_router::OrderRouter
+[`DataBroker`]: crate::broker::data_broker::DataBroker"]
 
 use std::cell::{Cell, RefCell};
 use std::cmp::max;
@@ -302,17 +302,17 @@ impl BacktestClient {
         let order_id = self.next_order_id.get();
         self.next_order_id.set(order_id + 1);
 
-        let contract = order_ibkr.contract.clone();
-        let mut order = order_ibkr.order.clone();
+        let contract = order_ibkr.contract().clone();
+        let mut order = order_ibkr.order().clone();
         let strat = strategy_name(&order.order_ref).to_string();
         self.register_oca(&strat, order_id, &mut order);
         self.open_orders.borrow_mut().insert(
             order_id,
-            OrderIBKR {
-                contract: contract.clone(),
-                order: order.clone(),
-                references_parent_order: order_ibkr.references_parent_order,
-            },
+            OrderIBKR::new(
+                contract.clone(),
+                order.clone(),
+                order_ibkr.references_parent_order(),
+            ),
         );
 
         let now = self.now().unwrap_or_else(Utc::now);
@@ -641,7 +641,7 @@ impl BacktestClient {
             }
         };
         for mut order in ready {
-            order.order.order_ref = strategy.to_string();
+            order.update_strategy(strategy.to_string());
             self.book_order(&order);
         }
     }
@@ -710,13 +710,13 @@ impl BacktestClient {
             .open_orders
             .borrow()
             .get(&filled)
-            .map(|o| o.order.parent_id)
+            .map(|o| o.order().parent_id)
             .unwrap_or(0);
         let is_parent = members.iter().any(|m| {
             self.open_orders
                 .borrow()
                 .get(m)
-                .is_some_and(|o| o.order.parent_id == filled)
+                .is_some_and(|o| o.order().parent_id == filled)
         });
         if is_parent {
             return;

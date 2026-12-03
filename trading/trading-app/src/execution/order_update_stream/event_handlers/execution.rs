@@ -490,7 +490,7 @@ async fn place_backed_up_orders<OrderBroker>(
         let mut to_place = strat_order.clone();
         // The parked copy keeps its "{strategy}:{price}" suffix so a failed placement can be
         // re-parked and re-priced; only the submitted order carries the plain strategy.
-        to_place.order.order_ref = strategy_name.to_string();
+        to_place.update_strategy(strategy_name.to_string());
         let order_id =
             OrderEngine::place_order(handle.clone(), pool.clone(), weak_client, to_place);
         if order_id == -1 {

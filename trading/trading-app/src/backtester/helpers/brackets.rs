@@ -126,7 +126,7 @@ pub fn parse_brackets(orders: &[OrderIBKR]) -> Vec<(usize, Vec<usize>)> {
     let mut current_children: Vec<usize> = Vec::new();
 
     for (i, order) in orders.iter().enumerate() {
-        if order.references_parent_order == -1 {
+        if order.references_parent_order() == -1 {
             if let Some(parent) = current_parent.take() {
                 brackets.push((parent, std::mem::take(&mut current_children)));
             }
@@ -164,22 +164,22 @@ pub fn build_resting_orders(
     for (parent_idx, child_indices) in parse_brackets(orders) {
         let bracket_id = NEXT_BRACKET_ID.fetch_add(1, Ordering::SeqCst);
         let parent = &orders[parent_idx];
-        let contract = parent.contract.clone();
-        let entry_action = parent.order.action;
+        let contract = parent.contract().clone();
+        let entry_action = parent.order().action;
         let close_action = if matches!(entry_action, Action::Buy) {
             Action::Sell
         } else {
             Action::Buy
         };
-        let qty = parent.order.total_quantity;
+        let qty = parent.order().total_quantity;
 
         // ── Entry: limit if `LMT` with a limit price, else market ──
         // Fill semantics are an engine-level choice (LIMIT_FILL=optimistic
         // → tape-set open pricing on gap-throughs, py pending-limits port);
         // strategies emit plain LMT either way, only the model differs.
         let is_buy = matches!(entry_action, Action::Buy);
-        let entry_model: Box<dyn FillModel> = if parent.order.order_type == "LMT" {
-            match parent.order.limit_price {
+        let entry_model: Box<dyn FillModel> = if parent.order().order_type == "LMT" {
+            match parent.order().limit_price {
                 Some(lp) if lp > 0.0 => {
                     if optimistic_limits() {
                         Box::new(OptimisticLimitFillModel { limit: lp, is_buy })
@@ -203,8 +203,8 @@ pub fn build_resting_orders(
             contract: contract.clone(),
             action: entry_action,
             qty,
-            order_ref: parent.order.order_ref.clone(),
-            oca_group: parent.order.oca_group.clone(),
+            order_ref: parent.order().order_ref.clone(),
+            oca_group: parent.order().oca_group.clone(),
             bracket_id,
             role: OrderRole::Entry,
             active: true,
@@ -217,12 +217,12 @@ pub fn build_resting_orders(
         // ── Exits (inactive until entry fills) ──
         for ci in child_indices {
             let child = &orders[ci];
-            let child_is_buy = matches!(child.order.action, Action::Buy);
+            let child_is_buy = matches!(child.order().action, Action::Buy);
             let _ = close_action; // exits are already opposite of entry
-            match child.order.order_type.as_str() {
+            match child.order().order_type.as_str() {
                 "STP" => {
-                    let stop = child.order.aux_price.unwrap_or(0.0);
-                    let model: Box<dyn FillModel> = match child.order.limit_price {
+                    let stop = child.order().aux_price.unwrap_or(0.0);
+                    let model: Box<dyn FillModel> = match child.order().limit_price {
                         // STP with a limit = stop-limit (vp_touch).
                         Some(limit) if limit > 0.0 => Box::new(StopLimitFillModel {
                             stop,
@@ -241,10 +241,10 @@ pub fn build_resting_orders(
                     out.push(RestingOrder {
                         order_id: 0,
                         contract: contract.clone(),
-                        action: child.order.action,
-                        qty: child.order.total_quantity,
-                        order_ref: parent.order.order_ref.clone(),
-                        oca_group: child.order.oca_group.clone(),
+                        action: child.order().action,
+                        qty: child.order().total_quantity,
+                        order_ref: parent.order().order_ref.clone(),
+                        oca_group: child.order().oca_group.clone(),
                         bracket_id,
                         role: OrderRole::Exit(CloseReason::Stop),
                         active: false,
@@ -255,15 +255,15 @@ pub fn build_resting_orders(
                     });
                 }
                 "LMT" => {
-                    let tp = child.order.limit_price.unwrap_or(0.0);
+                    let tp = child.order().limit_price.unwrap_or(0.0);
                     if tp > 0.0 {
                         out.push(RestingOrder {
                             order_id: 0,
                             contract: contract.clone(),
-                            action: child.order.action,
-                            qty: child.order.total_quantity,
-                            order_ref: parent.order.order_ref.clone(),
-                            oca_group: child.order.oca_group.clone(),
+                            action: child.order().action,
+                            qty: child.order().total_quantity,
+                            order_ref: parent.order().order_ref.clone(),
+                            oca_group: child.order().oca_group.clone(),
                             bracket_id,
                             role: OrderRole::Exit(CloseReason::TakeProfit),
                             active: false,
@@ -285,19 +285,19 @@ pub fn build_resting_orders(
                     }
                 }
                 "MIDPRICE" | "MIDCLOSE" => {
-                    let close_is_mid = child.order.order_type == "MIDCLOSE";
+                    let close_is_mid = child.order().order_type == "MIDCLOSE";
                     out.push(RestingOrder {
                         order_id: 0,
                         contract: contract.clone(),
-                        action: child.order.action,
-                        qty: child.order.total_quantity,
-                        order_ref: parent.order.order_ref.clone(),
-                        oca_group: child.order.oca_group.clone(),
+                        action: child.order().action,
+                        qty: child.order().total_quantity,
+                        order_ref: parent.order().order_ref.clone(),
+                        oca_group: child.order().oca_group.clone(),
                         bracket_id,
                         role: OrderRole::Exit(CloseReason::MidpointClose),
                         active: false,
                         fill_model: None, // time-gated — handled by close_mso
-                        close_mso: parse_good_after_time_mso(&child.order.good_after_time),
+                        close_mso: parse_good_after_time_mso(&child.order().good_after_time),
                         close_is_mid,
                         status: RestingStatus::Resting,
                     });
@@ -322,8 +322,8 @@ pub fn resting_from_order(
     slippage_bps: f64,
     stop_pct_of_bar: f64,
 ) -> Option<RestingOrder> {
-    let order = &order_ibkr.order;
-    let contract = order_ibkr.contract.clone();
+    let order = &order_ibkr.order();
+    let contract = order_ibkr.contract().clone();
     let action = order.action;
     let qty = order.total_quantity;
     let is_buy = matches!(action, Action::Buy);

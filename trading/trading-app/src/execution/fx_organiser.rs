@@ -503,7 +503,7 @@ impl OrderEngine {
             if residual <= 1e-9 {
                 // The suffix is the parked-order key only; a submitted head carries the bare strategy.
                 let mut head = opening.order_ibkr;
-                head.order.order_ref = strategy_name.to_string();
+                head.update_strategy(strategy_name.to_string());
                 plan.order_batches.push(vec![head]);
                 continue;
             }
@@ -645,10 +645,10 @@ impl OrderEngine {
         for closing in closings {
             let mut batch = vec![closing.order_ibkr];
             if !closing.legs.is_empty() {
-                batch[0].order.transmit = false;
+                batch[0].update_order_transmit(false);
                 let mut legs = closing.legs;
                 if let Some(last) = legs.last_mut() {
-                    last.order.transmit = true;
+                    last.update_order_transmit(true);
                 }
                 batch.extend(legs);
             }

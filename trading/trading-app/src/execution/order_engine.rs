@@ -172,11 +172,11 @@ pub struct OrderEngine {
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderIBKR {
-    pub contract: Contract,
-    pub order: Order,
+    contract: Contract,
+    order: Order,
     // For efficiency purposes
     // -> we directly link via the index of the parent in the Vec this is passed in
-    pub references_parent_order: i32,
+    references_parent_order: i32,
 }
 
 impl PartialEq for OrderIBKR {
@@ -192,12 +192,36 @@ impl Eq for OrderIBKR {}
 
 impl OrderIBKR {
     /// Builds the pair, recording where the parent sits in the submitted batch.
-    pub fn new(contract: Contract, order: Order, references_parent_order: i32) -> Self {
+    pub fn new(contract: Contract, mut order: Order, references_parent_order: i32) -> Self {
+        if order.total_quantity % 1.0 - 0.0 > 1.0e-15 {
+            tracing::warn!(
+                "Had to floor qty of an OrderIBKR: {:?}, {:?} order of size {:?}",
+                contract.symbol,
+                order.action,
+                order.total_quantity
+            );
+            order.total_quantity = order.total_quantity.floor();
+        }
         Self {
             contract,
             order,
             references_parent_order,
         }
+    }
+    pub fn contract(&self) -> &Contract {
+        &self.contract
+    }
+    pub fn order(&self) -> &Order {
+        &self.order
+    }
+    pub fn references_parent_order(&self) -> i32 {
+        self.references_parent_order
+    }
+    pub fn update_strategy(&mut self, strategy: String) {
+        self.order.order_ref = strategy;
+    }
+    pub fn update_order_transmit(&mut self, transmit: bool) {
+        self.order.transmit = transmit;
     }
 }
 
