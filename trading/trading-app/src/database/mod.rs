@@ -46,8 +46,8 @@
 //! engine call the `*Ops` traits, and the `*Ops` traits are implemented by these
 //! wrappers. That is what lets the replay lane reuse this layer unchanged — in
 //! `Storage::Postgres` it writes the SQL, in `Storage::Memory` the
-//! [`in_mem!`](macro@crate::in_mem) guard at the top of each `*Ops` impl serves
-//! the request from the session's [`Accounts`](crate::backtester::client::accounts)
+//! `in_mem!` guard at the top of each `*Ops` impl serves
+//! the request from the session's `Accounts`
 //! instead. The interception lives here, not in the strategies.
 //!
 //! Typical use:

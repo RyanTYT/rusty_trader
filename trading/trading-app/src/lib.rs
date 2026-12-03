@@ -101,7 +101,7 @@
 //!    sessions everything writes through.
 //! 5. [`strategy`] — strategy definitions, intents/outcomes, the `blended5` fund.
 //! 6. [`strategy_wrappers`] — gate/chain composition around a strategy.
-//! 7. [`backtester`] (feature `backtest`), `init_app` (live), `server` (reads) —
+//! 7. `backtester` (feature `backtest`), `init_app` (live), `server` (reads) —
 //!    the three compositions of the same graph.
 //! 8. [`helpers`], [`ibc`], [`logger`], [`schedule`] — support.
 //!
@@ -120,8 +120,8 @@
 //!
 //! The replay swaps the *destination*, not the calls: an `in_mem!` guard at the
 //! top of the CRUD methods routes the same statements into the run's
-//! [`Accounts`](crate::backtester::client::accounts::Accounts) when a replay
-//! session is installed. See [Backtesting](crate::backtester).
+//! `Accounts` registry when a replay session is installed. See the
+//! `backtester` module (feature `backtest`).
 //!
 //! # Key concepts
 //!

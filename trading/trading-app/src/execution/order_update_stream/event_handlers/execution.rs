@@ -14,7 +14,7 @@
 //!   The position moves by the execution's `shares` only.
 //! - Quantity signs come from the execution side (`"BOT"` = positive,
 //!   everything else negative) and match
-//!   [`TransactionsFullKeys`].
+//!   [`TransactionsFullKeys`](crate::database::models_crud::transactions::transactions::TransactionsFullKeys).
 //! - Cash uses the opposite sign: a buy consumes cash.
 //! - A full fill (`cumulative_quantity == |quantity|`) deletes the open order;
 //!   a partial fill updates it and appends the execution id.

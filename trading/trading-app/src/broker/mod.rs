@@ -7,7 +7,7 @@
 //! | Client | Where | What it is |
 //! |---|---|---|
 //! | `ibapi::Client` (and `Arc<Client>`) | live | the gateway connection |
-//! | [`BacktestClient`](crate::backtester::client::BacktestClient) | replay | a dataset, an order book and per-strategy accounts |
+//! | `BacktestClient` | replay | a dataset, an order book and per-strategy accounts |
 //! | `FakeClient` | tests | a scripted state object (`tests/common/fake_client.rs`) |
 //!
 //! # The traits
