@@ -6,8 +6,8 @@ on:
     paths:
       - "trading/trading-app/src/**"
       - "trading/trading-app/docs/**"
-      - "trading/trading-app/Cargo.toml"
       - "trading/trading-app/crud_models/**"
+      - "trading/trading-app/Cargo.toml"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -31,42 +31,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: trading/trading-app
+          cache-all-crates: true
 
-      - name: Build rustdoc (trading-app)
-        working-directory: trading/trading-app
-        env:
-          SQLX_OFFLINE: "true"
-          RUSTDOCFLAGS: "-D warnings -Z unstable-options --sort-modules-by-appearance"
-          RUSTC_BOOTSTRAP: "1"
-        run: cargo doc --no-deps --document-private-items --lib
-
-      - name: Build rustdoc (crud_models)
-        working-directory: trading/trading-app
-        env:
-          SQLX_OFFLINE: "true"
-        run: cargo doc --no-deps --document-private-items --manifest-path crud_models/Cargo.toml
-
-      - uses: peaceiris/actions-mdbook@v2
-        with:
-          mdbook-version: "latest"
-
-      - name: Build the book
-        run: mdbook build trading/trading-app/docs
-
-      - name: Assemble the site
+      - name: Install mdbook and the mermaid preprocessor
         run: |
-          mkdir -p site/reference
-          cp -r trading/trading-app/docs/book/* site/
-          cp -r trading/trading-app/target/doc/* site/reference/
-          if [ -d trading/trading-app/crud_models/target/doc ]; then
-            mkdir -p site/reference/crud_models
-            cp -r trading/trading-app/crud_models/target/doc/crud_models/* site/reference/crud_models/
-          fi
-          touch site/.nojekyll
+          cargo install mdbook --version 0.5.4 --locked
+          cargo install mdbook-mermaid --version 0.17.1 --locked
+
+      - name: Build rustdoc and the book
+        run: ./trading/trading-app/docs/build.sh
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: trading/trading-app/docs/book
 
   deploy:
     needs: build
