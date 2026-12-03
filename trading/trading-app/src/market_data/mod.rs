@@ -84,7 +84,7 @@
 //! This module is the live path. The backtester swaps the *producer* for a
 //! dataset and keeps everything above it: the same
 //! [`Consolidator`](crate::market_data::consolidator::Consolidator) type,
-//! parameterised on [`BacktestClient`](crate::backtester::client::BacktestClient),
+//! parameterised on `BacktestClient`,
 //! serves bars and prices to the same strategy code.
 //!
 //! ```text

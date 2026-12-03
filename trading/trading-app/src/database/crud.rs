@@ -619,11 +619,9 @@ impl<
 
 /// Answers a CRUD call from the replay account when a session is installed.
 ///
-/// `$accessor` maps the session's [`Accounts`] to the table handle; `$call`
-/// receives that handle. Falls through to the SQL body when no session is
-/// installed, so live callers are untouched.
-///
-/// [`Accounts`]: crate::backtester::client::accounts::Accounts
+/// `$accessor` maps the session's `Accounts` registry to the table handle;
+/// `$call` receives that handle. Falls through to the SQL body when no session
+/// is installed, so live callers are untouched.
 #[cfg(feature = "backtest")]
 #[macro_export]
 macro_rules! in_mem {
