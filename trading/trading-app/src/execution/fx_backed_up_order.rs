@@ -201,8 +201,8 @@ impl OrderStore {
 
             existing.retain(|parked| {
                 !orders.iter().any(|new_order| {
-                    HashContract::borrowed(&new_order.contract)
-                        == HashContract::borrowed(&parked.contract)
+                    HashContract::borrowed(&new_order.contract())
+                        == HashContract::borrowed(&parked.contract())
                 })
             });
             existing.extend(orders.iter().cloned());
@@ -327,15 +327,15 @@ impl OrderStore {
             let mut placeable: Vec<OrderIBKR> = Vec::new();
             let mut budget = available;
 
-            for order in existing {
-                if order.contract.currency.as_str() != currency {
-                    kept.push(order);
+            for order_ibkr in existing {
+                if order_ibkr.contract().currency.as_str() != currency {
+                    kept.push(order_ibkr);
                     continue;
                 }
 
+                let order = order_ibkr.order();
                 // Parked orders carry their price in the order_ref suffix: "{strategy}:{price}".
                 let price: f64 = match order
-                    .order
                     .order_ref
                     .rsplit_once(':')
                     .and_then(|(_, price)| price.parse().ok())
@@ -344,22 +344,23 @@ impl OrderStore {
                     None => {
                         tracing::error!(
                             "Parked order for {} has no parseable price in order_ref",
-                            order.contract.symbol
+                            order_ibkr.contract().symbol
                         );
-                        kept.push(order);
+                        kept.push(order_ibkr);
                         continue;
                     }
                 };
 
-                let multiplier: f64 = if order.contract.security_type == SecurityType::Option {
-                    match order.contract.multiplier.parse() {
+                let multiplier: f64 = if order_ibkr.contract().security_type == SecurityType::Option
+                {
+                    match order_ibkr.contract().multiplier.parse() {
                         Ok(multiplier) => multiplier,
                         Err(_) => {
                             tracing::error!(
                                 "Parked option order for {} has an invalid multiplier",
-                                order.contract.symbol
+                                order_ibkr.contract().symbol
                             );
-                            kept.push(order);
+                            kept.push(order_ibkr);
                             continue;
                         }
                     }
@@ -367,12 +368,12 @@ impl OrderStore {
                     1.0
                 };
 
-                let required = order.order.total_quantity.abs() * price * multiplier;
+                let required = order.total_quantity.abs() * price * multiplier;
                 if required <= budget {
                     budget -= required;
-                    placeable.push(order);
+                    placeable.push(order_ibkr);
                 } else {
-                    kept.push(order);
+                    kept.push(order_ibkr);
                 }
             }
 
