@@ -50,8 +50,17 @@ jobs:
             {
               echo "# docs build failure"
               echo
+              echo "status=$status"
+              echo
               echo '```text'
-              tail -c 15000 /tmp/build.log
+              echo "--- tail 120 lines ---"
+              sed 's/\x1b\[[0-9;]*m//g' /tmp/build.log | tail -n 120
+              echo "--- errors ---"
+              sed 's/\x1b\[[0-9;]*m//g' /tmp/build.log | grep -n -m 40 -E "^(error|warning: unresolved)" || true
+              echo "--- size ---"
+              wc -c /tmp/build.log
+              df -h / | tail -1
+              free -m | head -2
               echo '```'
             } > .ci-failure.md
             git config user.name "github-actions[bot]"
