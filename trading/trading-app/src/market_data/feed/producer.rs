@@ -31,24 +31,23 @@
 
 use std::{
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
+        Arc,
     },
     time::{Duration, Instant, SystemTime},
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
 use ibapi::{
-    Error,
     contracts::Contract,
     market_data::realtime::{Bar, WhatToShow},
+    Error,
 };
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 
 use crate::{
-    broker::market_data_feed::MarketDataFeed,
-    market_data::feed::consumer::helper::next_boundary,
-    schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
+    broker::market_data_feed::MarketDataFeed, market_data::feed::consumer::helper::next_boundary,
+    schedule::contract_scheduler::ContractScheduler,
 };
 
 /// Cadence of the producer loop; IBKR realtime bars are 5-second bars.
@@ -136,13 +135,15 @@ pub fn begin_producer_thread_grouped<
     const BUFFER_SIZE: usize,
     const MAX_NO_OF_CONSUMERS: usize,
     Feed,
+    Sched,
 >(
     feed: Feed,
-    contract_scheduler: Arc<IbkrContractScheduler>,
+    contract_scheduler: Arc<Sched>,
     producers: Vec<IbkrBarProducer<BUFFER_SIZE, MAX_NO_OF_CONSUMERS>>,
 ) -> MarketDataProducer
 where
     Feed: MarketDataFeed + Send + 'static,
+    Sched: ContractScheduler + Send + Sync + 'static,
 {
     let is_alive = Arc::new(AtomicBool::new(true));
     let cloned_is_alive = is_alive.clone();
@@ -194,7 +195,7 @@ where
                 }
             };
             let mut next_deadline = hotpath::measure_block!("align_and_prime_schedule", {
-                align_and_prime_schedule_producers(&contract_scheduler, &mut subscriptions)
+                align_and_prime_schedule_producers(&*contract_scheduler, &mut subscriptions)
             });
 
             while cloned_is_alive.load(Ordering::Acquire) {
@@ -230,7 +231,7 @@ where
                             ),
                         };
                     }
-                    
+
                 }
                 let active_producers: Vec<usize> = subscriptions
                     .iter()
@@ -365,12 +366,14 @@ pub fn align_and_prime_schedule_producers<
     const BUFFER_CAPACITY: usize,
     const NUM_CONSUMERS: usize,
     I,
+    Sched,
 >(
-    contract_scheduler: &IbkrContractScheduler,
+    contract_scheduler: &Sched,
     producers: &mut [(I, IbkrBarProducer<BUFFER_CAPACITY, NUM_CONSUMERS>)],
 ) -> SystemTime
 where
     I: Iterator<Item = Result<Bar, Error>>,
+    Sched: ContractScheduler,
 {
     let n = producers.len();
     let mut observed = vec![None; n];
