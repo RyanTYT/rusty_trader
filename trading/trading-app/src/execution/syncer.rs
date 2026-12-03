@@ -37,8 +37,6 @@ use std::{
     sync::{Arc, Weak},
 };
 
-#[cfg(feature = "backtest")]
-use crate::backtester::setup::config::BacktestMode;
 use async_trait::async_trait;
 use ibapi::{
     accounts::{PositionUpdateMulti, types::AccountId},

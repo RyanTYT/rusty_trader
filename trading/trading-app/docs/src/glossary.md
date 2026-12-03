@@ -53,8 +53,9 @@ comment mentions a domain term, prefer the meaning here.
 - **Trim** — the fund's central, uniform scaling of the pooled book to the
   available budget.
 - **VWAP** — volume-weighted average price; some reads request a VWAP bar.
-- **Sentinel** — backtest clock/oracle placeholder (epoch `0` nanos, price
-  `0.0`) meaning "not set"; do not confuse it with a real value.
+- **Sentinel** — a bar and contract with epoch `0` nanos and price `0.0`,
+  pushed once at the end of a replay so the final parked orders and queued
+  settlements drain; never a real quote.
 
 ## Persistence
 
