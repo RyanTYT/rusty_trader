@@ -35,6 +35,9 @@ jobs:
           workspaces: trading/trading-app
           cache-all-crates: true
 
+      - name: Install protoc
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler
+
       - name: Install mdbook and the mermaid preprocessor
         run: |
           cargo install mdbook --version 0.5.4 --locked
