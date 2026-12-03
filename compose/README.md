@@ -20,15 +20,15 @@ own README and does not join the `autotrader` network.
 - A root `.env` (gitignored). Start from `.env.example`.
 - The shared external network:
 
-On the current dev VM the daemon requires `sudo -n`. The helper scripts detect
-this automatically; if you run raw `docker` commands, prefix them with
+On the current dev VM the daemon requires `sudo -n`. The `bin/autotrader` CLI
+detects this automatically; if you run raw `docker` commands, prefix them with
 `sudo -n` when `docker info` fails.
 
 ```bash
 docker network create autotrader
 ```
 
-`scripts/up.sh` creates it automatically for the app stacks.
+`bin/autotrader up` creates it automatically for the app stacks.
 
 ## Dev build vs prod run
 
@@ -46,9 +46,9 @@ docker compose --env-file .env -f compose/tests.yml build
 Or:
 
 ```bash
-scripts/build.sh trading
-scripts/build.sh platform
-scripts/build.sh tests
+bin/autotrader build trading
+bin/autotrader build platform
+bin/autotrader build tests
 ```
 
 Prod run (prebuilt images only):
@@ -59,40 +59,40 @@ docker compose --env-file .env -f compose/trading.yml up -d
 
 ## Deployment
 
-`scripts/release.sh` builds an immutable tag and writes a runtime bundle to
-`.releases/<tag>/`. `scripts/deploy.sh` sends that bundle to
+`bin/autotrader release` builds an immutable tag and writes a runtime bundle to
+`.releases/<tag>/`. `bin/autotrader deploy` sends that bundle to
 `/opt/autotrader/releases/<tag>/`, copies the active `.env` and IB Gateway
 `config.ini` into `/opt/autotrader/shared/`, switches `/opt/autotrader/current`,
 and starts the stacks in order.
 
 ```bash
-scripts/deploy.sh
-scripts/deploy.sh --tag 20261120-1200-abc1234
-scripts/deploy.sh --without-console
-scripts/rollback.sh --previous
+bin/autotrader deploy
+bin/autotrader deploy --tag 20261120-1200-abc1234
+bin/autotrader deploy --without-console
+bin/autotrader rollback --previous
 ```
 
-The release bundle never contains `.env`. The deploy script writes the prod
-copy with `IMAGE_TAG` forced to the release tag and `IBC_CONFIG_PATH` forced to
-`/opt/autotrader/shared/ib-gateway/config.ini`.
+The release bundle never contains `.env`. `bin/autotrader deploy` writes the
+prod copy with `IMAGE_TAG` forced to the release tag and `IBC_CONFIG_PATH`
+forced to `/opt/autotrader/shared/ib-gateway/config.ini`.
 
 `hotpath-console` is included by default. Turn it off for a deploy with
-`scripts/deploy.sh --without-console`; for manual starts use
-`HOTPATH_CONSOLE=0 scripts/up.sh trading`.
+`bin/autotrader deploy --without-console`; for manual starts use
+`HOTPATH_CONSOLE=0 bin/autotrader up trading`.
 
-After a successful deploy, `deploy.sh` keeps the newest **3 release tags per
-service** and lists older tags before removing them. The prompt defaults to
-removal; press `n` to keep them. Control it with:
+After a successful deploy, `bin/autotrader deploy` keeps the newest **3 release
+tags per service** and lists older tags before removing them. The prompt
+defaults to removal; press `n` to keep them. Control it with:
 
 ```bash
-scripts/deploy.sh --keep-images 5
-scripts/deploy.sh --prune-images      # no prompt
-scripts/deploy.sh --no-prune-images   # keep everything
+bin/autotrader deploy --keep-images 5
+bin/autotrader deploy --prune-images      # no prompt
+bin/autotrader deploy --no-prune-images   # keep everything
 ```
 
 The `latest` tags and the release directories under `/opt/autotrader/releases/`
-are not removed automatically. `rollback.sh` can only roll back to a release
-whose images are still retained.
+are not removed automatically. `bin/autotrader rollback` can only roll back to
+a release whose images are still retained.
 
 ## Start order
 
@@ -103,21 +103,21 @@ Cross-stack `depends_on` is not possible in Compose, so start in this order:
 3. `monitoring` — Prometheus scrapes `trading-bot:6772`.
 
 ```bash
-scripts/up.sh all
+bin/autotrader up all
 ```
 
 or individually:
 
 ```bash
-scripts/up.sh trading
-scripts/up.sh platform
-scripts/up.sh monitoring
+bin/autotrader up trading
+bin/autotrader up platform
+bin/autotrader up monitoring
 ```
 
 Stop in reverse order:
 
 ```bash
-scripts/down.sh all
+bin/autotrader down all
 ```
 
 If `platform` starts before `trading`, it still runs, but database calls fail
@@ -136,8 +136,8 @@ docker compose --env-file .env -f compose/trading.yml logs -f trading-bot
 docker compose --env-file .env -f compose/trading.yml --profile console up -d
 
 # rebuild one service
-scripts/rebuild.sh backend
-scripts/rebuild.sh trading-bot --no-cache
+bin/autotrader rebuild backend
+bin/autotrader rebuild trading-bot --no-cache
 
 # status
 docker compose --env-file .env -f compose/trading.yml ps
@@ -212,12 +212,12 @@ project prefixes:
 `infra/alertmanager/alertmanager.yml` is gitignored. By default the stack
 mounts `alertmanager.example.yml`, which uses a no-op `default` receiver, so
 Alertmanager starts without credentials. A real file is only needed for
-notifications. To use one on prod, pass it to the deploy script; it is copied
+notifications. To use one on prod, pass it to `bin/autotrader deploy`; it is copied
 to `/opt/autotrader/shared/alertmanager.yml` and referenced from the prod
 `.env`:
 
 ```bash
-scripts/deploy.sh --alertmanager infra/alertmanager/alertmanager.yml
+bin/autotrader deploy --alertmanager infra/alertmanager/alertmanager.yml
 ```
 
 On dev, create the real file and set `ALERTMANAGER_CONFIG` in `.env`:

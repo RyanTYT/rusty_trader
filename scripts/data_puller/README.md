@@ -11,7 +11,8 @@ three modes (full/extend/repair), universe loaded from a JSON file.
 Commands below run from the repo root. Add `--env-file .env` if you want the
 root env file's `IMAGE_TAG`; otherwise the images default to `latest`.
 On the dev VM, prefix raw `docker` commands with `sudo -n` when `docker info`
-fails; `scripts/build.sh data` and `scripts/up.sh data` detect this themselves.
+fails; `bin/autotrader build data` and `bin/autotrader up data` detect this
+themselves.
 
 On Docker Desktop/mac the pull RUNS INSIDE THE GATEWAY'S NETSTACK. Host-side
 connects to 127.0.0.1:4002 are a verified dead end (docker-proxy peer IP fails
