@@ -24,6 +24,13 @@ use std::{hash::Hash, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use ibapi::{Client, orders::ExecutionData, prelude::Contract};
+use sqlx::PgPool;
+
+use crate::broker::contract_broker::ContractBroker;
+use crate::market_data::consolidator::Consolidator;
+use crate::market_data::traits::historical_data_supplier::PriceSupplier;
+use crate::market_data::traits::strategy_value::GetStrategyValue;
+use crate::schedule::contract_scheduler::ContractScheduler;
 
 use crate::{
     database::{
@@ -34,7 +41,6 @@ use crate::{
         },
     },
     execution::order_engine::OrderIBKR,
-    market_data::consolidator::Consolidator,
     strategy::{
         manual::Manual,
         noise::Noise,
@@ -139,6 +145,83 @@ impl Default for StrategyFund {
     }
 }
 
+/// The market context a strategy is handed, live runs included.
+///
+/// Live strategies run on spawned tasks, so their context must be shareable; a
+/// replay keeps every strategy on its own thread.
+///
+/// ```text
+/// // live
+/// pub trait StrategyBroker: StrategyBrokerCore + Send + Sync {}
+/// // replay
+/// pub trait StrategyBroker: StrategyBrokerCore {}
+/// ```
+#[cfg(not(feature = "backtest"))]
+pub trait StrategyBroker: StrategyBrokerCore + Send + Sync {}
+#[cfg(not(feature = "backtest"))]
+impl<T: StrategyBrokerCore + Send + Sync> StrategyBroker for T {}
+
+#[cfg(feature = "backtest")]
+pub trait StrategyBroker: StrategyBrokerCore {}
+#[cfg(feature = "backtest")]
+impl<T: StrategyBrokerCore> StrategyBroker for T {}
+
+/// ```text
+/// pub trait StrategyBrokerCore: PriceSupplier + ContractBroker + GetStrategyValue {
+///     // Required methods
+///     fn validate_contract(&self, contract: Contract) -> Option<Contract>;
+///
+///     fn get_fund_value(&self, handle: &tokio::runtime::Handle) -> Result<f64, String>;
+///
+///     async fn update_at_least_n_days_data( &self, contract: &Contract, days: u32, use_batching: bool, ) -> Result<(), String>;
+/// }
+/// ```
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
+pub trait StrategyBrokerCore: PriceSupplier + ContractBroker + GetStrategyValue {
+    /// Resolves `contract` to the broker's canonical form.
+    fn validate_contract(&self, contract: Contract) -> Option<Contract>;
+
+    /// Total SGD value of every book the run holds, the funding hub included.
+    ///
+    /// Live reads the grouped position table; a replay sums its accounts.
+    fn get_fund_value(&self, handle: &tokio::runtime::Handle) -> Result<f64, String>;
+
+    /// Tops up stored history so `contract` has at least `days` of bars.
+    ///
+    /// Live only: a replay reads the bars it was given.
+    #[cfg(not(feature = "backtest"))]
+    async fn update_at_least_n_days_data(
+        &self,
+        contract: &Contract,
+        days: u32,
+        use_batching: bool,
+    ) -> Result<(), String>;
+}
+
+#[async_trait::async_trait]
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+    StrategyBrokerCore for Consolidator<B, S>
+{
+    fn validate_contract(&self, contract: Contract) -> Option<Contract> {
+        Consolidator::<B, S>::validate_contract(self, contract)
+    }
+
+    fn get_fund_value(&self, _handle: &tokio::runtime::Handle) -> Result<f64, String> {
+        Consolidator::<B, S>::_get_fund_value(self)
+    }
+
+    #[cfg(not(feature = "backtest"))]
+    async fn update_at_least_n_days_data(
+        &self,
+        contract: &Contract,
+        days: u32,
+        use_batching: bool,
+    ) -> Result<(), String> {
+        Consolidator::<B, S>::update_at_least_n_days_data(self, contract, days, use_batching).await
+    }
+}
+
 /// The behaviour every strategy must provide.
 ///
 /// Contract:
@@ -149,7 +232,8 @@ impl Default for StrategyFund {
 ///   metric-label prefix; it must be unique and stable.
 /// - `warm_up_data` runs once before live trading / replay and returns the
 ///   timestamp the strategy is warm through.
-#[async_trait::async_trait]
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 pub trait StrategyExecutor: Send + Sync {
     /// NEEDS TO BE DEFINED CORRECTLY
     /// Usually for initialisation and storing of the relevant contracts for each strategy
@@ -207,11 +291,12 @@ pub trait StrategyExecutor: Send + Sync {
     ///
     /// Return `Err` only for programming/configuration errors; the producer logs
     /// and continues with the next bar.
-    fn on_bar_update(
+    fn on_bar_update<M: StrategyBroker>(
         &mut self,
         contract: &Contract,
         bar: &HistoricalDataFullKeys,
-        consolidator: &Arc<Consolidator>,
+        consolidator: &Arc<M>,
+        pool: &PgPool,
     ) -> Result<BarUpdateOutcome, String>;
     /// Loads the history the strategy needs before it can react.
     ///
@@ -222,9 +307,10 @@ pub trait StrategyExecutor: Send + Sync {
     ///
     /// Returns `Err` when required history cannot be loaded; startup aborts
     /// rather than running a strategy on incomplete data.
-    async fn warm_up_data(
+    async fn warm_up_data<M: StrategyBroker>(
         &mut self,
-        consolidator: &Arc<Consolidator>,
+        consolidator: &Arc<M>,
+        pool: &PgPool,
         #[cfg(feature = "backtest")] bar_time: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, String>;
 
@@ -261,7 +347,8 @@ macro_rules! strategy_enum {
             }
         }
 
-        #[async_trait::async_trait]
+        #[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+        #[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
         impl StrategyExecutor for StrategyEnum {
             fn get_name(&self) -> String {
                 match self {
@@ -287,27 +374,30 @@ macro_rules! strategy_enum {
                 }
             }
 
-            fn on_bar_update(
+            fn on_bar_update<M: StrategyBroker>(
                 &mut self,
                 contract: &Contract,
                 bar: &HistoricalDataFullKeys,
-                consolidator: &Arc<Consolidator>,
+                consolidator: &Arc<M>,
+                pool: &PgPool,
             ) -> Result<BarUpdateOutcome, String>
             {
                 match self {
-                    $(StrategyEnum::$variant(s) => s.on_bar_update(contract, bar, consolidator)),*
+                    $(StrategyEnum::$variant(s) => s.on_bar_update(contract, bar, consolidator, pool)),*
                 }
             }
 
-            async fn warm_up_data(
+            async fn warm_up_data<M: StrategyBroker>(
                 &mut self,
-                consolidator: &Arc<Consolidator>,
+                consolidator: &Arc<M>,
+                pool: &PgPool,
                 #[cfg(feature = "backtest")] bar_time: DateTime<Utc>,
             ) -> Result<DateTime<Utc>, String>
             {
                 match self {
                     $(StrategyEnum::$variant(s) => s.warm_up_data(
                             consolidator,
+                            pool,
                             #[cfg(feature = "backtest")] bar_time,
                      ).await),*
                 }

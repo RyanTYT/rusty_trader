@@ -496,6 +496,7 @@ pub async fn init_app(
         let cloned_order_engine = order_engine.clone();
         // let cloned_client_1 = client_1.clone();
         let cloned_master_client = master_client.clone();
+        let cloned_pool = pool.clone();
         let cloned_backed_up_orders = backed_up_orders.clone();
         let execution_events_consumer = execution_events_queues
             .get(&strat_param.strategy.get_name())
@@ -510,7 +511,10 @@ pub async fn init_app(
             let mut strategy = strat_param.strategy;
             // let strat_name = strategy.get_name();
             // let consolidator = cloned_consolidator.clone();
-            if let Err(e) = strategy.warm_up_data(&cloned_consolidator).await {
+            if let Err(e) = strategy
+                .warm_up_data(&cloned_consolidator, &cloned_pool)
+                .await
+            {
                 tracing::error!(
                     "Failed to warm up {:?} properly: {e:?}",
                     strategy.get_name()
@@ -545,6 +549,7 @@ pub async fn init_app(
                 execution_events_consumer,
                 strategy,
                 cloned_order_engine.clone(),
+                cloned_pool.clone(),
                 Arc::downgrade(&cloned_consolidator),
                 Arc::downgrade(&cloned_master_client),
                 Arc::downgrade(&cloned_backed_up_orders),

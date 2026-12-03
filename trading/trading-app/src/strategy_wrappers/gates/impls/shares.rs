@@ -58,7 +58,13 @@ impl GateLogic for SharesGate {
                     "pooled foreign intents are per-share book counts by construction"
                 );
                 if it.side == 0 {
-                    out.push(ShareOut::new(sym, 0, Some(owner.clone()), None, it.oca_group.clone()));
+                    out.push(ShareOut::new(
+                        sym,
+                        0,
+                        Some(owner.clone()),
+                        None,
+                        it.oca_group.clone(),
+                    ));
                 } else {
                     let raw = (it.n_base * it.w) * it.sc;
                     let q = if raw.is_finite() && raw > 0.0 {
@@ -68,10 +74,22 @@ impl GateLogic for SharesGate {
                     };
                     // limit_px/oca_group ride verbatim (OrderGate §4; inert
                     // until the OrderGate exists in the chain).
-                    out.push(ShareOut::new(sym, q, Some(owner.clone()), it.limit_px, it.oca_group.clone()));
+                    out.push(ShareOut::new(
+                        sym,
+                        q,
+                        Some(owner.clone()),
+                        it.limit_px,
+                        it.oca_group.clone(),
+                    ));
                 }
             } else if let Some(q) = intent_share(&sym, it, bars, self.emit_zero_flat) {
-                out.push(ShareOut::new(sym, q, None, it.limit_px, it.oca_group.clone()));
+                out.push(ShareOut::new(
+                    sym,
+                    q,
+                    None,
+                    it.limit_px,
+                    it.oca_group.clone(),
+                ));
             }
         }
         Ok(Payload::Shares(out))
