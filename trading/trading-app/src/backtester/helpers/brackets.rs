@@ -79,9 +79,8 @@ pub struct RestingOrder {
     /// Signed quantity, same convention as the emitted order.
     pub qty: f64,
     /// Owning strategy's name (engine account). §8 pooled emission: fills
-    /// settle into the OWNING sleeve's account — the reconcile resolves the
-    /// settlement state + realized-fill mailbox by this field
-    /// (`state::routed_state`).
+    /// settle into the OWNING sleeve's account — the client routes the
+    /// settlement by this field.
     pub order_ref: String,
     /// OCA group (siblings to cancel when one exits) — empty for the entry.
     pub oca_group: String,

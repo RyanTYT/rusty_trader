@@ -41,8 +41,6 @@ use std::{
     sync::{Arc, Weak},
 };
 
-#[cfg(feature = "backtest")]
-use crate::backtester::setup::config::BacktestMode;
 use ibapi::orders::ExecutionData;
 use rust_decimal::dec;
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;

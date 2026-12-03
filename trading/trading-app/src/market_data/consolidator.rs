@@ -7,7 +7,8 @@
 //! - a contract-details cache used for validation.
 //!
 //! The point of the type is to make the common reads cheap and consistent:
-//! [`PriceSupplier`] prices are cached for 15 minutes, strategy values for 60
+//! [`PriceSupplier`](crate::market_data::traits::historical_data_supplier::PriceSupplier)
+//! prices are cached for 15 minutes, strategy values for 60
 //! seconds, and contract details for 5 days (max 100 entries). In the live
 //! build histogram freshness is maintained by `update_at_least_n_days_data`,
 //! which checks bar counts in TimescaleDB before asking IBKR for more.
