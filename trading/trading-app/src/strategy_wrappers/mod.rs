@@ -45,7 +45,7 @@ pub mod strategy;
 
 
 pub use chain::run_chain;
-pub use gate::{basic, GateEnum, GateLogic};
+pub use gate::{GateEnum, GateLogic, basic};
 pub use intent::{Intent, IntentMap, shares_from_intents};
 pub use payload::{BarFrame, Payload, RealisedFill};
 pub use strategy::{BasicStrategy, ClockCtx};

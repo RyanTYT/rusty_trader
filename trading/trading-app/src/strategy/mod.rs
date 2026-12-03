@@ -5,10 +5,34 @@
 //! wrapped into [`StrategyEnum`](crate::strategy::strategy::StrategyEnum)
 //! before being handed to `init_app`, the order engine or the backtester.
 //!
+//! # What a strategy gets
+//!
+//! A strategy never holds an IBKR client, a pool or a clock. `on_bar_update`
+//! and `on_fill` receive a `&M where M: `[`StrategyBroker`](crate::strategy::strategy::StrategyBroker),
+//! which is the only door to the outside world:
+//!
+//! - [`PriceSupplier`](crate::market_data::traits::historical_data_supplier::PriceSupplier)
+//!   — current prices (consolidator-level, contract + window + vwap);
+//! - [`ContractBroker`](crate::broker::contract_broker::ContractBroker)
+//!   — validated contracts and details;
+//! - [`GetStrategyValue`](crate::market_data::traits::strategy_value::GetStrategyValue)
+//!   — SGD valuation of a strategy's book, for sizing and the fund ledger;
+//! - the `*Ops` CRUD traits — positions, targets, open orders and
+//!   transactions, reached through the database layer above;
+//! - order placement through
+//!   [`OrderRouter`](crate::broker::order_router::OrderRouter), usually via the
+//!   order engine's helpers.
+//!
+//! In live that broker is the
+//! [`Consolidator`](crate::market_data::consolidator::Consolidator); in replay
+//! it is the same consolidator bound to the replay client, with the CRUD calls
+//! intercepted. A strategy therefore cannot tell the two apart, which is what
+//! makes the backtest a real test of live behaviour.
+//!
 //! # Backtest specs
 //!
 //! With `feature = "backtest"`, `StrategySpec` is the per-strategy section of
-//! `backtest.json` and `construct_strategy` turns it into a concrete
+//! `backtest.json` and `StrategyEnum::from_spec` turns it into a concrete
 //! [`StrategyEnum`](crate::strategy::strategy::StrategyEnum).
 //! The JSON key (the strategy name) is passed separately so one spec can be
 //! reused for optimisation sweeps.
@@ -17,7 +41,7 @@
 //!
 //! Live registration lives in `init_app`; the backtester constructs strategies
 //! from specs. A name that is neither registered nor known to
-//! `construct_strategy` yields `None` with a warning, never a panic.
+//! `StrategyEnum::from_spec` yields `None` with a warning, never a panic.
 
 pub mod noise;
 pub mod strategy;
@@ -32,7 +56,7 @@ pub mod helpers;
 // strategy module (not the backtester) so the backtester can depend on it
 // without a circular module dependency. The strategy NAME is the JSON key
 // (flattened, like optimiser_params.json) — passed separately to
-// `construct_strategy`.
+// `StrategyEnum::from_spec`.
 
 /// One stock contract as written in `backtest.json` (symbol + primary
 /// exchange + currency). Resolved to an ibapi `Contract` via
@@ -94,27 +118,28 @@ fn default_active() -> bool {
 }
 
 
-/// Construct a strategy from a `StrategySpec`. The strategy NAME (the JSON
-/// key) is passed separately.
-///
-/// Returns `None` for unknown or retired strategies (a warning is logged).
-/// For multi-instrument strategies, `spec.contracts` (when non-empty) sets
-/// the traded list, `spec.benchmark` (default `SPY`) sets the benchmark, and
-/// `spec.params` is applied through `with_backtest_params`.
 #[cfg(feature = "backtest")]
-pub fn construct_strategy(
-    name: &str,
-    spec: &StrategySpec,
-    pool: sqlx::PgPool,
-    handle: tokio::runtime::Handle,
-) -> Option<strategy::StrategyEnum> {
-    match name {
-        "noise" => Some(strategy::StrategyEnum::Noise(
-            noise::Noise::new(pool, handle).with_backtest_params(spec.params.clone()),
-        )),
-        other => {
-            tracing::warn!("Unknown strategy '{other}' - skipping");
-            None
+impl strategy::StrategyEnum {
+    /// Constructs a strategy from a `StrategySpec`; `name` is the JSON key.
+    ///
+    /// Returns `None` for unknown or retired strategies (a warning is logged).
+    /// For multi-instrument strategies, `spec.contracts` (when non-empty) sets
+    /// the traded list, `spec.benchmark` (default `SPY`) sets the benchmark, and
+    /// `spec.params` is applied through `with_backtest_params`.
+    pub fn from_spec(
+        name: &str,
+        spec: &StrategySpec,
+        pool: sqlx::PgPool,
+        handle: tokio::runtime::Handle,
+    ) -> Option<Self> {
+        match name {
+            "noise" => Some(strategy::StrategyEnum::Noise(
+                noise::Noise::new(pool, handle).with_backtest_params(spec.params.clone()),
+            )),
+            other => {
+                tracing::warn!("Unknown strategy '{other}' - skipping");
+                None
+            }
         }
     }
 }

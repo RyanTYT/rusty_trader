@@ -85,7 +85,12 @@ pub struct OrderGate {
 
 impl OrderGate {
     pub fn new(own: String, ttl: u8, active: bool) -> Self {
-        Self { own, ttl, seq: 0, active }
+        Self {
+            own,
+            ttl,
+            seq: 0,
+            active,
+        }
     }
 
     fn next_oca(&mut self) -> String {
@@ -109,7 +114,11 @@ impl OrderGate {
         // by construction. (Buy-at-close+k would be marketable-above: every
         // fill executes at a 5bp premium over where the market traded —
         // the inverted-anchor bug that cost the first hybrid parity run.)
-        Some(if side > 0 { px * (1.0 - k) } else { px * (1.0 + k) })
+        Some(if side > 0 {
+            px * (1.0 - k)
+        } else {
+            px * (1.0 + k)
+        })
     }
 
     /// The per-share book target this intent converts to downstream
@@ -138,9 +147,7 @@ impl GateLogic for OrderGate {
     ) -> Result<Payload, String> {
         let items = match up {
             Some(Payload::Intents(v)) => v,
-            Some(Payload::Shares(_)) => {
-                return Err("OrderGate consumes Intents, not Shares".into())
-            }
+            Some(Payload::Shares(_)) => return Err("OrderGate consumes Intents, not Shares".into()),
             None => return Ok(Payload::Intents(Vec::new())),
         };
         if !self.active {
@@ -160,7 +167,13 @@ impl GateLogic for OrderGate {
                 if let Some(e) = RESTING.with(|m| m.borrow_mut().remove(&key)) {
                     let marker = format!("{OG_CANCEL_PREFIX}{}", e.oca_group);
                     Self::cancel_oca(&e.oca_group);
-                    out.push((sym.clone(), Intent { oca_group: Some(marker), ..it }));
+                    out.push((
+                        sym.clone(),
+                        Intent {
+                            oca_group: Some(marker),
+                            ..it
+                        },
+                    ));
                 } else {
                     out.push((sym.clone(), it));
                 }
@@ -209,7 +222,11 @@ impl GateLogic for OrderGate {
                             });
                             out.push((
                                 sym.clone(),
-                                Intent { limit_px: Some(px), oca_group: Some(oca), ..it },
+                                Intent {
+                                    limit_px: Some(px),
+                                    oca_group: Some(oca),
+                                    ..it
+                                },
                             ));
                         }
                         None => out.push((sym.clone(), it)),
@@ -224,7 +241,11 @@ impl GateLogic for OrderGate {
                         Self::cancel_oca(&e.oca_group);
                         out.push((
                             sym.clone(),
-                            Intent { limit_px: None, oca_group: Some(marker), ..it },
+                            Intent {
+                                limit_px: None,
+                                oca_group: Some(marker),
+                                ..it
+                            },
                         ));
                     } else if t == e.target {
                         // ── 5) idempotent persist — emit NOTHING for this
@@ -243,7 +264,11 @@ impl GateLogic for OrderGate {
                         Self::cancel_oca(&e.oca_group);
                         out.push((
                             sym.clone(),
-                            Intent { limit_px: None, oca_group: Some(marker), ..it },
+                            Intent {
+                                limit_px: None,
+                                oca_group: Some(marker),
+                                ..it
+                            },
                         ));
                     }
                 }
@@ -317,11 +342,7 @@ mod order_gate_tests {
         Intent::per_share(side, target.abs() as f64, 1.0)
     }
 
-    fn run(
-        g: &mut OrderGate,
-        items: IntentMap,
-        bars: &BarFrame,
-    ) -> Result<Payload, String> {
+    fn run(g: &mut OrderGate, items: IntentMap, bars: &BarFrame) -> Result<Payload, String> {
         GateLogic::on_bar_update(g, Some(&Payload::Intents(items)), bars, &ctx())
     }
 
@@ -354,9 +375,7 @@ mod order_gate_tests {
     fn fresh_placement_stamps_anchor_and_records() {
         let mut g = OrderGate::new("synth_a".into(), 3, true);
         let bars = frame(&[("AAPL", 100.0)]);
-        let out = intents_of(
-            &run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap(),
-        );
+        let out = intents_of(&run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap());
         let (_, it) = &out[0];
         let px = it.limit_px.expect("anchor stamped");
         // passive side: BUY rests BELOW the close (entry(side=1) → close×(1−k))
@@ -373,9 +392,7 @@ mod order_gate_tests {
         let mut g = OrderGate::new("synth_a".into(), 3, true);
         let bars = frame(&[("AAPL", 100.0)]);
         run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap();
-        let out = intents_of(
-            &run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap(),
-        );
+        let out = intents_of(&run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap());
         assert!(out.is_empty(), "unchanged target → absence = persist");
         assert!(resting_get("synth_a", "AAPL").is_some());
     }
@@ -385,16 +402,15 @@ mod order_gate_tests {
         let mut g = OrderGate::new("synth_a".into(), 3, true);
         let bars = frame(&[("AAPL", 100.0)]);
         run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap();
-        let out = intents_of(
-            &run(&mut g, vec![("AAPL".into(), entry(35, 1))], &bars).unwrap(),
-        );
+        let out = intents_of(&run(&mut g, vec![("AAPL".into(), entry(35, 1))], &bars).unwrap());
         let (_, it) = &out[0];
         assert!(it.limit_px.is_none(), "changed target crosses at market");
-        assert!(it
-            .oca_group
-            .as_deref()
-            .unwrap()
-            .starts_with(OG_CANCEL_PREFIX));
+        assert!(
+            it.oca_group
+                .as_deref()
+                .unwrap()
+                .starts_with(OG_CANCEL_PREFIX)
+        );
         assert!(resting_get("synth_a", "AAPL").is_none(), "entry removed");
     }
 
@@ -405,23 +421,20 @@ mod order_gate_tests {
         run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap();
         // 3 print slots after placement: ages 3→2→1, still resting.
         for _ in 0..2 {
-            let out = intents_of(
-                &run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap(),
-            );
+            let out = intents_of(&run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap());
             assert!(out.is_empty());
         }
         assert!(resting_get("synth_a", "AAPL").is_some());
         // 3rd print → ttl 0 → expiry: market cross with the cancel marker.
-        let out = intents_of(
-            &run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap(),
-        );
+        let out = intents_of(&run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap());
         let (_, it) = &out[0];
         assert!(it.limit_px.is_none());
-        assert!(it
-            .oca_group
-            .as_deref()
-            .unwrap()
-            .starts_with(OG_CANCEL_PREFIX));
+        assert!(
+            it.oca_group
+                .as_deref()
+                .unwrap()
+                .starts_with(OG_CANCEL_PREFIX)
+        );
         assert!(resting_get("synth_a", "AAPL").is_none());
     }
 
@@ -433,9 +446,8 @@ mod order_gate_tests {
         // AAPL absent from this frame → no print → no aging.
         let empty = frame(&[]);
         for _ in 0..5 {
-            let out = intents_of(
-                &run(&mut g, vec![("AAPL".into(), entry(20, 1))], &empty).unwrap(),
-            );
+            let out =
+                intents_of(&run(&mut g, vec![("AAPL".into(), entry(20, 1))], &empty).unwrap());
             assert!(out.is_empty());
         }
         let e = resting_get("synth_a", "AAPL").expect("still resting");
@@ -447,16 +459,15 @@ mod order_gate_tests {
         let mut g = OrderGate::new("synth_a".into(), 3, true);
         let bars = frame(&[("AAPL", 100.0)]);
         run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap();
-        let out = intents_of(
-            &run(&mut g, vec![("AAPL".into(), Intent::flat())], &bars).unwrap(),
-        );
+        let out = intents_of(&run(&mut g, vec![("AAPL".into(), Intent::flat())], &bars).unwrap());
         let (_, it) = &out[0];
         assert_eq!(it.side, 0);
-        assert!(it
-            .oca_group
-            .as_deref()
-            .unwrap()
-            .starts_with(OG_CANCEL_PREFIX));
+        assert!(
+            it.oca_group
+                .as_deref()
+                .unwrap()
+                .starts_with(OG_CANCEL_PREFIX)
+        );
         assert!(resting_get("synth_a", "AAPL").is_none());
     }
 
@@ -464,9 +475,7 @@ mod order_gate_tests {
     fn fill_join_drops_entry_by_oca_group() {
         let mut g = OrderGate::new("synth_a".into(), 3, true);
         let bars = frame(&[("AAPL", 100.0)]);
-        let out = intents_of(
-            &run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap(),
-        );
+        let out = intents_of(&run(&mut g, vec![("AAPL".into(), entry(20, 1))], &bars).unwrap());
         let grp = out[0].1.oca_group.clone().unwrap();
         let fills = vec![RealisedFill {
             sym: "AAPL".into(),
@@ -502,7 +511,10 @@ mod order_gate_tests {
         let mut g = OrderGate::new("synth_a".into(), 3, true);
         let bars = frame(&[("AAPL", 100.0)]);
         let foreign = entry(20, 1);
-        let foreign = Intent { strategy: Some("synth_b".into()), ..foreign };
+        let foreign = Intent {
+            strategy: Some("synth_b".into()),
+            ..foreign
+        };
         run(&mut g, vec![("AAPL".into(), foreign)], &bars).unwrap();
         assert!(resting_get("synth_a", "AAPL").is_none());
         assert!(resting_get("synth_b", "AAPL").is_some());
@@ -513,9 +525,7 @@ mod order_gate_tests {
         let mut g = OrderGate::new("synth_a".into(), 3, true);
         let bars = frame(&[("AAPL", 100.0)]);
         let dollars = Intent::long(2000.0, 1.0);
-        let out = intents_of(
-            &run(&mut g, vec![("AAPL".into(), dollars)], &bars).unwrap(),
-        );
+        let out = intents_of(&run(&mut g, vec![("AAPL".into(), dollars)], &bars).unwrap());
         assert_eq!(out[0].1.per_share, false);
         assert!(out[0].1.limit_px.is_none());
         assert!(resting_get("synth_a", "AAPL").is_none());
