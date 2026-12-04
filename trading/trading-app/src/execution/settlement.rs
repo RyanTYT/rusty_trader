@@ -16,6 +16,7 @@ use crate::database::models_crud::current_positions::current_positions::{
 };
 use crate::database::models_crud::transactions::transactions::TransactionsFullKeys;
 use crate::database::tables::DbTables;
+use crate::strategy::strategy::StrategyDetails;
 
 /// Apply `execution` to `db` for `strategy`.
 ///
@@ -25,31 +26,26 @@ use crate::database::tables::DbTables;
 /// replay client passes `false` because it settles conversions separately.
 pub async fn apply_execution<D: DbTables + Send>(
     db: &mut D,
-    strategy: &str,
+    strategy_details: &StrategyDetails,
     execution: &ExecutionData,
     execution_time: DateTime<Utc>,
     fees: Decimal,
-    remap_fx: bool,
 ) -> Result<(), String> {
     let asset_type = AssetType::from_str(&execution.contract.security_type);
-    let transaction = TransactionsFullKeys::from_execution_at(strategy, execution, execution_time)
-        .with_fees(fees);
+    let transaction =
+        TransactionsFullKeys::from_execution_at(&strategy_details.name, execution, execution_time)
+            .with_fees(fees);
     db.transactions(&asset_type).create(&transaction).await?;
 
     let position_pk =
-        CurrentPositionsPrimaryKeys::from_strat_and_contract(strategy, &execution.contract);
-    let position_pk = if remap_fx {
-        cash_key(position_pk)
-    } else {
-        position_pk
-    };
+        CurrentPositionsPrimaryKeys::from_strat_and_contract(strategy_details, &execution.contract);
     let position_uk = CurrentPositionsUpdateKeys::from_execution(execution);
     db.current_positions(&asset_type)
         .update_positions_additive(position_pk, position_uk)
         .await?;
 
     let currency_pk = CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(
-        strategy,
+        &strategy_details,
         &execution.contract,
     );
     let currency_uk = CurrentPositionsUpdateKeys::from_execution_currency(execution);
@@ -57,16 +53,4 @@ pub async fn apply_execution<D: DbTables + Send>(
         .update_positions_additive(currency_pk, currency_uk)
         .await?;
     Ok(())
-}
-
-/// `FX:SGD/USD` → `CASH:SGD`; any other key is returned unchanged.
-fn cash_key(pk: CurrentPositionsPrimaryKeys) -> CurrentPositionsPrimaryKeys {
-    let CurrentPositionsPrimaryKeys::Stock(mut keys) = pk else {
-        return pk;
-    };
-    if let Some(currencies) = keys.stock.strip_prefix("FX:") {
-        let base = currencies.split(':').next().unwrap_or(currencies);
-        keys.stock = format!("CASH:{base}");
-    }
-    CurrentPositionsPrimaryKeys::Stock(keys)
 }

@@ -83,7 +83,7 @@ pub struct SyncerEngine {
     /// Contract -> owning strategy. A contract subscribed by more than one
     /// strategy is owned by the smallest [`StrategyDetails`] (priority, then
     /// name), so attribution is deterministic.
-    contract_to_strategy: HashMap<HashContract<'static>, String>,
+    contract_to_strategy: Arc<HashMap<HashContract<'static>, StrategyDetails>>,
     /// Runtime used to spawn database writes.
     handle: tokio::runtime::Handle,
 }
@@ -119,16 +119,12 @@ impl SyncerEngine {
                     .or_insert(strategy_detail.clone());
             }
         }
-        let mut contract_to_strategy = HashMap::new();
-        for (contract, full_strategy) in contract_to_full_strategy.into_iter() {
-            contract_to_strategy.insert(contract.clone(), full_strategy.name);
-        }
 
         Self {
             pool,
             account,
             strategy_details: Arc::new(strategy_details),
-            contract_to_strategy,
+            contract_to_strategy: Arc::new(contract_to_full_strategy),
             handle,
         }
     }
@@ -683,7 +679,7 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
     consolidator: &MarketBroker,
     stock_map: &HashMap<HashContract<'static>, (f64, f64)>,
     option_map: &HashMap<HashContract<'static>, (f64, f64)>,
-    contract_to_strategy: &HashMap<HashContract<'static>, String>,
+    contract_to_strategy: &Arc<HashMap<HashContract<'static>, StrategyDetails>>,
     default_strategy: &str,
     pool: PgPool,
     errors: &mut Vec<String>,
@@ -749,7 +745,7 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
         contract: &Contract,
         local_position: (f64, f64),
         broker_position: (f64, f64),
-        strategy: &str,
+        strategy_details: &StrategyDetails,
         // _consolidator: &Consolidator,
     ) {
         let discrepancy = broker_position.0 - local_position.0;
@@ -772,10 +768,10 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
         let asset_type = AssetType::from_str(&contract.security_type);
         let stock = contract.symbol.to_string();
         let current_positions_pk =
-            CurrentPositionsPrimaryKeys::from_strat_and_contract(strategy, contract);
+            CurrentPositionsPrimaryKeys::from_strat_and_contract(&strategy_details, contract);
         let current_positions_uk =
             CurrentPositionsUpdateKeys::from(&asset_type, Some(discrepancy), Some(current_price));
-        let default_strategy = strategy.to_string();
+        let default_strategy = strategy_details.name.clone();
         tokio::spawn(async move {
             let mut db = crate::database::db::DbDirect::connect(&pool);
             let mut current_positions_crud = db.current_positions(&asset_type);
@@ -826,15 +822,16 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
     }
     for (hash_contract, broker_position) in broker_stock_positions_received.into_iter() {
         let local_position = stock_map.get(&hash_contract).unwrap_or(&(0.0, 0.0));
-        let strategy = contract_to_strategy
-            .get(&hash_contract)
-            .map_or(default_strategy.to_string(), |v| v.to_string());
+        let strategy_details = contract_to_strategy.get(&hash_contract).map_or(
+            StrategyDetails::new(1, default_strategy.to_string(), false, false),
+            |v| v.clone(),
+        );
         reconcile_position(
             pool.clone(),
             &hash_contract.contract,
             *local_position,
             broker_position,
-            &strategy,
+            &strategy_details,
         )
     }
     // ====================
@@ -847,15 +844,16 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
     }
     for (hash_contract, broker_position) in broker_option_positions_received.into_iter() {
         let local_position = option_map.get(&hash_contract).unwrap_or(&(0.0, 0.0));
-        let strategy = contract_to_strategy
-            .get(&hash_contract)
-            .map_or(default_strategy.to_string(), |v| v.to_string());
+        let strategy_details = contract_to_strategy.get(&hash_contract).map_or(
+            StrategyDetails::new(1, default_strategy.to_string(), false, false),
+            |v| v.clone(),
+        );
         reconcile_position(
             pool.clone(),
             &hash_contract.contract,
             *local_position,
             broker_position,
-            &strategy,
+            &strategy_details,
         )
     }
 }
@@ -869,7 +867,7 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
 /// The contract is validated when possible, with the raw contract as a
 /// fallback. The upsert is spawned and records the broker's filled quantity.
 fn on_full_open_order_received<MarketBroker>(
-    contract_to_strategy: &HashMap<HashContract, String>,
+    contract_to_strategy: &HashMap<HashContract, StrategyDetails>,
     pool: PgPool,
     consolidator: &MarketBroker,
     unvalidated_contract: &Contract,
@@ -884,7 +882,10 @@ fn on_full_open_order_received<MarketBroker>(
         if borrowed_order.order_ref == "" {
             contract_to_strategy
                 .get(&HashContract::borrowed(unvalidated_contract))
-                .unwrap_or(&default_strategy.clone().unwrap_or("unknown".to_string()))
+                .map_or(
+                    &default_strategy.clone().unwrap_or("unknown".to_string()),
+                    |v| &v.name,
+                )
                 .to_string()
         } else {
             borrowed_order.order_ref.clone()

@@ -232,16 +232,15 @@ where
         if open_order_opt.is_none() {
             tracing::warn!("OpenStockOrders does not contain required row");
             let placement_pk = CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(
-                &strategy_name,
+                &strategy_detail,
                 &execution_data.contract,
             );
             let write_res = apply_execution(
                 &mut db,
-                &strategy_name,
+                &strategy_detail,
                 &execution_data,
                 execution_time_from(&execution_data),
                 dec!(0),
-                !strategy_detail.is_fx_strategy,
             )
             .await;
 
@@ -364,7 +363,7 @@ where
         };
 
         let placement_pk = CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(
-            &strategy_name,
+            &strategy_detail,
             &execution_data.contract,
         );
 
@@ -381,11 +380,10 @@ where
             }
             apply_execution(
                 &mut db,
-                &strategy_name,
+                &strategy_detail,
                 &execution_data,
                 execution_time_from(&execution_data),
                 dec!(0),
-                !strategy_detail.is_fx_strategy,
             )
             .await
         }
