@@ -239,10 +239,20 @@ where
         .map(|(_, b)| b.equity)
         .sum();
     let available = fund_value - frozen;
-    if available <= 0.0 {
+    if available < -EPS {
         return Err(format!(
             "funding: non-positive available capital {available}"
         ));
+    }
+    if available <= EPS {
+        // Everything is already deployed (a restart on a funded book): there is
+        // nothing in the hub to allocate, which is a no-op, not an error.
+        tracing::info!("funding: nothing to allocate (hub {available:.2} of {fund_value:.2})");
+        return Ok(FundingSummary {
+            fund_value,
+            allocations: Vec::new(),
+            unallocated: available.max(0.0),
+        });
     }
     loop {
         let sum_w: f64 = live.iter().map(|&i| books[i].fund.weight).sum();
@@ -312,7 +322,34 @@ where
     // ── Leg 1: payers drain into the hub (cheapest currency first) ──────
     let mut leg1: Vec<Move> = Vec::new();
     let mut projected = books[hub].cash.clone();
-    for payer in books.iter().filter(|b| b.participating && b.delta() < -EPS) {
+
+    // Weight-0 books are residual placeholders (they can never receive
+    // capital), so any CASH row they hold is bookkeeping residue: sweep
+    // every row, signed as-is, into the hub so no book is left holding a
+    // cross-currency net (e.g. +SGD / −USD) it can never spend.
+    for book in books.iter().filter(|b| b.participating && b.fund.weight <= EPS) {
+        for (ccy, qty) in &book.cash {
+            if qty.abs() <= EPS {
+                continue;
+            }
+            leg1.push(Move {
+                strategy: book.name.clone(),
+                currency: ccy.clone(),
+                quantity: -qty,
+            });
+            leg1.push(Move {
+                strategy: UNALLOCATED.to_string(),
+                currency: ccy.clone(),
+                quantity: *qty,
+            });
+            *projected.entry(ccy.clone()).or_default() += *qty;
+        }
+    }
+
+    for payer in books
+        .iter()
+        .filter(|b| b.participating && b.fund.weight > EPS && b.delta() < -EPS)
+    {
         let mut need = -payer.delta();
         let mut candidates: Vec<(&String, f64)> = payer
             .cash
@@ -392,7 +429,10 @@ where
     // ── Conversions the projected hub balance cannot cover in kind ──────
     let mut fx: Vec<(String, String, f64)> = Vec::new();
     let mut pending = 0usize;
-    for receiver in books.iter().filter(|b| b.participating && b.delta() > EPS) {
+    for receiver in books
+        .iter()
+        .filter(|b| b.participating && b.fund.weight > EPS && b.delta() > EPS)
+    {
         // Empty `cash_prefs` = accept anything: leg 2 pays this receiver in
         // kind from whatever the hub holds, so there is nothing to convert
         // and no preferred buy currency to convert into.
@@ -445,19 +485,17 @@ where
 
         let mut order = market_order(Action::Buy, *buy_qty);
         order.order_ref = UNALLOCATED.to_string();
+        let order_ibkr = OrderIBKR::new(
+            build_contract_from_stock(&format!("FX:{buy}/{sell}"), &String::new(), &String::new()),
+            order,
+            -1,
+        );
+        let normalised_buy_qty = order_ibkr.order().total_quantity;
         OrderEngine::place_order_checked(
             handle.clone(),
             pool.clone(),
             &Arc::downgrade(client),
-            OrderIBKR::new(
-                build_contract_from_stock(
-                    &format!("FX:{buy}/{sell}"),
-                    &String::new(),
-                    &String::new(),
-                ),
-                order,
-                -1,
-            ),
+            order_ibkr,
         )
         .map_err(|e| format!("funding: FX {sell} -> {buy} rejected: {e}"))?;
 
@@ -469,7 +507,8 @@ where
         #[cfg(not(feature = "backtest"))]
         {
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
-            while hub_cash(handle, &pool)?.get(buy).copied().unwrap_or(0.0) + EPS < before + buy_qty
+            while hub_cash(handle, &pool)?.get(buy).copied().unwrap_or(0.0) + EPS
+                < before + normalised_buy_qty
             {
                 if std::time::Instant::now() >= deadline {
                     return Err(format!(
@@ -483,7 +522,10 @@ where
 
     // ── Leg 2: pay receivers from actual hub balances, accepted ccy only ──
     let mut hub_balances = hub_cash(handle, &pool)?;
-    for receiver in books.iter().filter(|b| b.participating && b.delta() > EPS) {
+    for receiver in books
+        .iter()
+        .filter(|b| b.participating && b.fund.weight > EPS && b.delta() > EPS)
+    {
         let mut need = receiver.delta();
         let accepted = acceptable_currencies(&receiver.fund.cash_prefs, &hub_balances, &rates);
         for ccy in &accepted {
