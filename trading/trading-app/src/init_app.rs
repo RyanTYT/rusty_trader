@@ -33,6 +33,7 @@ use crate::{
         syncer::{SyncOps, SyncerEngine},
     },
     helpers::allocator,
+    strategy::strategy::StrategyDetails,
     market_data::{
         consolidator::Consolidator,
         feed::consumer::strategy_consumer::{IbkrBarConsumer, StrategyDataBundler},
@@ -346,6 +347,13 @@ pub async fn init_app(
             let strategy_detail = strat_param.strategy.get_strategy_details();
             raw_strategy_map.insert(strategy_detail.name.clone(), strategy_detail);
         }
+        // The hub must resolve its own fills: the funding conversion legs are
+        // tagged `order_reference = UNALLOCATED`, and without a map entry they
+        // fall back to the default strategy's details.
+        raw_strategy_map.insert(
+            allocator::UNALLOCATED.to_string(),
+            StrategyDetails::new(0, allocator::UNALLOCATED.to_string(), false, false),
+        );
         Arc::new(raw_strategy_map)
     };
     let mut raw_contract_scheduler = IbkrContractScheduler::new(master_client.clone());
@@ -464,18 +472,6 @@ pub async fn init_app(
     let consolidator_cloned = consolidator.clone();
     let pool_cloned = pool.clone();
 
-    tokio::task::spawn_blocking(move || {
-        allocator::fund_strategies(
-            &handle,
-            &client_cloned,
-            &consolidator_cloned,
-            &fundings,
-            pool_cloned,
-        )
-    })
-    .await
-    .map_err(|e| format!("Failed to allocate funds for strategies: {e:?}"))??;
-
     let order_update_stream_controller = OrderUpdateStreamController::new(
         master_client.clone(),
         pool.clone(),
@@ -488,6 +484,18 @@ pub async fn init_app(
         backed_up_orders.clone(),
     )
     .expect("Expected OrderUpdateStreamController initialisation to be ok");
+
+    tokio::task::spawn_blocking(move || {
+        allocator::fund_strategies(
+            &handle,
+            &client_cloned,
+            &consolidator_cloned,
+            &fundings,
+            pool_cloned,
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to allocate funds for strategies: {e:?}"))??;
 
     // let handle = tokio::runtime::Handle::current();
     let strategy_threads = strat_params.into_iter().map(|strat_param| {
