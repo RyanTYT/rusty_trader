@@ -330,10 +330,19 @@ impl CurrentPositionsPrimaryKeys {
                 ),
                 strategy: strategy_details.name.clone(),
             }),
-            AssetType::Stock | AssetType::Future | AssetType::CFD | AssetType::ForexPair => {
-                let basic_stock = get_local_symbol(&contract);
+            AssetType::Stock | AssetType::Future | AssetType::CFD => {
+                Self::Stock(CurrentStockPositionsPrimaryKeys {
+                    stock: get_local_symbol(&contract),
+                    primary_exchange: contract.primary_exchange.to_string(),
+                    currency: contract.currency.to_string(),
+                    strategy: strategy_details.name.clone(),
+                })
+            }
+            // An FX conversion leg fills as `FX:<base>/<quote>`; for a plain
+            // strategy the holding is the base cash, not the pair itself.
+            AssetType::ForexPair => {
                 let stock = if strategy_details.is_fx_strategy {
-                    basic_stock
+                    get_local_symbol(&contract)
                 } else {
                     format!("CASH:{}", contract.symbol)
                 };
@@ -357,6 +366,14 @@ impl CurrentPositionsPrimaryKeys {
     ///
     /// Always a stock row: `stock = "CASH:<currency>"`, empty exchange, and the
     /// account base currency `SGD`.
+    ///
+    /// **UNRESOLVED QUIRK — do not trust the `is_fx_strategy` arm.** For an FX
+    /// strategy it builds `FX:<currency>/SGD` (e.g. a EUR.USD fill lands in row
+    /// `FX:USD/SGD`), which encodes "the fill's quote leg re-paired against the
+    /// account base" rather than any existing holding; a USD.SGD conversion
+    /// would even produce the degenerate `FX:SGD/SGD`. No `is_fx_strategy`
+    /// strategy exists today, so the arm is dormant, but the formula must be
+    /// re-derived before it is ever exercised.
     pub fn from_strat_and_contract_currency(
         strategy_details: &StrategyDetails, 
         contract: &Contract

@@ -119,6 +119,19 @@ impl SyncerEngine {
                     .or_insert(strategy_detail.clone());
             }
         }
+        // The hub must resolve its own fills: funding conversions are tagged
+        // `order_reference = UNALLOCATED`. This entry only serves that exact
+        // ref — empty or unmatched refs still fall back to the default
+        // strategy, so unknown order refs stay under `unknown`.
+        strategy_details.insert(
+            crate::helpers::allocator::UNALLOCATED.to_string(),
+            StrategyDetails::new(
+                0,
+                crate::helpers::allocator::UNALLOCATED.to_string(),
+                false,
+                false,
+            ),
+        );
 
         Self {
             pool,
@@ -243,6 +256,7 @@ impl SyncOps for SyncerEngine {
                             &self.strategy_details,
                             &def_strat,
                             self.handle.clone(),
+                            true,
                             &Arc::downgrade(&client),
                             backed_up_orders.clone(),
                         )

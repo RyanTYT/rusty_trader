@@ -136,6 +136,11 @@ pub fn on_execution_update<MarketBroker, OrderBroker>(
     strategy_details: &Arc<HashMap<String, StrategyDetails>>,
     default_strategy: &str,
     handle: tokio::runtime::Handle,
+    // Wait for the fill's DB writes to commit before returning. The boot-time
+    // syncer passes `true` so later reads see the rows; the live stream keeps
+    // fire-and-forget semantics. Joining parks the caller until the spawned
+    // write finishes, so the call site must sit on a multi-threaded runtime.
+    join_committed: bool,
     weak_client: &Weak<OrderBroker>,
     backed_up_orders: Arc<OrderStore>,
 ) -> Result<(), String>
@@ -191,7 +196,7 @@ where
 
     let weak_client = weak_client.clone();
     let cloned_handle = handle.clone();
-    handle.spawn(async move {
+    let execution_write = handle.spawn(async move {
         let mut db = match crate::database::db::DbTxn::begin(&pool).await {
             Ok(db) => db,
             Err(e) => {
@@ -414,6 +419,14 @@ where
             ).await;
         });
     });
+    if join_committed {
+        // The caller sits inside a multi-threaded runtime (init_app / the wire
+        // test), so the spawned write is polled on another worker while this
+        // thread parks on the handle. The handle is a pure waker future: no
+        // tokio reactor is needed to drive it here.
+        futures::executor::block_on(execution_write)
+            .map_err(|e| format!("execution write did not commit: {e}"))?;
+    }
     Ok(())
 }
 

@@ -434,6 +434,7 @@ where
                 &strategy_details,
                 default_strategy,
                 handle,
+                false,
                 weak_client,
                 backed_up_orders,
             ) {
