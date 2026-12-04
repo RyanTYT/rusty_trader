@@ -50,6 +50,14 @@ services:
       - RUST_LOG=info
       - TRADING_TYPE=paper
       - ORDERS_FILE_PATH=/data/orders/orders.redb
+      # ibapi_compat: the gateway runs inside this container on 127.0.0.1:4002
+      # (booted by test-entrypoint.sh), so the defaults are correct. Feed the
+      # paper account + client-id base from the host env when running it.
+      - TEST_BINARIES=${TEST_BINARIES:-ibapi_compat}
+      - IBAPI_TEST_HOST=${IBAPI_TEST_HOST:-127.0.0.1}
+      - IBAPI_TEST_PORT=${IBAPI_TEST_PORT:-4002}
+      - IBAPI_TEST_ACCOUNT=${IBAPI_TEST_ACCOUNT:-}
+      - IBAPI_TEST_CLIENT_ID=${IBAPI_TEST_CLIENT_ID:-9}
     depends_on:
       test-db:
         condition: service_healthy
