@@ -458,8 +458,14 @@ impl BacktestClient {
             );
             execution.execution.perm_id = order_id;
             let mut db = DbDirect::connect(&pool);
-            if let Err(e) =
-                apply_execution(&mut db, &strat_owned, &execution, time, fees_decimal, false).await
+            if let Err(e) = apply_execution(
+                &mut db,
+                &StrategyDetails::new(1, strat_owned.clone(), false, false),
+                &execution,
+                time,
+                fees_decimal,
+            )
+            .await
             {
                 tracing::error!("BacktestClient: apply execution failed: {e:?}");
             }

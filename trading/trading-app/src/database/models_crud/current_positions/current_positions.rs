@@ -110,8 +110,7 @@ use ibapi::{contracts::Contract, orders::ExecutionData};
 use sqlx::{postgres::PgRow, prelude::FromRow};
 
 use crate::{
-    contract::get_local_symbol,
-    database::{
+    contract::get_local_symbol, database::{
         db::Exec,
         models::{
             AssetType, CurrentOptionPositionsFullKeys, CurrentOptionPositionsPrimaryKeys,
@@ -126,9 +125,10 @@ use crate::{
             },
             open_orders::open_orders::OpenOrdersFullKeys,
         },
-    },
-    implement_crud_trait_for_interface,
+    }, implement_crud_trait_for_interface, strategy::strategy::StrategyDetails,
 };
+
+const BASE_CURRENCY: &'static str = "SGD";
 
 /// Interface over the stock and option current-position tables.
 ///
@@ -313,11 +313,13 @@ impl CurrentPositionsPrimaryKeys {
     /// # Panics
     /// Panics for `AssetType::Unknown` or `AssetType::CASH` and when an option
     /// contract's `right` is not a valid [`OptionType`].
-    pub fn from_strat_and_contract(strategy: &str, contract: &Contract) -> Self {
+    pub fn from_strat_and_contract(
+        strategy_details: &StrategyDetails,
+        contract: &Contract
+    ) -> Self {
         match AssetType::from_str(&contract.security_type) {
             AssetType::Option => Self::Options(CurrentOptionPositionsPrimaryKeys {
-                strategy: strategy.to_string(),
-                stock: contract.symbol.as_str().to_string(),
+                stock: contract.symbol.to_string(),
                 primary_exchange: contract.primary_exchange.to_string(),
                 currency: contract.currency.to_string(),
                 expiry: contract.last_trade_date_or_contract_month.to_string(),
@@ -326,14 +328,20 @@ impl CurrentPositionsPrimaryKeys {
                 option_type: OptionType::from_str(&contract.right).expect(
                     "Error parsing OptionType from contract right in from_strat_and_contract",
                 ),
+                strategy: strategy_details.name.clone(),
             }),
             AssetType::Stock | AssetType::Future | AssetType::CFD | AssetType::ForexPair => {
-                let stock = get_local_symbol(&contract);
+                let basic_stock = get_local_symbol(&contract);
+                let stock = if strategy_details.is_fx_strategy {
+                    basic_stock
+                } else {
+                    format!("CASH:{}", contract.symbol)
+                };
                 Self::Stock(CurrentStockPositionsPrimaryKeys {
-                    strategy: strategy.to_string(),
                     stock: stock,
                     primary_exchange: contract.primary_exchange.to_string(),
                     currency: contract.currency.to_string(),
+                    strategy: strategy_details.name.clone(),
                 })
             }
             AssetType::Unknown => panic!(
@@ -349,10 +357,18 @@ impl CurrentPositionsPrimaryKeys {
     ///
     /// Always a stock row: `stock = "CASH:<currency>"`, empty exchange, and the
     /// account base currency `SGD`.
-    pub fn from_strat_and_contract_currency(strategy: &str, contract: &Contract) -> Self {
+    pub fn from_strat_and_contract_currency(
+        strategy_details: &StrategyDetails, 
+        contract: &Contract
+    ) -> Self {
+        let stock = if strategy_details.is_fx_strategy {
+            format!("FX:{}/{}", contract.currency, BASE_CURRENCY)
+        } else {
+            format!("CASH:{}", contract.currency)
+        };
         Self::Stock(CurrentStockPositionsPrimaryKeys {
-            strategy: strategy.to_string(),
-            stock: format!("CASH:{}", contract.currency.to_string()),
+            strategy: strategy_details.name.clone(),
+            stock,
             primary_exchange: "".to_string(),
             currency: "SGD".to_string(),
         })
