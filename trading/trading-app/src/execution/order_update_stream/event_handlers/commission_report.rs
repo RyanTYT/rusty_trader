@@ -8,7 +8,7 @@
 //! for the fill side of that handshake.
 
 use crate::database::tables::DbTables;
-use ibapi::orders::CommissionReport;
+use ibapi::orders::CommissionAndFeesReport;
 use rust_decimal::prelude::FromPrimitive;
 use sqlx::PgPool;
 
@@ -33,14 +33,14 @@ use crate::database::{
 /// [`rust_decimal::Decimal`].
 pub fn on_commission_update(
     pool: PgPool,
-    commission_report: &CommissionReport,
+    commission_report: &CommissionAndFeesReport,
 ) -> Result<(), String> {
     let staged_commissions_pk = StagedCommissionsPrimaryKeys {
         execution_id: commission_report.execution_id.to_string(),
     };
     let staged_commissions_uk = StagedCommissionsUpdateKeys {
         fees: Some(
-            rust_decimal::Decimal::from_f64(commission_report.commission)
+            rust_decimal::Decimal::from_f64(commission_report.commission_and_fees)
                 .expect("Expected commission from commission_report to be valid for Decimal"),
         ),
     };

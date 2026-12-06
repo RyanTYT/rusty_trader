@@ -34,13 +34,14 @@ use crate::{
 };
 use std::{
     collections::HashMap,
+    str::FromStr,
     sync::{Arc, Weak},
 };
 
 use async_trait::async_trait;
 use ibapi::{
-    accounts::{PositionUpdateMulti, types::AccountId},
-    contracts::{Currency, SecurityType},
+    accounts::{AccountId, PositionUpdateMulti},
+    contracts::{Currency, ExpirationDate, SecurityType},
     orders::{ExecutionData, ExecutionFilter, Executions, Order, OrderStatus},
     prelude::Contract,
 };
@@ -243,7 +244,7 @@ impl SyncOps for SyncerEngine {
                         message=%format!(
                             "Syncing Executions: New Execution recorded with id: {} for strategy: {}",
                             &execution_data.request_id,
-                            &execution_data.execution.order_reference
+                            &execution_data.execution.order_ref
                         )
                     );
 
@@ -267,7 +268,7 @@ impl SyncOps for SyncerEngine {
                     };
                 }
 
-                Ok(Executions::CommissionReport(commission_report)) => {
+                Ok(Executions::CommissionAndFeesReport(commission_report)) => {
                     if let Err(e) =
                         order_update_stream::event_handlers::commission_report::on_commission_update(
                             self.pool.clone(),
@@ -278,9 +279,6 @@ impl SyncOps for SyncerEngine {
                     };
                 }
 
-                Ok(Executions::Notice(message)) => {
-                    tracing::warn!("Message from OrderEngine.sync_executions: {message:?}");
-                }
                 Err(e) => {
                     tracing::error!("Error while syncing executions: {e:?}");
                     break;
@@ -301,11 +299,11 @@ impl SyncOps for SyncerEngine {
         MarketBroker: ContractBroker,
     {
         // open_orders: for syncing between OrderData && OrderStatus
-        let mut open_orders: HashMap<i32, (Option<Contract>, Option<Order>, Option<OrderStatus>)> =
+        let mut open_orders: HashMap<i64, (Option<Contract>, Option<Order>, Option<OrderStatus>)> =
             HashMap::new();
         for open_order in client.get_all_open_orders() {
             match open_order {
-                Ok(ibapi::orders::Orders::OrderData(order_data)) => {
+                Ok(ibapi::orders::Orders::OpenOrder(order_data)) => {
                     let perm_id = order_data.order.perm_id;
                     open_orders.insert(
                         perm_id,
@@ -329,9 +327,6 @@ impl SyncOps for SyncerEngine {
                             Some(order_status),
                         ),
                     );
-                }
-                Ok(ibapi::orders::Orders::Notice(notice)) => {
-                    tracing::warn!("Notice from OrderEngine.sync_open_orders: {notice:?}");
                 }
                 Err(e) => {
                     tracing::warn!("Encountered Error while syncing open orders: {e:?}");
@@ -433,7 +428,7 @@ impl SyncOps for SyncerEngine {
                     };
                     let built_contract =
                         get_contract_from(&LocalContractTypes::CurrentPosFk(position.clone()));
-                    if built_contract.security_type == SecurityType::ForexPair {
+                    if built_contract.security_type == Some(SecurityType::ForexPair) {
                         fx_map.insert(built_contract.symbol.to_string(), *quantity);
                     } else {
                         stock_map
@@ -493,11 +488,18 @@ impl SyncOps for SyncerEngine {
                             return;
                         }
                     };
-                    let mut built_contract =
-                        Contract::option(&stock, &expiry, strike, &option_type.to_string());
+                    let mut built_contract = Contract::option(
+                        &stock,
+                        ExpirationDate::from_str(expiry.as_str()).expect(
+                            "Expected to be able to parse expiry string into ExpirationDate",
+                        ),
+                        strike,
+                        option_type.into_option_right(),
+                    );
+                    // Contract::option(&stock, &expiry, strike, &option_type.to_string());
                     built_contract.primary_exchange = ibapi::contracts::Exchange(primary_exchange);
                     built_contract.currency = Currency::from(currency);
-                    built_contract.multiplier = multiplier.clone();
+                    built_contract.multiplier = Some(multiplier);
                     let hashed_contract = HashContract::new(built_contract);
                     option_map.insert(hashed_contract, (quantity, avg_price));
                 }
@@ -651,7 +653,7 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
                     .get_current_price(
                         Contract {
                             symbol: currency.into(),
-                            security_type: ibapi::prelude::SecurityType::ForexPair,
+                            security_type: Some(ibapi::prelude::SecurityType::ForexPair),
                             exchange: "IDEALPRO".into(),
                             currency: "SGD".into(),
                             ..Default::default()
@@ -703,9 +705,7 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
 {
     let mut broker_stock_positions_received = HashMap::<HashContract, (f64, f64)>::new();
     let mut broker_option_positions_received = HashMap::<HashContract, (f64, f64)>::new();
-    for position_response in
-        client.get_positions_multi(Some(&ibapi::accounts::types::AccountId(account)), None)
-    {
+    for position_response in client.get_positions_multi(Some(&AccountId(account)), None) {
         match position_response {
             Ok(PositionUpdateMulti::Position(position)) => {
                 let contract = {
@@ -739,7 +739,7 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
                     }
                 }
             }
-            Ok(PositionUpdateMulti::PositionEnd) => {
+            Ok(PositionUpdateMulti::End) => {
                 println!("initial set of positions received - cancelling request");
                 break;
             }

@@ -351,22 +351,22 @@ impl OrderStore {
                     }
                 };
 
-                let multiplier: f64 = if order_ibkr.contract().security_type == SecurityType::Option
-                {
-                    match order_ibkr.contract().multiplier.parse() {
-                        Ok(multiplier) => multiplier,
-                        Err(_) => {
-                            tracing::error!(
-                                "Parked option order for {} has an invalid multiplier",
-                                order_ibkr.contract().symbol
-                            );
-                            kept.push(order_ibkr);
-                            continue;
+                let multiplier: f64 =
+                    if order_ibkr.contract().security_type == Some(SecurityType::Option) {
+                        match order_ibkr.contract().multiplier {
+                            Some(multiplier) => multiplier,
+                            None => {
+                                tracing::error!(
+                                    "Parked option order for {} has no multiplier",
+                                    order_ibkr.contract().symbol
+                                );
+                                kept.push(order_ibkr);
+                                continue;
+                            }
                         }
-                    }
-                } else {
-                    1.0
-                };
+                    } else {
+                        1.0
+                    };
 
                 let required = order.total_quantity.abs() * price * multiplier;
                 if required <= budget {

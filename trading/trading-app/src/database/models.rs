@@ -14,6 +14,7 @@ use crud_insertable_macro::DeriveInsertable;
 use crud_models::{
     ExtractFullKeys, ExtractPrimaryKeys, ExtractPrimaryKeysWoTime, ExtractUpdateKeys,
 };
+use ibapi::contracts::OptionRight;
 use ibapi::prelude::SecurityType;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -115,7 +116,16 @@ impl ExecutionSide {
 impl AssetType {
     /// NOTE: this is a different from_str from typical fmt::from_str
     /// Accepts ibapi's SecurityType and converts it to the local AssetType
-    pub fn from_str(security_type: &SecurityType) -> AssetType {
+    pub fn from_str(opt_security_type: &Option<SecurityType>) -> AssetType {
+        let security_type = match opt_security_type {
+            Some(v) => v,
+            None => {
+                tracing::warn!(
+                    "Unknown Security Type being parsed for AssetType: a None security_type",
+                );
+                return AssetType::Unknown;
+            }
+        };
         match security_type {
             SecurityType::Stock => AssetType::Stock,
             SecurityType::Future => AssetType::Future,
@@ -171,28 +181,34 @@ impl Display for AssetType {
     }
 }
 
-/// Construction from option-right strings.
+/// Construction from IBKR's option right.
 impl OptionType {
-    /// Parses the IBKR string form; an unknown right is a descriptive `Err`.
+    /// Parses IBKR's [`OptionRight`]; a missing right is a descriptive `Err`.
     ///
     /// # Example
     ///
     /// ```
+    /// use ibapi::contracts::OptionRight;
     /// use trading_app::database::models::OptionType;
     ///
-    /// assert_eq!(OptionType::from_str("C").unwrap(), OptionType::Call);
-    /// assert_eq!(OptionType::from_str("P").unwrap(), OptionType::Put);
-    /// assert!(OptionType::from_str("X").is_err());
+    /// assert_eq!(OptionType::from_str(&Some(OptionRight::Call)).unwrap(), OptionType::Call);
+    /// assert_eq!(OptionType::from_str(&Some(OptionRight::Put)).unwrap(), OptionType::Put);
+    /// assert!(OptionType::from_str(&None).is_err());
     /// ```
-    pub fn from_str(right: &str) -> Result<OptionType, String> {
-        match right
-            .chars()
-            .next()
-            .expect("Expected Option Right passed to OptionType to have String of len > 0")
-        {
-            'P' => Ok(OptionType::Put),
-            'C' => Ok(OptionType::Call),
-            _ => Err(format!("Unknown Option Right passed: {}", right)),
+    pub fn from_str(right: &Option<OptionRight>) -> Result<OptionType, String> {
+        match right {
+            Some(v) => match v {
+                OptionRight::Put => Ok(OptionType::Put),
+                OptionRight::Call => Ok(OptionType::Call),
+            },
+            None => Err(format!("None OptionRight passed")),
+        }
+    }
+
+    pub fn into_option_right(&self) -> OptionRight {
+        match self {
+            OptionType::Put => OptionRight::Put,
+            OptionType::Call => OptionRight::Call,
         }
     }
 }
@@ -340,7 +356,7 @@ pub struct CurrentOptionPositions {
     /// Option strike price.
     pub strike: f64,
     /// Contract multiplier (for example `"100"` for equity options).
-    pub multiplier: String,
+    pub multiplier: f64,
     /// Option right (`C`/`P` in the database).
     pub option_type: OptionType,
     /// Signed quantity: positive long, negative short.
@@ -407,7 +423,7 @@ pub struct TargetOptionPositions {
     /// Option strike price.
     pub strike: f64,
     /// Contract multiplier (for example `"100"` for equity options).
-    pub multiplier: String,
+    pub multiplier: f64,
     /// Option right (`C`/`P` in the database).
     pub option_type: OptionType,
     /// Average entry price in `currency`.
@@ -431,7 +447,7 @@ pub struct TargetOptionPositions {
 /// Working stock order mirrored from IBKR (includes the optimistic `perm_id = -1` row).
 pub struct OpenStockOrders {
     /// IBKR permanent order id; `-1` on the optimistic row before acknowledgement.
-    pub order_perm_id: i32,
+    pub order_perm_id: i64,
     /// IBKR order id assigned when the order was placed.
     pub order_id: i32,
     /// Owning strategy name; FK to `trading.strategy` (open orders store the verbatim `order_ref`).
@@ -470,7 +486,7 @@ pub struct OpenStockOrders {
 /// Working option order mirrored from IBKR (includes the optimistic `perm_id = -1` row).
 pub struct OpenOptionOrders {
     /// IBKR permanent order id; `-1` on the optimistic row before acknowledgement.
-    pub order_perm_id: i32,
+    pub order_perm_id: i64,
     /// IBKR order id assigned when the order was placed.
     pub order_id: i32,
     /// Owning strategy name; FK to `trading.strategy` (open orders store the verbatim `order_ref`).
@@ -486,7 +502,7 @@ pub struct OpenOptionOrders {
     /// Option strike price.
     pub strike: Option<f64>,
     /// Contract multiplier (for example `"100"` for equity options).
-    pub multiplier: Option<String>,
+    pub multiplier: Option<f64>,
     /// Option right (`C`/`P` in the database).
     pub option_type: Option<OptionType>,
     /// Event/bar timestamp in UTC.
@@ -518,6 +534,8 @@ pub struct OpenOptionOrders {
 pub struct StockTransactions {
     /// IBKR execution id; the idempotency key for a fill.
     pub execution_id: String,
+    /// IBKR permanent order id; `-1` on the optimistic row before acknowledgement.
+    pub order_perm_id: Option<i64>,
     /// Owning strategy name; FK to `trading.strategy` (open orders store the verbatim `order_ref`).
     pub strategy: Option<String>,
     /// Underlying symbol; `CASH:<currency>` marks a cash row.
@@ -526,8 +544,6 @@ pub struct StockTransactions {
     pub primary_exchange: Option<String>,
     /// Trading currency; cash rows use the account currency (SGD).
     pub currency: Option<String>,
-    /// IBKR permanent order id; `-1` on the optimistic row before acknowledgement.
-    pub order_perm_id: Option<i32>,
     /// Event/bar timestamp in UTC.
     pub time: Option<DateTime<Utc>>,
     /// Execution or bar price in `currency`.
@@ -554,6 +570,8 @@ pub struct StockTransactions {
 pub struct OptionTransactions {
     /// IBKR execution id; the idempotency key for a fill.
     pub execution_id: String,
+    /// IBKR permanent order id; `-1` on the optimistic row before acknowledgement.
+    pub order_perm_id: Option<i64>,
     /// Owning strategy name; FK to `trading.strategy` (open orders store the verbatim `order_ref`).
     pub strategy: Option<String>,
     /// Underlying symbol; `CASH:<currency>` marks a cash row.
@@ -567,11 +585,9 @@ pub struct OptionTransactions {
     /// Option strike price.
     pub strike: Option<f64>,
     /// Contract multiplier (for example `"100"` for equity options).
-    pub multiplier: Option<String>,
+    pub multiplier: Option<f64>,
     /// Option right (`C`/`P` in the database).
     pub option_type: Option<OptionType>,
-    /// IBKR permanent order id; `-1` on the optimistic row before acknowledgement.
-    pub order_perm_id: Option<i32>,
     /// Event/bar timestamp in UTC.
     pub time: Option<DateTime<Utc>>,
     /// Execution or bar price in `currency`.
@@ -637,40 +653,40 @@ pub struct HistoricalStockData {
     pub volume: Option<Decimal>,
 }
 
-#[derive(
-    Debug,
-    PartialEq,
-    Clone,
-    Serialize,
-    Deserialize,
-    ExtractFullKeys,
-    ExtractPrimaryKeys,
-    ExtractPrimaryKeysWoTime,
-    ExtractUpdateKeys,
-    DeriveInsertable,
-    FromRow,
-)]
-/// A daily stock OHLCV bar (legacy daily path).
-pub struct DailyHistoricalStockData {
-    /// Underlying symbol; `CASH:<currency>` marks a cash row.
-    pub stock: String,
-    /// Listing exchange (for example `NASDAQ`); empty for FX and cash rows.
-    pub primary_exchange: String,
-    /// Trading currency; cash rows use the account currency (SGD).
-    pub currency: String,
-    /// Trading day for a daily bar.
-    pub day: DateTime<Utc>,
-    /// Bar open.
-    pub open: Option<f64>,
-    /// Bar high.
-    pub high: Option<f64>,
-    /// Bar low.
-    pub low: Option<f64>,
-    /// Bar close.
-    pub close: Option<f64>,
-    /// Bar volume (exact decimal; may exceed f64 precision).
-    pub volume: Option<Decimal>,
-}
+// #[derive(
+//     Debug,
+//     PartialEq,
+//     Clone,
+//     Serialize,
+//     Deserialize,
+//     ExtractFullKeys,
+//     ExtractPrimaryKeys,
+//     ExtractPrimaryKeysWoTime,
+//     ExtractUpdateKeys,
+//     DeriveInsertable,
+//     FromRow,
+// )]
+// /// A daily stock OHLCV bar (legacy daily path).
+// pub struct DailyHistoricalStockData {
+//     /// Underlying symbol; `CASH:<currency>` marks a cash row.
+//     pub stock: String,
+//     /// Listing exchange (for example `NASDAQ`); empty for FX and cash rows.
+//     pub primary_exchange: String,
+//     /// Trading currency; cash rows use the account currency (SGD).
+//     pub currency: String,
+//     /// Trading day for a daily bar.
+//     pub day: DateTime<Utc>,
+//     /// Bar open.
+//     pub open: Option<f64>,
+//     /// Bar high.
+//     pub high: Option<f64>,
+//     /// Bar low.
+//     pub low: Option<f64>,
+//     /// Bar close.
+//     pub close: Option<f64>,
+//     /// Bar volume (exact decimal; may exceed f64 precision).
+//     pub volume: Option<Decimal>,
+// }
 
 #[derive(
     Debug,
@@ -788,7 +804,7 @@ pub struct HistoricalOptionsData {
     /// Option strike price.
     pub strike: f64,
     /// Contract multiplier (for example `"100"` for equity options).
-    pub multiplier: String,
+    pub multiplier: f64,
     /// Option right (`C`/`P` in the database).
     pub option_type: OptionType,
     /// Event/bar timestamp in UTC.

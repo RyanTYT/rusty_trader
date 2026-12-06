@@ -35,10 +35,10 @@ pub use transactions::{MemOptionTransactions, MemStockTransactions, MemTransacti
 pub type PositionKey = (String, String, String);
 
 /// Option key: `(stock, primary_exchange, currency, expiry, strike_bits, multiplier, option_type)`.
-pub type OptionKey = (String, String, String, String, u64, String, OptionType);
+pub type OptionKey = (String, String, String, String, u64, u64, OptionType);
 
 /// Open-order key: `(order_perm_id, order_id)`.
-pub type OrderKey = (i32, i32);
+pub type OrderKey = (i64, i32);
 
 /// One strategy's positions, targets, working orders and fills.
 pub struct Account {

@@ -32,20 +32,20 @@ use ibapi::{
     market_data::realtime::{Bar, WhatToShow},
 };
 use moka::sync::Cache;
-use ordered_float::OrderedFloat;
 use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBuffer;
 use sqlx::PgPool;
 
 use crate::{
-    market_data::{
-        feed::consumer::{
+    contract::HashContract,
+    market_data::feed::{
+        consumer::{
             db_consumer::{
                 MarketDataDbConsumer, begin_db_consumer_thread_grouped,
                 begin_db_consumer_thread_singular,
             },
             strategy_consumer::IbkrBarConsumer,
         },
-        feed::producer::{IbkrBarProducer, MarketDataProducer, begin_producer_thread_grouped},
+        producer::{IbkrBarProducer, MarketDataProducer, begin_producer_thread_grouped},
     },
     schedule::contract_scheduler::IbkrContractScheduler,
 };
@@ -97,23 +97,14 @@ impl DataSubscription {
 impl Hash for DataSubscription {
     /// Hashes exactly the fields used by [`DataSubscription`]'s `PartialEq`.
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.contract.primary_exchange.as_str().trim().hash(state);
-        self.contract.symbol.as_str().hash(state);
-        self.contract.currency.as_str().hash(state);
-        self.contract.security_type.to_string().hash(state);
-
-        if self.contract.security_type == SecurityType::Option {
-            self.contract.right.hash(state);
-            self.contract.last_trade_date_or_contract_month.hash(state);
-            ordered_float::OrderedFloat(self.contract.strike).hash(state);
-            self.contract.multiplier.hash(state);
-        }
+        HashContract::borrowed(&self.contract).hash(state);
 
         let name = match self.what_to_show {
             WhatToShow::Bid => "bid",
             WhatToShow::Ask => "ask",
             WhatToShow::Trades => "trades",
             WhatToShow::MidPoint => "midpoint",
+            WhatToShow::AggTrades => "agg_trades",
         };
         name.hash(state);
     }
@@ -141,11 +132,11 @@ impl PartialEq for DataSubscription {
             return false;
         }
 
-        if self.contract.security_type == SecurityType::Option {
+        if self.contract.security_type == Some(SecurityType::Option) {
             if self.contract.right != other.contract.right
                 || self.contract.last_trade_date_or_contract_month
                     != other.contract.last_trade_date_or_contract_month
-                || OrderedFloat(self.contract.strike) != OrderedFloat(other.contract.strike)
+                || self.contract.strike != other.contract.strike
                 || self.contract.multiplier != other.contract.multiplier
             {
                 return false;

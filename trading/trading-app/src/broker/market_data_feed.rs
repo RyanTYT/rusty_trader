@@ -24,11 +24,10 @@ use std::{sync::Arc, time::Duration};
 
 use ibapi::{
     Client, Error,
-    client::Subscription,
     contracts::{Contract, SecurityType},
     market_data::{
         TradingHours,
-        realtime::{Bar, BarSize, WhatToShow},
+        realtime::{Bar, WhatToShow},
     },
 };
 
@@ -81,23 +80,27 @@ impl MarketDataFeed for Arc<Client> {
         schedule: Arc<S>,
     ) -> impl Iterator<Item = Result<Bar, Error>> + Send {
         let client = self.clone();
-        let trading_hours = if contract.security_type == SecurityType::ForexPair {
+        let trading_hours = if contract.security_type == Some(SecurityType::ForexPair) {
             TradingHours::Regular
         } else {
             TradingHours::Extended
         };
         let api: &Client = &client;
-        let mut subscription =
-            match api.realtime_bars(&contract, BarSize::Sec5, what_to_show, trading_hours) {
-                Ok(subscription) => Some(subscription),
-                Err(error) => {
-                    tracing::warn!(
-                        "Failed to create realtime bar subscription for {}: {error:?}",
-                        contract.symbol
-                    );
-                    None
-                }
-            };
+        let mut subscription = match api
+            .realtime_bars(&contract)
+            .what_to_show(what_to_show)
+            .trading_hours(trading_hours)
+            .subscribe()
+        {
+            Ok(subscription) => Some(subscription),
+            Err(error) => {
+                tracing::warn!(
+                    "Failed to create realtime bar subscription for {}: {error:?}",
+                    contract.symbol
+                );
+                None
+            }
+        };
         let mut pending_error = None;
         let mut last_seen = chrono::Utc::now().timestamp();
 
@@ -116,7 +119,12 @@ impl MarketDataFeed for Arc<Client> {
 
             if subscription.is_none() {
                 let api: &Client = &client;
-                match api.realtime_bars(&contract, BarSize::Sec5, what_to_show, trading_hours) {
+                match api
+                    .realtime_bars(&contract)
+                    .what_to_show(what_to_show)
+                    .trading_hours(trading_hours)
+                    .subscribe()
+                {
                     Ok(fresh) => subscription = Some(fresh),
                     Err(error) => {
                         hotpath::gauge!(format!("bar_sub_errors_{}", contract.symbol)).inc(1.0);
@@ -129,19 +137,31 @@ impl MarketDataFeed for Arc<Client> {
                 }
             }
 
-            if let Some(bar) = subscription.as_ref().and_then(Subscription::try_next) {
-                last_seen = bar.date.unix_timestamp();
-                return Some(Ok(bar));
+            if let Some(bar_res) = subscription.as_ref().and_then(|v| v.try_next()) {
+                match bar_res {
+                    Ok(sub_item) => match sub_item {
+                        ibapi::subscriptions::SubscriptionItem::Data(bar) => {
+                            last_seen = bar.date.unix_timestamp();
+                            return Some(Ok(bar));
+                        }
+                        ibapi::subscriptions::SubscriptionItem::Notice(notice) => {
+                            tracing::warn!("NOTICE FROM IBKR DURING MKT DATA SUB: {notice}")
+                        }
+                        ibapi::subscriptions::SubscriptionItem::Gap(_) => {
+                            tracing::error!("Gap in subscription for {}", contract.symbol)
+                        }
+                    },
+                    Err(e) => {
+                        tracing::warn!(
+                            "Realtime bar subscription for {} died: {e:?}; resubscribing",
+                            contract.symbol
+                        );
+                        subscription = None;
+                        return Some(Err(e));
+                    }
+                }
             }
-            let error = subscription.as_ref().and_then(Subscription::error);
-            if let Some(error) = error {
-                tracing::warn!(
-                    "Realtime bar subscription for {} died: {error:?}; resubscribing",
-                    contract.symbol
-                );
-                subscription = None;
-                return Some(Err(error));
-            }
+
             None
         })
     }

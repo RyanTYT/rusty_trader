@@ -108,7 +108,7 @@ CREATE TABLE trading.current_option_positions (
 
     expiry VARCHAR(20) NOT NULL,
     strike DOUBLE PRECISION NOT NULL,
-    multiplier VARCHAR(50) NOT NULL,
+    multiplier DOUBLE PRECISION NOT NULL,
     option_type option_type NOT NULL,
 
     last_updated TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -143,7 +143,7 @@ CREATE TABLE trading.target_option_positions (
 
     expiry VARCHAR(20) NOT NULL,
     strike DOUBLE PRECISION NOT NULL,
-    multiplier VARCHAR(50) NOT NULL,
+    multiplier DOUBLE PRECISION NOT NULL,
     option_type option_type NOT NULL,
 
     PRIMARY KEY (strategy, stock, primary_exchange, currency, expiry, strike, multiplier, option_type)
@@ -153,7 +153,7 @@ CREATE INDEX target_option_positions_expiry ON trading.target_option_positions(e
 -- Open Stock Orders
 CREATE TABLE trading.open_stock_orders (
     strategy VARCHAR(50) NOT NULL REFERENCES trading.strategy(strategy) ON DELETE CASCADE,
-    order_perm_id INTEGER NOT NULL,
+    order_perm_id BIGINT NOT NULL,
     order_id INTEGER NOT NULL,
     time TIMESTAMPTZ NOT NULL,
 
@@ -173,7 +173,7 @@ CREATE INDEX open_orders_strategy ON trading.open_stock_orders(strategy);
 -- Open Option Orders
 CREATE TABLE trading.open_option_orders (
     strategy VARCHAR(50) NOT NULL REFERENCES trading.strategy(strategy) ON DELETE CASCADE,
-    order_perm_id INTEGER NOT NULL,
+    order_perm_id BIGINT NOT NULL,
     order_id INTEGER NOT NULL,
     time TIMESTAMPTZ NOT NULL,
 
@@ -188,7 +188,7 @@ CREATE TABLE trading.open_option_orders (
 
     expiry VARCHAR(20) NOT NULL,
     strike DOUBLE PRECISION NOT NULL,
-    multiplier VARCHAR(50) NOT NULL,
+    multiplier DOUBLE PRECISION NOT NULL,
     option_type option_type NOT NULL,
 
     PRIMARY KEY (order_perm_id, order_id)
@@ -201,7 +201,7 @@ CREATE INDEX open_option_orders_expiry ON trading.open_option_orders(expiry);
 CREATE TABLE trading.stock_transactions (
     strategy VARCHAR(50) NOT NULL REFERENCES trading.strategy(strategy) ON DELETE RESTRICT,
     execution_id TEXT NOT NULL PRIMARY KEY,
-    order_perm_id INTEGER NOT NULL,
+    order_perm_id BIGINT NOT NULL,
     time TIMESTAMPTZ NOT NULL,
 
     stock VARCHAR(50) NOT NULL,
@@ -220,7 +220,7 @@ CREATE INDEX transactions_strategy ON trading.stock_transactions(strategy, time)
 CREATE TABLE trading.option_transactions (
     strategy VARCHAR(50) NOT NULL REFERENCES trading.strategy(strategy) ON DELETE RESTRICT,
     execution_id TEXT NOT NULL PRIMARY KEY,
-    order_perm_id INTEGER NOT NULL,
+    order_perm_id BIGINT NOT NULL,
     time TIMESTAMPTZ NOT NULL,
 
     stock VARCHAR(50) NOT NULL,
@@ -232,7 +232,7 @@ CREATE TABLE trading.option_transactions (
 
     expiry VARCHAR(20) NOT NULL,
     strike DOUBLE PRECISION NOT NULL,
-    multiplier VARCHAR(50) NOT NULL,
+    multiplier DOUBLE PRECISION NOT NULL,
     option_type option_type NOT NULL
 );
 -- Removed: (order_perm_id, time) is not unique in practice — a single order can
@@ -292,7 +292,7 @@ CREATE TABLE market_data.historical_options_data (
 
     expiry VARCHAR(20) NOT NULL,
     strike DOUBLE PRECISION NOT NULL,
-    multiplier VARCHAR(50) NOT NULL,
+    multiplier DOUBLE PRECISION NOT NULL,
     option_type option_type NOT NULL,
 
     open DOUBLE PRECISION NOT NULL,
@@ -343,7 +343,7 @@ CREATE TABLE logs.logs (
 ------------------------------------- MISCELLANEOUS (strategy specific) -------------------------------------
 CREATE TABLE logs.cancelled_orders (
     time TIMESTAMPTZ NOT NULL,
-    order_perm_id INTEGER NOT NULL,
+    order_perm_id BIGINT NOT NULL,
     order_id INTEGER NOT NULL,
 
     -- ON DELETE RESTRICT: cancelled orders are part of the audit trail.

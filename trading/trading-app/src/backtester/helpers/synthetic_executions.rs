@@ -8,6 +8,7 @@
 use chrono::DateTime;
 use chrono::Utc;
 use chrono_tz::America::New_York;
+use ibapi::orders::ExecutionSide;
 use ibapi::orders::{Execution, ExecutionData, Liquidity};
 use ibapi::prelude::{Action, Contract};
 
@@ -43,8 +44,8 @@ pub fn synthetic_execution(
     // IB's execution side is strictly BOT/SLD regardless of the order action:
     // SellShort/SellLong executions also come back as "SLD".
     let side = match action {
-        Action::Buy => "BOT",
-        Action::Sell | Action::SellShort | Action::SellLong => "SLD",
+        Action::Buy => ExecutionSide::Bought,
+        Action::Sell | Action::SellShort | Action::SellLong => ExecutionSide::Sold,
     };
 
     ExecutionData {
@@ -57,24 +58,25 @@ pub fn synthetic_execution(
                 .format("%Y%m%d %H:%M:%S")
                 .to_string(),
             exchange: contract.exchange.as_str().to_string(),
-            side: side.to_string(),
+            side: side,
             shares: signed_qty.abs(),
             price: fill_price,
-            order_reference: strategy.to_string(),
+            order_ref: strategy.to_string(),
             cumulative_quantity: signed_qty.abs(),
             average_price: fill_price,
-            account_number: "backtest".to_string(),
+            account: "backtest".to_string(),
             // Deterministically-zero remaining metadata; real producers send
             // these too for external/other-origin trades.
             client_id: 0,
             perm_id: 0,
-            liquidation: 0,
+            is_liquidation: false,
             last_liquidity: Liquidity::None,
             ev_rule: String::new(),
             ev_multiplier: None,
             model_code: String::new(),
-            pending_price_revision: false,
+            is_price_revision_pending: false,
             submitter: String::new(),
+            option_exercise_type: ibapi::orders::OptionExerciseType::None,
         },
         // request_id: no historical stream in backtest.
         ..Default::default()

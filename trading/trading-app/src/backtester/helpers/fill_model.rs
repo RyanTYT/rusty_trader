@@ -470,8 +470,14 @@ impl FillModel for StopLimitFillModel {
 /// fills as a market order at the bar close ± `slippage_bps`.
 pub fn fill_model_for_order(order: &Order, slippage_bps: f64) -> Box<dyn FillModel> {
     let is_buy = matches!(order.action, Action::Buy);
-    match order.order_type.as_str() {
-        "LMT" => match order.limit_price.filter(|&p| p > 0.0) {
+    let order_type = match order.order_type.as_ref() {
+        Some(v) => v,
+        None => {
+            panic!("order has no order_type");
+        }
+    };
+    match order_type {
+        ibapi::orders::OrderType::Limit => match order.limit_price.filter(|&p| p > 0.0) {
             Some(limit) => {
                 // Semantics of plain LMT fills are an ENGINE-LEVEL setting,
                 // chosen once at initialisation (LIMIT_FILL env; default =
@@ -488,7 +494,7 @@ pub fn fill_model_for_order(order: &Order, slippage_bps: f64) -> Box<dyn FillMod
                 is_buy,
             }),
         },
-        "STP" => {
+        ibapi::orders::OrderType::Stop => {
             let stop = order.aux_price.unwrap_or(0.0);
             match order.limit_price.filter(|&p| p > 0.0) {
                 // STP with a limit price = stop-limit (vp_touch).

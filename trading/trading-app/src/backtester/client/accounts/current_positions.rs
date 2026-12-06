@@ -17,7 +17,7 @@ use crate::database::models_crud::current_positions::current_positions::{
     CurrentPositionsUpdateKeys,
 };
 
-use super::{Accounts, OptionKey, PositionKey, implement_mem_crud};
+use super::{Accounts, OptionKey, implement_mem_crud};
 
 /// Borrowed handle to every account's current-position rows.
 ///
@@ -377,7 +377,7 @@ fn grouped(
 
     let mut options: Vec<(
         String,
-        (String, String, String, String, u64, String, u8),
+        (String, String, String, String, u64, u64, u8),
         CurrentOptionPositionsFullKeys,
     )> = option_groups
         .into_iter()
@@ -389,7 +389,7 @@ fn grouped(
                 strategy: group.strategy,
                 expiry: key.3.clone(),
                 strike: f64::from_bits(key.4),
-                multiplier: key.5.clone(),
+                multiplier: f64::from_bits(key.5),
                 option_type: key.6.clone(),
                 quantity: group.quantity,
                 avg_price: if group.quantity == 0.0 {
@@ -418,7 +418,7 @@ fn option_key(
     currency: String,
     expiry: String,
     strike: f64,
-    multiplier: String,
+    multiplier: f64,
     option_type: OptionType,
 ) -> OptionKey {
     (
@@ -427,7 +427,7 @@ fn option_key(
         currency,
         expiry,
         strike.to_bits(),
-        multiplier,
+        multiplier.to_bits(),
         option_type,
     )
 }
@@ -435,7 +435,7 @@ fn option_key(
 /// Sort key spanning stock and option rows of one strategy.
 fn position_sort_key(
     row: &CurrentPositionsFullKeys,
-) -> (String, String, String, u8, String, u64, String, u8) {
+) -> (String, String, String, u8, String, u64, u64, u8) {
     let (stock, primary_exchange, currency, class, expiry, strike, multiplier, option_type) =
         match row {
             CurrentPositionsFullKeys::Stock(row) => (
@@ -445,7 +445,7 @@ fn position_sort_key(
                 0,
                 &String::new(),
                 0,
-                &String::new(),
+                0,
                 0,
             ),
             CurrentPositionsFullKeys::Options(row) => (
@@ -455,7 +455,7 @@ fn position_sort_key(
                 1,
                 &row.expiry,
                 row.strike.to_bits(),
-                &row.multiplier,
+                row.multiplier.to_bits(),
                 option_type_rank(&row.option_type),
             ),
         };
@@ -466,7 +466,7 @@ fn position_sort_key(
         class,
         expiry.clone(),
         strike,
-        multiplier.clone(),
+        multiplier,
         option_type,
     )
 }
@@ -474,7 +474,7 @@ fn position_sort_key(
 /// Sort key for grouped rows: strategy first, then [`position_sort_key`].
 fn grouped_sort_key(
     row: &CurrentPositionsFullKeys,
-) -> (String, String, String, String, u8, String, u64, String, u8) {
+) -> (String, String, String, String, u8, String, u64, u64, u8) {
     let strategy = match row {
         CurrentPositionsFullKeys::Stock(row) => row.strategy.clone(),
         CurrentPositionsFullKeys::Options(row) => row.strategy.clone(),
@@ -495,14 +495,14 @@ fn grouped_sort_key(
 }
 
 /// Deterministic sort key for an [`OptionKey`] (`Call` before `Put`).
-fn option_sort_key(key: &OptionKey) -> (String, String, String, String, u64, String, u8) {
+fn option_sort_key(key: &OptionKey) -> (String, String, String, String, u64, u64, u8) {
     (
         key.0.clone(),
         key.1.clone(),
         key.2.clone(),
         key.3.clone(),
         key.4,
-        key.5.clone(),
+        key.5,
         option_type_rank(&key.6),
     )
 }

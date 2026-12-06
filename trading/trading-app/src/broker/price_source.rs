@@ -13,12 +13,13 @@ use std::{sync::Arc, time::Duration};
 
 use ibapi::{
     Client,
-    client::Subscription,
     market_data::{
         MarketDataType,
         historical::{Bar as HistoricalBar, BarSize, Duration as HistoricalDuration, WhatToShow},
+        realtime::GenericTick,
     },
     prelude::{Contract, SecurityType, TickTypes},
+    subscriptions::Subscription,
 };
 
 /// Result of interpreting one market-data tick.
@@ -82,21 +83,18 @@ impl PriceSource for Client {
         &self,
         request: &HistoricalBarsRequest,
     ) -> Result<Vec<HistoricalBar>, String> {
-        self.historical_data(
-            &request.contract,
-            None,
-            request.duration.clone(),
-            request.bar_size.clone(),
-            request.what_to_show.clone(),
-            ibapi::market_data::TradingHours::Regular,
-        )
-        .map(|data| data.bars)
-        .map_err(|e| {
-            format!(
-                "Expected Historical Data Request to TWS to succeed for {}: {}",
-                request.contract.symbol, e
-            )
-        })
+        self.historical_data(&request.contract, request.bar_size)
+            .duration(request.duration)
+            .what_to_show(request.what_to_show)
+            .trading_hours(ibapi::market_data::TradingHours::Regular)
+            .fetch()
+            .map(|data| data.bars)
+            .map_err(|e| {
+                format!(
+                    "Expected Historical Data Request to TWS to succeed for {}: {}",
+                    request.contract.symbol, e
+                )
+            })
     }
 
     fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String> {
@@ -117,7 +115,7 @@ fn snapshot_price(
     is_second_try: bool,
     is_delayed_retry: bool,
 ) -> Result<f64, String> {
-    let generic_ticks: &[&str] = if vwap { &["233"] } else { &[] };
+    let generic_ticks: &[GenericTick] = if vwap { &[GenericTick::RT_VOLUME] } else { &[] };
 
     let subscription = client
         .market_data(contract)
@@ -136,16 +134,36 @@ fn snapshot_price(
             continue;
         };
 
-        let err = match _extract_price(tick, contract, &subscription) {
-            PriceExtraction::Price(price) => return Ok(price),
-            PriceExtraction::DelayedDataConfirmed => {
-                tracing::debug!(
-                    "Delayed market data confirmed for {}, awaiting tick",
-                    contract.symbol
-                );
+        let err = match tick {
+            Ok(ibapi::subscriptions::SubscriptionItem::Data(tick_val)) => {
+                let err = match _extract_price(tick_val, contract, &subscription) {
+                    PriceExtraction::Price(price) => return Ok(price),
+                    PriceExtraction::DelayedDataConfirmed => {
+                        tracing::debug!(
+                            "Delayed market data confirmed for {}, awaiting tick",
+                            contract.symbol
+                        );
+                        continue;
+                    }
+                    PriceExtraction::Err(e) => e,
+                };
+                err
+            }
+            Ok(ibapi::subscriptions::SubscriptionItem::Notice(notice)) => {
+                tracing::warn!("get current market price call returned notice: {notice}");
+                if notice.code == 10167 {
+                    "Delayed market data is available".to_string()
+                } else {
+                    notice.to_string()
+                }
+            }
+            Ok(ibapi::subscriptions::SubscriptionItem::Gap(_)) => {
+                tracing::error!("Gap when fetching market historical_data from client!");
                 continue;
             }
-            PriceExtraction::Err(e) => e,
+            Err(e) => {
+                format!("Error trying to fetch market data from ibkr: {e:?}")
+            }
         };
 
         if !is_delayed_retry && err.contains("Delayed market data is available") {
@@ -160,7 +178,7 @@ fn snapshot_price(
         }
 
         if is_ibkr_market_data_error(&err)
-            && contract.security_type == SecurityType::ForexPair
+            && contract.security_type == Some(SecurityType::ForexPair)
             && !is_second_try
         {
             let inverted = Contract {
@@ -214,11 +232,6 @@ pub fn _extract_price(
         TickTypes::String(msg) => PriceExtraction::Err(format!(
             "Got string from request for market data: {}",
             msg.value
-        )),
-        TickTypes::Notice(notice) if notice.code == 10167 => PriceExtraction::DelayedDataConfirmed,
-        TickTypes::Notice(notice) => PriceExtraction::Err(format!(
-            "Got notice {} from request for market data: {}: {}",
-            notice.code, contract.symbol, notice.message
         )),
         other => PriceExtraction::Err(format!(
             "Got unknown ticker from request for market data: {}: {:?}",

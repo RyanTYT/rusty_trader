@@ -52,6 +52,7 @@ pub mod config;
 pub mod helpers;
 pub mod session;
 
+use std::str::FromStr;
 use std::sync::{Arc, Weak};
 
 use chrono::{DateTime, Utc};
@@ -76,7 +77,7 @@ use crate::helpers::sentinel::Sentinel;
 use crate::market_data::consolidator::Consolidator;
 use crate::market_data::feed::MarketDataHandler;
 use crate::strategy::strategy::{StrategyDetails, StrategyEnum, StrategyExecutor, StrategyFund};
-use ibapi::contracts::Contract;
+use ibapi::contracts::{Contract, ExpirationDate};
 
 /// Consolidator bound to the replay client.
 pub type RunConsolidator = Consolidator<Arc<BacktestClient>>;
@@ -223,21 +224,21 @@ pub fn run(
                            currency: &String,
                            expiry: &str,
                            strike: f64,
-                           multiplier: &str,
+                           multiplier: f64,
                            option_type: OptionType|
      -> Contract {
         let mut contract = Contract::option(
             stock,
-            expiry,
+            ExpirationDate::from_str(expiry).expect("Failed to convert expiry to ExpirationDate"),
             strike,
             match option_type {
-                OptionType::Put => "P",
-                OptionType::Call => "C",
+                OptionType::Put => ibapi::contracts::OptionRight::Put,
+                OptionType::Call => ibapi::contracts::OptionRight::Call,
             },
         );
         contract.primary_exchange = primary_exchange.as_str().into();
         contract.currency = currency.as_str().into();
-        contract.multiplier = multiplier.to_string();
+        contract.multiplier = Some(multiplier);
         contract
     };
 
@@ -250,7 +251,7 @@ pub fn run(
             exchange: "IDEALPRO".into(),
             primary_exchange: "".into(),
             currency: "SGD".into(),
-            security_type: ibapi::contracts::SecurityType::ForexPair,
+            security_type: Some(ibapi::contracts::SecurityType::ForexPair),
             ..Default::default()
         };
         client.price(&pair).unwrap_or(1.2713)
@@ -297,7 +298,7 @@ pub fn run(
                                     &row.currency,
                                     &row.expiry,
                                     row.strike,
-                                    &row.multiplier,
+                                    row.multiplier,
                                     row.option_type,
                                 ),
                                 row.quantity,

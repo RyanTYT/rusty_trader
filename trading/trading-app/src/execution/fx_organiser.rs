@@ -140,7 +140,7 @@ impl OrderEngine {
                 // let fx_symbol = format!("FX:{}/{}", sell_currency, buy_currency);
                 let ib_fx_contract = Contract {
                     symbol: ibapi::contracts::Symbol::new(sell_currency),
-                    security_type: ibapi::prelude::SecurityType::ForexPair,
+                    security_type: Some(ibapi::prelude::SecurityType::ForexPair),
                     exchange: "IDEALPRO".into(),
                     currency: ibapi::prelude::Currency(buy_currency.clone()),
                     ..Default::default()
@@ -186,7 +186,11 @@ impl OrderEngine {
                 tracing::error!(
                     "Order for ({}, {}) cannot be fulfilled for Strategy ({strategy})",
                     buy_contract.contract.symbol,
-                    buy_contract.contract.security_type
+                    buy_contract
+                        .contract
+                        .security_type
+                        .as_ref()
+                        .map_or("(unknown security_type)", |v| v.as_str())
                 );
                 continue;
             }
@@ -352,16 +356,18 @@ impl OrderEngine {
                 get_contract_from(&LocalContractTypes::TargetPosQtyDiff(pos_diff.clone()));
 
             // FX is delegated to the order engine; never place a naked pair.
-            if contract.security_type == SecurityType::ForexPair {
+            if contract.security_type == Some(SecurityType::ForexPair) {
                 continue;
             }
-            let label = format!("{}, {}", contract.symbol, contract.security_type);
-            let multiplier = if contract.security_type == SecurityType::Option {
-                contract.multiplier.parse::<f64>().unwrap_or(1.0)
-            } else {
-                1.0
-            };
-
+            let label = format!(
+                "{}, {}",
+                contract.symbol,
+                contract
+                    .security_type
+                    .as_ref()
+                    .map_or("(unknown security_type)", |v| v.as_str())
+            );
+            let multiplier = contract.multiplier.map_or(1.0, |v| v);
             let is_closing = current_qty != 0.0 && current_qty * qty_diff < 0.0;
             let qty_closed = if is_closing {
                 qty_diff.abs().min(current_qty.abs())
@@ -552,7 +558,7 @@ impl OrderEngine {
 
                     let fx_contract = Contract {
                         symbol: Symbol::new(ccy.as_str()),
-                        security_type: SecurityType::ForexPair,
+                        security_type: Some(SecurityType::ForexPair),
                         exchange: "IDEALPRO".into(),
                         currency: Currency(opening.currency.clone()),
                         ..Default::default()
@@ -612,7 +618,7 @@ impl OrderEngine {
 
                 let fx_contract = Contract {
                     symbol: Symbol::new(sell_currency.as_str()),
-                    security_type: SecurityType::ForexPair,
+                    security_type: Some(SecurityType::ForexPair),
                     exchange: "IDEALPRO".into(),
                     currency: Currency(opening.currency.clone()),
                     ..Default::default()
@@ -700,7 +706,7 @@ fn fx_conversion_rate(
     }
     let contract = Contract {
         symbol: Symbol::new(from),
-        security_type: SecurityType::ForexPair,
+        security_type: Some(SecurityType::ForexPair),
         exchange: "IDEALPRO".into(),
         currency: Currency(to.to_string()),
         ..Default::default()

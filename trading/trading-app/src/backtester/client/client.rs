@@ -16,13 +16,13 @@ It must never be moved into a spawned task.
 [`DataBroker`]: crate::broker::data_broker::DataBroker"]
 
 use std::cell::{Cell, RefCell};
-use std::cmp::max;
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::America::New_York;
-use ibapi::contracts::Contract;
+use ibapi::contracts::{Contract, ExpirationDate};
 use ibapi::orders::{Action, ExecutionData, Order};
 use ibapi::prelude::{Currency, Exchange, SecurityType, Symbol};
 use rust_decimal::Decimal;
@@ -333,7 +333,7 @@ impl BacktestClient {
         // FX conversions have no venue bars: settle at the resolved rate.
         if active
             && bar.is_none()
-            && contract.security_type == SecurityType::ForexPair
+            && contract.security_type == Some(SecurityType::ForexPair)
             && !self.is_fx_strategy(&strat)
             && self.parent_allows(&order)
         {
@@ -432,7 +432,7 @@ impl BacktestClient {
         fill_price: f64,
         time: DateTime<Utc>,
     ) -> ExecutionData {
-        if contract.security_type == SecurityType::ForexPair {
+        if contract.security_type == Some(SecurityType::ForexPair) {
             return self.settle_fx_fill(order_id, contract, order, fill_qty, fill_price, time);
         }
         let strat = strategy_name(&order.order_ref).to_string();
@@ -456,7 +456,7 @@ impl BacktestClient {
                 time,
                 &strat_owned,
             );
-            execution.execution.perm_id = order_id;
+            execution.execution.perm_id = order_id as i64;
             let mut db = DbDirect::connect(&pool);
             if let Err(e) = apply_execution(
                 &mut db,
@@ -549,7 +549,7 @@ impl BacktestClient {
             let tx = TransactionsFullKeys::Stock(StockTransactionsFullKeys {
                 strategy: strat_owned.clone(),
                 execution_id: format!("bt-{order_id}"),
-                order_perm_id: order_id,
+                order_perm_id: order_id as i64,
                 stock: get_local_symbol(&contract_owned),
                 primary_exchange: contract_owned.primary_exchange.to_string(),
                 currency: contract_owned.currency.to_string(),
@@ -749,7 +749,7 @@ impl BacktestClient {
 
     /// The fixed FX table rate for `contract`, in the contract's direction.
     fn fx_rate(&self, contract: &Contract) -> Option<f64> {
-        if contract.security_type != SecurityType::ForexPair {
+        if contract.security_type != Some(SecurityType::ForexPair) {
             return None;
         }
         let base = contract.symbol.to_string();
@@ -817,23 +817,26 @@ fn contract_for(bar: &HistoricalDataFullKeys) -> Contract {
         HistoricalDataFullKeys::Options(v) => {
             let mut contract = Contract::option(
                 &v.stock,
-                &v.expiry,
+                ExpirationDate::from_str(&v.expiry)
+                    .expect("Expected to be able to represent expiry as ExpirationDate"),
                 v.strike,
                 match v.option_type {
-                    crate::database::models::OptionType::Put => "P",
-                    crate::database::models::OptionType::Call => "C",
+                    crate::database::models::OptionType::Put => ibapi::contracts::OptionRight::Put,
+                    crate::database::models::OptionType::Call => {
+                        ibapi::contracts::OptionRight::Call
+                    }
                 },
             );
             contract.primary_exchange = Exchange::from(v.primary_exchange.as_str());
             contract.currency = Currency::from(v.currency.as_str());
-            contract.multiplier = v.multiplier.clone();
+            contract.multiplier = Some(v.multiplier.clone());
             contract
         }
         HistoricalDataFullKeys::Forex(v) => {
             let (base, quote) = v.pair.split_once('/').unwrap_or((&v.pair, "SGD"));
             Contract {
                 symbol: Symbol::new(base),
-                security_type: SecurityType::ForexPair,
+                security_type: Some(SecurityType::ForexPair),
                 exchange: "IDEALPRO".into(),
                 currency: Currency::from(quote),
                 ..Default::default()

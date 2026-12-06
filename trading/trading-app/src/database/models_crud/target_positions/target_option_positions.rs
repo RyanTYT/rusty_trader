@@ -46,7 +46,7 @@ pub struct TargetOptionPositionsQtyDiff {
     /// Strike price.
     pub strike: f64,
     /// Contract multiplier (usually `"100"`).
-    pub multiplier: String,
+    pub multiplier: f64,
     /// Call or put.
     pub option_type: OptionType,
     /// Target average price (0.0 when there is no target row).

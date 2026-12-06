@@ -77,7 +77,7 @@ pub fn aggregate_bars(
             first_bar.high,
             first_bar.low,
             first_bar.close,
-            first_bar.volume,
+            first_bar.volume.unwrap_or(0.0),
         );
         tracing::debug!(
             "Bar Time: {bar_time:?}, bar_no: {bar_no:?}, open: {open:?}, high: {high:?}, low: {low:?}, close: {close:?}"
@@ -97,7 +97,7 @@ pub fn aggregate_bars(
             high = f64::max(high, first_bar.high);
             low = f64::min(low, first_bar.low);
             close = first_bar.close;
-            volume += first_bar.volume;
+            volume += first_bar.volume.unwrap_or(0.0);
         }
         tracing::debug!("Has first bar: {has_first_bar:?}");
 

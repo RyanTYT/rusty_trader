@@ -98,7 +98,7 @@ impl StrategyExecutor for Unknown {
                 None,
                 Contract {
                     symbol: Symbol::new("GBP"),
-                    security_type: ibapi::prelude::SecurityType::ForexPair,
+                    security_type: Some(ibapi::prelude::SecurityType::ForexPair),
                     exchange: "IDEALPRO".into(),
                     currency: ibapi::prelude::Currency("USD".to_string()),
                     ..Default::default()

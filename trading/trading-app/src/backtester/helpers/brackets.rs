@@ -18,7 +18,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ibapi::orders::Action;
+use ibapi::orders::{Action, OrderType};
 use ibapi::prelude::Contract;
 
 use crate::backtester::helpers::fill_model::{
@@ -95,6 +95,7 @@ pub struct RestingOrder {
     /// Time-gated close trigger mso (`good_after_time`), if this is the close.
     pub close_mso: Option<i32>,
     /// Close fill price: `true` = (high+low)/2 (mid), `false` = bar close.
+    /// NOTE: deprecated with migration to ibapi v6.1.0
     pub close_is_mid: bool,
     /// Current lifecycle status.
     pub status: RestingStatus,
@@ -178,7 +179,8 @@ pub fn build_resting_orders(
         // → tape-set open pricing on gap-throughs, py pending-limits port);
         // strategies emit plain LMT either way, only the model differs.
         let is_buy = matches!(entry_action, Action::Buy);
-        let entry_model: Box<dyn FillModel> = if parent.order().order_type == "LMT" {
+        let entry_model: Box<dyn FillModel> = if parent.order().order_type == Some(OrderType::Limit)
+        {
             match parent.order().limit_price {
                 Some(lp) if lp > 0.0 => {
                     if optimistic_limits() {
@@ -219,8 +221,16 @@ pub fn build_resting_orders(
             let child = &orders[ci];
             let child_is_buy = matches!(child.order().action, Action::Buy);
             let _ = close_action; // exits are already opposite of entry
-            match child.order().order_type.as_str() {
-                "STP" => {
+            let order = child.order();
+            let order_type = match order.order_type.as_ref() {
+                Some(v) => v,
+                None => {
+                    tracing::error!("child order has no set order type");
+                    continue;
+                }
+            };
+            match order_type {
+                OrderType::Stop => {
                     let stop = child.order().aux_price.unwrap_or(0.0);
                     let model: Box<dyn FillModel> = match child.order().limit_price {
                         // STP with a limit = stop-limit (vp_touch).
@@ -254,7 +264,7 @@ pub fn build_resting_orders(
                         status: RestingStatus::Resting,
                     });
                 }
-                "LMT" => {
+                OrderType::Limit => {
                     let tp = child.order().limit_price.unwrap_or(0.0);
                     if tp > 0.0 {
                         out.push(RestingOrder {
@@ -284,8 +294,7 @@ pub fn build_resting_orders(
                         });
                     }
                 }
-                "MIDPRICE" | "MIDCLOSE" => {
-                    let close_is_mid = child.order().order_type == "MIDCLOSE";
+                OrderType::Midprice => {
                     out.push(RestingOrder {
                         order_id: 0,
                         contract: contract.clone(),
@@ -298,7 +307,7 @@ pub fn build_resting_orders(
                         active: false,
                         fill_model: None, // time-gated — handled by close_mso
                         close_mso: parse_good_after_time_mso(&child.order().good_after_time),
-                        close_is_mid,
+                        close_is_mid: false,
                         status: RestingStatus::Resting,
                     });
                 }
@@ -344,7 +353,7 @@ pub fn resting_from_order(
     };
 
     if order.parent_id == 0 {
-        let fill_model: Box<dyn FillModel> = if order.order_type == "LMT" {
+        let fill_model: Box<dyn FillModel> = if order.order_type == Some(OrderType::Limit) {
             match order.limit_price {
                 Some(lp) if lp > 0.0 => {
                     if optimistic_limits() {
@@ -370,8 +379,16 @@ pub fn resting_from_order(
         });
     }
 
-    match order.order_type.as_str() {
-        "STP" => {
+    let order_type = match order.order_type.as_ref() {
+        Some(v) => v,
+        None => {
+            tracing::error!("Order had no order_type");
+            return None;
+        }
+    };
+
+    match order_type {
+        OrderType::Stop => {
             let stop = order.aux_price.unwrap_or(0.0);
             let model: Box<dyn FillModel> = match order.limit_price {
                 Some(limit) if limit > 0.0 => Box::new(StopLimitFillModel {
@@ -394,7 +411,7 @@ pub fn resting_from_order(
                 ..base
             })
         }
-        "LMT" => {
+        OrderType::Limit => {
             let tp = order.limit_price.unwrap_or(0.0);
             if tp <= 0.0 {
                 return None;
@@ -411,11 +428,11 @@ pub fn resting_from_order(
                 ..base
             })
         }
-        "MIDPRICE" | "MIDCLOSE" => Some(RestingOrder {
+        OrderType::Midprice => Some(RestingOrder {
             role: OrderRole::Exit(CloseReason::MidpointClose),
             active: false,
             close_mso: parse_good_after_time_mso(&order.good_after_time),
-            close_is_mid: order.order_type == "MIDCLOSE",
+            close_is_mid: false,
             ..base
         }),
         _ => None,
