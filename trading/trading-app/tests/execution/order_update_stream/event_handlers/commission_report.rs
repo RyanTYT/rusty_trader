@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use ibapi::orders::CommissionReport;
+use ibapi::orders::CommissionAndFeesReport;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 use sqlx::PgPool;
@@ -28,10 +28,10 @@ async fn staged_fees(pool: &PgPool, execution_id: &str) -> Option<Decimal> {
         .map(|row| row.fees)
 }
 
-fn commission(execution_id: &str, amount: f64) -> CommissionReport {
-    CommissionReport {
+fn commission(execution_id: &str, amount: f64) -> CommissionAndFeesReport {
+    CommissionAndFeesReport {
         execution_id: execution_id.to_string(),
-        commission: amount,
+        commission_and_fees: amount,
         ..Default::default()
     }
 }
