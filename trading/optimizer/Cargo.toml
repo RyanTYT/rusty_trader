@@ -15,7 +15,8 @@ sqlx = { version = "0.8.6", features = ["postgres", "runtime-tokio", "migrate"] 
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
-ibapi = { git = "https://github.com/RyanTYT/rust-ibapi-fork.git", branch = "ibapi-rtyt", default-features = false, features = ["sync"] }
+# Same pin as trading-app: no fork, no second copy of the crate.
+ibapi = { version = "=6.1.0", default-features = false, features = ["sync"] }
 ordered-float = "5.5.0"
 
 [[bin]]
