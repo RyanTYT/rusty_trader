@@ -104,7 +104,7 @@ pub trait PositionsTracker {
     /// Streams account values for `account_id`.
     ///
     /// Ends with an `End` marker; cash balances arrive as `AccountValue` rows
-    /// whose `key` is `"CashBalance"`.
+    /// whose `key` is `"CashBalance"` (10.4x+ prefixes it: `$LEDGER-CashBalance`).
     fn get_account_updates(
         &self,
         account_id: &AccountId,
