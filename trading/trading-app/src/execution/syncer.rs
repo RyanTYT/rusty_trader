@@ -74,6 +74,7 @@ use crate::{
 ///
 /// Build one per account from the active strategy roster; the roster supplies
 /// both the transaction-handler configuration and the contract attribution.
+#[derive(Clone)]
 pub struct SyncerEngine {
     /// Pool handed to the spawned writes.
     pool: PgPool,

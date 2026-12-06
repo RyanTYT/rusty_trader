@@ -106,20 +106,22 @@ async fn run_scenario(db: &TestDb, case: &Value) {
         // Executions first: a fill usually precedes the position snapshot in
         // a session, and a mixed case expects the snapshot to confirm it.
         if let Some((_, _, store)) = &store {
-            engine
-                .sync_executions(
-                    &broker,
+            let sync_engine = engine.clone();
+            let sync_broker = broker.clone();
+            let sync_market = Arc::downgrade(&market);
+            let sync_store = store.clone();
+            tokio::task::spawn_blocking(move || {
+                sync_engine.sync_executions(
+                    &sync_broker,
                     Arc::new(HashMap::new()),
-                    &Arc::downgrade(&market),
+                    &sync_market,
                     Some(SCENARIO_STRATEGY.to_string()),
-                    store.clone(),
+                    sync_store,
                 )
-                .expect("sync executions");
-            if run_open_orders || run_positions {
-                // The handler applies the fill on a spawned task. Let it land
-                // before the position snapshot is reconciled against it.
-                tokio::time::sleep(Duration::from_millis(400)).await;
-            }
+            })
+            .await
+            .expect("execution sync task")
+            .expect("sync executions");
         }
         if run_open_orders {
             engine.sync_open_orders(
