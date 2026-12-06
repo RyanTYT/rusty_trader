@@ -55,6 +55,20 @@ impl CacheAligned<UnsafeCell<AtomicU32>> {
     ) -> Result<u32, u32> {
         unsafe { (*self.0.get()).compare_exchange_weak(current, new, success, failure) }
     }
+    #[inline]
+    pub fn compare_exchange(
+        &self,
+        current: u32,
+        new: u32,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u32, u32> {
+        unsafe { (*self.0.get()).compare_exchange(current, new, success, failure) }
+    }
+    #[inline]
+    pub fn swap(&self, new: u32, o: Ordering) -> u32 {
+        unsafe { (*self.0.get()).swap(new, o) }
+    }
 }
 impl<T> CacheAligned<UnsafeCell<MaybeUninit<T>>> {
     #[inline]
@@ -213,59 +227,70 @@ impl<T, const CAPACITY: usize, const NUM_PRODUCERS: usize>
                 tracing::error!(
                     "Trying to push value with new timestamp into old slot - i.e. slot consumption is too slow - some producer is lagging!"
                 );
-                while let Err(_) = unsafe { &*participation_ptr }.compare_exchange_weak(
-                    participation_val,
-                    0,
-                    std::sync::atomic::Ordering::Release,
-                    std::sync::atomic::Ordering::Relaxed,
-                ) {}
-                participation_val = 0;
             }
-            let mut actual_current_time_val = time_val;
-            while let Err(actual_current_time_val_now) = unsafe { &*time_ptr }
-                .compare_exchange_weak(
-                    actual_current_time_val,
-                    days_from_year_start << 16 | bucket,
-                    std::sync::atomic::Ordering::Release,
-                    std::sync::atomic::Ordering::Relaxed,
-                )
-            {
-                actual_current_time_val = actual_current_time_val_now;
-                if actual_current_time_val_now != actual_current_time_val {
-                    tracing::error!(
-                        "Time value of MpscRingBuffer was updated while trying to update it"
-                    )
+            // Only the thread that wins the era transition may wipe the slot
+            let new_time_val = days_from_year_start << 16 | bucket;
+            match unsafe { &*time_ptr }.compare_exchange(
+                time_val,
+                new_time_val,
+                std::sync::atomic::Ordering::Release,
+                std::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    let stale =
+                        unsafe { &*participation_ptr }.swap(0, std::sync::atomic::Ordering::AcqRel);
+                    if stale != participation_val {
+                        tracing::debug!(
+                            "Participation bits moved while clearing a stale slot: {participation_val:#b} -> {stale:#b}"
+                        );
+                    }
+                    participation_val = 0;
+                }
+                Err(actual) => {
+                    participation_val =
+                        unsafe { &*participation_ptr }.load(std::sync::atomic::Ordering::Acquire);
+                    if actual != new_time_val {
+                        tracing::error!(
+                            "Time value of MpscRingBuffer was updated while trying to update it"
+                        );
+                    }
                 }
             }
         }
 
-        // Update data buffer - returning vec of T's if filled
-        let new_participation_val = participation_val | self.producer_mask;
+        // Write this producer's cell first
+        let data_idx = participation_idx as usize * NUM_PRODUCERS + self.producer_idx;
+        unsafe { (*self.data_buffer.add(data_idx)).write(value) };
+
+        // Publish the bit, recomputing the target on every retry
+        let completed = loop {
+            let merged = participation_val | self.producer_mask;
+            match unsafe { &*participation_ptr }.compare_exchange_weak(
+                participation_val,
+                merged,
+                std::sync::atomic::Ordering::Release,
+                std::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => break merged,
+                Err(current) => participation_val = current,
+            }
+        };
+
         let active_mask = self.buf.active_mask.load(Ordering::Acquire);
-        if new_participation_val & active_mask == active_mask {
+        if completed & active_mask == active_mask {
             let mut data = Vec::with_capacity(NUM_PRODUCERS);
-            // wrapped in Optional ONLY to let compiler know
-            // that value is consumed only at one point in the loop
-            // - thus, unwrap() directly will NEVER panic
-            let mut opt_value = Some(value);
-            // walk only the ACTIVE producers' bits: cells of producers
-            // never named in set_active_producers are never read.
+            // Walk only the ACTIVE producers' bits
             let mut bits = active_mask;
             while bits != 0 {
                 let idx = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                if idx == self.producer_idx {
-                    data.push(opt_value.take().unwrap());
-                    continue;
-                }
-                // let data_idx = (participation_idx as usize * NUM_PRODUCERS + idx) & (CAPACITY - 1);
                 let data_idx = participation_idx as usize * NUM_PRODUCERS + idx;
                 let this_idx_val =
                     unsafe { std::ptr::read((*self.data_buffer.add(data_idx)).as_ptr()) };
                 data.push(this_idx_val);
             }
-            // Update participation_val to 0 after consumption
-            let mut prev_val = participation_val;
+            // Release the slot for the next era.
+            let mut prev_val = completed;
             while let Err(new_prev_val) = unsafe { &*participation_ptr }.compare_exchange_weak(
                 prev_val,
                 0,
@@ -275,23 +300,6 @@ impl<T, const CAPACITY: usize, const NUM_PRODUCERS: usize>
                 prev_val = new_prev_val;
             }
             return Some(data);
-        }
-        let data_idx =
-            // (participation_idx as usize * NUM_PRODUCERS + self.producer_idx) & (CAPACITY - 1);
-            participation_idx as usize * NUM_PRODUCERS + self.producer_idx;
-        unsafe { (*self.data_buffer.add(data_idx)).write(value) };
-
-        // Update participation_val
-        let mut participation_val = participation_val;
-        while let Err(current_participation_value) = unsafe { &*participation_ptr }
-            .compare_exchange_weak(
-                participation_val,
-                new_participation_val,
-                std::sync::atomic::Ordering::Release,
-                std::sync::atomic::Ordering::Relaxed,
-            )
-        {
-            participation_val = current_participation_value | self.producer_mask;
         }
 
         None
