@@ -348,7 +348,7 @@ pub async fn init_app(
             raw_strategy_map.insert(strategy_detail.name.clone(), strategy_detail);
         }
         // The hub must resolve its own fills: the funding conversion legs are
-        // tagged `order_reference = UNALLOCATED`, and without a map entry they
+        // tagged `order_ref = UNALLOCATED`, and without a map entry they
         // fall back to the default strategy's details.
         raw_strategy_map.insert(
             allocator::UNALLOCATED.to_string(),
@@ -435,13 +435,27 @@ pub async fn init_app(
         &consolidator,
         Some(default_strategy.clone()),
     );
-    if let Err(e) = syncer.sync_executions(
-        &master_client,
-        execution_events_producers.clone(),
-        &Arc::downgrade(&consolidator),
-        Some(default_strategy.clone()),
-        backed_up_orders.clone(),
-    ) {
+    // The replay joins each fill write, which parks the thread until the runtime
+    // commits it. Run it off the runtime so that the write task can be polled.
+    let sync_engine = syncer.clone();
+    let sync_client = master_client.clone();
+    let sync_producers = execution_events_producers.clone();
+    let sync_consolidator = Arc::downgrade(&consolidator);
+    let sync_default = Some(default_strategy.clone());
+    let sync_store = backed_up_orders.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || {
+        sync_engine.sync_executions(
+            &sync_client,
+            sync_producers,
+            &sync_consolidator,
+            sync_default,
+            sync_store,
+        )
+    })
+    .await
+    .map_err(|e| format!("execution sync task panicked: {e}"))
+    .and_then(|r| r)
+    {
         tracing::error!("Failed to sync executions before beginning: {e:?}");
     };
     syncer

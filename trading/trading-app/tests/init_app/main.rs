@@ -39,6 +39,9 @@
 //!     `SyncerEngine::new` also takes a `PgPool`, but a lazy pool is
 //!     side-effect free; the blocker is field visibility, not the pool.
 
+#[path = "../common/ibkr.rs"]
+mod ibkr;
+
 mod config;
 mod strategy_parameters;
 
