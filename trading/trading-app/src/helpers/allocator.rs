@@ -63,11 +63,11 @@ macro_rules! on_rt {
 #[derive(Debug, Clone)]
 pub struct FundingSummary {
     /// Total fund value in SGD at the start of the pass.
-    fund_value: f64,
+    pub fund_value: f64,
     /// Target allocation per participating strategy, in SGD.
-    allocations: Vec<(String, f64)>,
+    pub allocations: Vec<(String, f64)>,
     /// Capital left in the unallocated hub.
-    unallocated: f64,
+    pub unallocated: f64,
 }
 
 /// Per-strategy working set for the allocation solve.
@@ -190,7 +190,9 @@ where
     books.push(Book {
         name: UNALLOCATED.to_string(),
         fund: StrategyFund::default(),
-        equity: 0.0,
+        equity: consolidator
+            .get_strategy_sgd_value(UNALLOCATED)
+            .unwrap_or(0.0),
         cash: BTreeMap::new(),
         exists: true,
         participating: false,
@@ -327,7 +329,10 @@ where
     // capital), so any CASH row they hold is bookkeeping residue: sweep
     // every row, signed as-is, into the hub so no book is left holding a
     // cross-currency net (e.g. +SGD / −USD) it can never spend.
-    for book in books.iter().filter(|b| b.participating && b.fund.weight <= EPS) {
+    for book in books
+        .iter()
+        .filter(|b| b.participating && b.fund.weight <= EPS)
+    {
         for (ccy, qty) in &book.cash {
             if qty.abs() <= EPS {
                 continue;
