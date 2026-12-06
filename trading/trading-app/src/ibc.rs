@@ -1,7 +1,7 @@
 //! IB Gateway lifecycle via IBC (IBController), inside the Linux container.
 //!
 //! One gateway is started per supervised run. Startup spawns
-//! `/IBCLinux-3.21.2/scripts/ibcstart.sh` in paper mode with the container's
+//! `/IBCLinux-3.24.2/scripts/ibcstart.sh` in paper mode with the container's
 //! hard-coded paths, watches its stdout/stderr for `"Login has completed"`
 //! (success) or `"IBC returned exit status"` (failure) within `120 s`, then
 //! proves the API port answers a real handshake. Shutdown sends `STOP` /
@@ -76,13 +76,13 @@ impl IBGateway {
         let success_pattern = "Login has completed";
         let failure_pattern = "IBC returned exit status";
 
-        let mut child = Command::new("/IBCLinux-3.21.2/scripts/ibcstart.sh")
-            .arg("1030")
+        let mut child = Command::new("/IBCLinux-3.24.2/scripts/ibcstart.sh")
+            .arg("1050")
             .arg("--gateway")
             .arg("--tws-path=/home/tws")
             .arg("--tws-settings-path=/home/tws")
-            .arg("--ibc-path=/IBCLinux-3.21.2")
-            .arg("--ibc-ini=/IBCLinux-3.21.2/config.ini")
+            .arg("--ibc-path=/IBCLinux-3.24.2")
+            .arg("--ibc-ini=/IBCLinux-3.24.2/config.ini")
             .arg("--user=")
             .arg("--pw=")
             .arg("--fix-user=")
