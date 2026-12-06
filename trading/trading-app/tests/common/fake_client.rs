@@ -23,8 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use ibapi::Error;
 use ibapi::accounts::{
-    AccountUpdate, AccountValue, PositionMulti, PositionUpdateMulti,
-    types::{AccountId, ModelCode},
+    AccountId, AccountUpdate, AccountValue, ModelCode, PositionMulti, PositionUpdateMulti,
 };
 use ibapi::contracts::{Contract, ContractDetails, SecurityType};
 use ibapi::market_data::{historical::Bar as HistoricalBar, realtime::Bar};
@@ -293,7 +292,7 @@ impl FakeClient {
 
 impl PriceSource for FakeClient {
     fn get_current_price(&self, contract: Contract, _vwap: bool) -> Result<f64, String> {
-        if contract.security_type == SecurityType::ForexPair {
+        if contract.security_type == Some(SecurityType::ForexPair) {
             let base = contract.symbol.to_string();
             let quote = contract.currency.to_string();
             let fx = self.state.fx.lock().unwrap();
@@ -470,7 +469,7 @@ fn stream_error(value: &Value) -> Option<Error> {
     value
         .get("error")
         .and_then(Value::as_str)
-        .map(|message| Error::Simple(message.to_string()))
+        .map(|message| Error::InvalidArgument(message.to_string()))
 }
 
 /// Seeds a client from the scenario JSON shape the execution tests already use:
@@ -524,7 +523,7 @@ impl FromJson for FakeClient {
                 .positions
                 .lock()
                 .unwrap()
-                .push(Ok(PositionUpdateMulti::PositionEnd));
+                .push(Ok(PositionUpdateMulti::End));
         }
 
         if streams.get("open_orders").is_some() {
@@ -537,7 +536,7 @@ impl FromJson for FakeClient {
                 let contract = Contract::from_json(o)
                     .map_err(|e| e.prefix(format!("open_orders[{index}]")))?;
                 let mut order = market_order(Action::Buy, f(o, "qty"));
-                order.perm_id = i(o, "perm_id") as i32;
+                order.perm_id = i(o, "perm_id") as i64;
                 order.order_id = i(o, "order_id") as i32;
                 order.order_ref = opt_s(o, "reference").unwrap_or_default();
 
@@ -545,8 +544,7 @@ impl FromJson for FakeClient {
                 // "order", "status", or the default "both".
                 let emit = opt_s(o, "emit").unwrap_or_else(|| "both".to_string());
                 if emit != "status" {
-                    events.push(Ok(Orders::OrderData(OrderData {
-                        order_id: order.order_id,
+                    events.push(Ok(Orders::OpenOrder(OrderData {
                         contract: contract.clone(),
                         order: order.clone(),
                         order_state: Default::default(),
@@ -556,7 +554,9 @@ impl FromJson for FakeClient {
                     let filled = o.get("filled").and_then(Value::as_f64).unwrap_or(0.0);
                     events.push(Ok(Orders::OrderStatus(OrderStatus {
                         order_id: order.order_id,
-                        status: opt_s(o, "status").unwrap_or_else(|| "Submitted".to_string()),
+                        status: crate::common::status_kind(
+                            &opt_s(o, "status").unwrap_or_else(|| "Submitted".to_string()),
+                        ),
                         filled,
                         remaining: f(o, "qty") - filled,
                         perm_id: order.perm_id,

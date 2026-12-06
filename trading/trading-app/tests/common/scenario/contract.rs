@@ -11,7 +11,11 @@
 //! use: exchange `SMART` (or `IDEALPRO` for FX), currency `USD`, primary
 //! exchange empty, option multiplier `100`, call when the right is omitted.
 
-use ibapi::contracts::{Contract, Currency, Exchange, SecurityType, Symbol};
+use std::str::FromStr;
+
+use ibapi::contracts::{
+    Contract, Currency, Exchange, ExpirationDate, OptionRight, SecurityType, Symbol,
+};
 use serde_json::Value;
 
 use super::traits::{FromJson, JsonError, array, number, opt_string, string};
@@ -40,22 +44,27 @@ impl FromJson for Contract {
                 let nested = value.get("option");
                 let option = nested.unwrap_or(value);
                 let prefix = if nested.is_some() { "option" } else { "" };
-                let expiry = string(option, "expiry").map_err(|e| e.prefix(prefix))?;
+                let expiry = ExpirationDate::from_str(
+                    &(string(option, "expiry").map_err(|e| e.prefix(prefix))?),
+                )
+                .expect("Failed to convert expiry to ExpirationDate");
                 let strike = number(option, "strike").map_err(|e| e.prefix(prefix))?;
-                let multiplier =
-                    opt_string(option, "multiplier").unwrap_or_else(|| "100".to_string());
+                let multiplier: f64 = opt_string(option, "multiplier")
+                    .unwrap_or_else(|| "100".to_string())
+                    .parse()
+                    .expect("Expected multiplier of contract to be f64 parseable");
                 let right = option_right(option).map_err(|e| e.prefix(prefix))?;
 
-                let mut contract = Contract::option(&symbol, &expiry, strike, right);
+                let mut contract = Contract::option(&symbol, expiry, strike, right);
                 contract.exchange = Exchange::from(exchange);
                 contract.primary_exchange = Exchange::from(primary_exchange);
                 contract.currency = Currency::from(currency);
-                contract.multiplier = multiplier;
+                contract.multiplier = Some(multiplier);
                 Ok(contract)
             }
             other => Ok(Contract {
                 symbol: Symbol::new(symbol),
-                security_type: other,
+                security_type: Some(other),
                 exchange: Exchange::from(exchange),
                 currency: Currency::from(currency),
                 ..Default::default()
@@ -78,10 +87,10 @@ fn parse_security_type(raw: &str) -> Result<SecurityType, JsonError> {
         "ForexPair" => Ok(SecurityType::ForexPair),
         "Future" => Ok(SecurityType::Future),
         "CFD" => Ok(SecurityType::CFD),
-        // `SecurityType` has no `Cash` variant; ibapi carries it as `Other`.
-        // `AssetType::from_str` maps it (and every other exotic type) to
+        // `SecurityType` has no `Cash` variant; ibapi carries it as `Unknown`.
+        // `AssetType::from_ibkr` maps it (and every other exotic type) to
         // `Unknown`, which the execution handler rejects.
-        "Cash" => Ok(SecurityType::Other("CASH".to_string())),
+        "Cash" => Ok(SecurityType::Unknown("CASH".to_string())),
         // `Index` is the canonical supported-but-not-traded security type; it
         // also maps to `AssetType::Unknown`.
         "Index" => Ok(SecurityType::Index),
@@ -94,13 +103,13 @@ fn parse_security_type(raw: &str) -> Result<SecurityType, JsonError> {
 
 /// `option_type` accepts `Call`/`C` and `Put`/`P`; the first character is
 /// matched case-insensitively, and an omitted right means a call.
-fn option_right(option: &Value) -> Result<&'static str, JsonError> {
+fn option_right(option: &Value) -> Result<OptionRight, JsonError> {
     let Some(raw) = opt_string(option, "option_type") else {
-        return Ok("C");
+        return Ok(OptionRight::Call);
     };
     match raw.chars().next().map(|c| c.to_ascii_uppercase()) {
-        Some('C') => Ok("C"),
-        Some('P') => Ok("P"),
+        Some('C') => Ok(OptionRight::Call),
+        Some('P') => Ok(OptionRight::Put),
         _ => Err(JsonError::new(
             "option_type",
             format!("unknown option_type `{raw}`"),
