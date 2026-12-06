@@ -576,7 +576,12 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
     for account_update in client.get_account_updates(&AccountId(account)) {
         match account_update {
             Ok(ibapi::prelude::AccountUpdate::AccountValue(account_value)) => {
-                if account_value.key == "CashBalance" {
+                // 10.4x+ tags ledger values as `$LEDGER-CashBalance`; older gateways send the bare tag.
+                let key = account_value
+                    .key
+                    .strip_prefix("$LEDGER-")
+                    .unwrap_or(&account_value.key);
+                if key == "CashBalance" {
                     let currency = if account_value.currency == "BASE" {
                         "SGD".to_string()
                     } else {
