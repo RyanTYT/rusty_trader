@@ -34,27 +34,25 @@ RUN apt-get update \
 # ── IB Gateway (offline install; IBC requires a non-auto-updating install) ──
 # `-dir` is resolved by the install4j installer relative to the SCRIPT'S own
 # location, not the working directory, so it must be absolute -- otherwise a
-# copy in /tmp silently installs to /tmp/ibgateway/1030.
+# copy in /tmp silently installs to /tmp/ibgateway/1050.
 COPY infra/ib-gateway/ibgateway-stable-standalone-linux-x64.sh /home/tws/ibgw.sh
 RUN chmod +x /home/tws/ibgw.sh \
- && /home/tws/ibgw.sh -q -dir /home/tws/ibgateway/1030/ \
+ && /home/tws/ibgw.sh -q -dir /home/tws/ibgateway/1050/ \
  && rm -f /home/tws/ibgw.sh \
- && test -d /home/tws/ibgateway/1030/jars \
- && ls /home/tws/ibgateway/1030 | head \
- && echo "IB Gateway installed to /home/tws/ibgateway/1030"
+ && test -d /home/tws/ibgateway/1050/jars \
+ && ls /home/tws/ibgateway/1050 | head \
+ && echo "IB Gateway installed to /home/tws/ibgateway/1050"
 
 # ── IBC ──────────────────────────────────────────────────────────────────────
 # Same IBC build + config the trading-app images use, so credentials and IBC
 # settings stay in one place.
-COPY infra/ib-gateway/IBCLinux-3.21.2.zip /IBCLinux-3.21.2.zip
-RUN unzip /IBCLinux-3.21.2.zip -d /IBCLinux-3.21.2/ \
- && rm -f /IBCLinux-3.21.2.zip \
- && chmod -u+x -R /IBCLinux-3.21.2/
+COPY infra/ib-gateway/IBCLinux-3.24.2.zip /IBCLinux-3.24.2.zip
+RUN unzip /IBCLinux-3.24.2.zip -d /IBCLinux-3.24.2/ \
+ && rm -f /IBCLinux-3.24.2.zip \
+ && chmod -u+x -R /IBCLinux-3.24.2/
 
-COPY infra/ib-gateway/IBCMacos-3.20.0/config.ini /IBCLinux-3.21.2/config.ini
-COPY infra/ib-gateway/IBCMacos-3.20.0/scripts/ibcstart.sh \
-     /IBCLinux-3.21.2/scripts/ibcstart.sh
-RUN chmod -u+x -R /IBCLinux-3.21.2/
+COPY infra/ib-gateway/IBCMacos-3.20.0/config.ini /IBCLinux-3.24.2/config.ini
+RUN chmod -u+x -R /IBCLinux-3.24.2/
 
 # ── puller ───────────────────────────────────────────────────────────────────
 RUN pip install --no-cache-dir ib_async pandas pyarrow duckdb
@@ -89,7 +87,7 @@ ENV TZ=US/Eastern \
     GATEWAY_PORT=4002 \
     IBC_COMMAND_PORT=7462 \
     GATEWAY_STARTUP_TIMEOUT=300 \
-    GATEWAY_VERSION=1030
+    GATEWAY_VERSION=1050
 
 # NOTE: config.ini ships with TradingMode=live and live credentials. The
 # entrypoint forces `--mode=paper`, and RUN_COMMAND defaults to a --dry-run so

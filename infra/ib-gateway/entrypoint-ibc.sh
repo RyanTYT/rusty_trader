@@ -11,7 +11,7 @@ set -uo pipefail
 
 XVFB_DISPLAY="${XVFB_DISPLAY:-:99}"
 XVFB_RES="${XVFB_RES:-1920x1080x24}"
-GATEWAY_VERSION="${GATEWAY_VERSION:-1030}"
+GATEWAY_VERSION="${GATEWAY_VERSION:-1050}"
 GATEWAY_PORT="${GATEWAY_PORT:-4002}"
 IBC_COMMAND_PORT="${IBC_COMMAND_PORT:-7462}"
 STARTUP_TIMEOUT="${GATEWAY_STARTUP_TIMEOUT:-300}"
@@ -24,7 +24,7 @@ log() { echo "[entrypoint-ibc] $*"; }
 # ibcstart.sh --mode=paper overrides the ini. If that flag is ever dropped the
 # container would log into the LIVE account with live credentials, so refuse to
 # start rather than discover it downstream.
-CONFIG_MODE="$(grep -iE '^[[:space:]]*TradingMode=' /IBCLinux-3.21.2/config.ini \
+CONFIG_MODE="$(grep -iE '^[[:space:]]*TradingMode=' /IBCLinux-3.24.2/config.ini \
                | tail -1 | cut -d= -f2- | tr -d '[:space:]')"
 log "config.ini TradingMode=${CONFIG_MODE:-<unset>} -- forcing paper via --mode=paper"
 
@@ -85,6 +85,10 @@ resolve_java() {
     if [[ -x "$cand/bin/java" ]]; then echo "$cand/bin"; return 0; fi
     if [[ -x "$cand/java" ]]; then echo "$cand"; return 0; fi
   done
+  # Gateway 10.50 ships its JRE inside the install tree (Java 25); older
+  # install4j builds unpacked it to /usr/local/i4j_jres.
+  cand="$TWS_PATH/ibgateway/$GATEWAY_VERSION/jre/bin"
+  if [[ -x "$cand/java" ]]; then echo "$cand"; return 0; fi
   cand="$(find /usr/local/i4j_jres -maxdepth 3 -type d -name bin 2>/dev/null | head -1)"
   if [[ -n "$cand" && -x "$cand/java" ]]; then echo "$cand"; return 0; fi
   if command -v java >/dev/null 2>&1; then
@@ -102,12 +106,12 @@ fi
 
 # ── IBC ─────────────────────────────────────────────────────────────────────
 log "launching IBC (gateway $GATEWAY_VERSION, paper)"
-/IBCLinux-3.21.2/scripts/ibcstart.sh "$GATEWAY_VERSION" \
+/IBCLinux-3.24.2/scripts/ibcstart.sh "$GATEWAY_VERSION" \
   --gateway \
   --tws-path="$TWS_PATH" \
   --tws-settings-path="$TWS_PATH" \
-  --ibc-path=/IBCLinux-3.21.2 \
-  --ibc-ini=/IBCLinux-3.21.2/config.ini \
+  --ibc-path=/IBCLinux-3.24.2 \
+  --ibc-ini=/IBCLinux-3.24.2/config.ini \
   --user= --pw= --fix-user= --fix-pw= --java-path="${JAVA_PATH:-}" \
   --mode=paper \
   --on2fatimeout=restart \
