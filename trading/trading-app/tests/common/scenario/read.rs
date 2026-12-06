@@ -115,7 +115,7 @@ pub async fn open_orders(pool: &PgPool) -> Value {
         .map(|r| {
             json!({
                 "asset": "stock",
-                "order_perm_id": r.get::<i32, _>("order_perm_id"),
+                "order_perm_id": r.get::<i64, _>("order_perm_id"),
                 "order_id": r.get::<i32, _>("order_id"),
                 "strategy": r.get::<String, _>("strategy"),
                 "stock": r.get::<String, _>("stock"),
@@ -131,7 +131,7 @@ pub async fn open_orders(pool: &PgPool) -> Value {
     out.extend(option.iter().map(|r| {
         json!({
             "asset": "option",
-            "order_perm_id": r.get::<i32, _>("order_perm_id"),
+            "order_perm_id": r.get::<i64, _>("order_perm_id"),
             "order_id": r.get::<i32, _>("order_id"),
             "strategy": r.get::<String, _>("strategy"),
             "stock": r.get::<String, _>("stock"),
@@ -179,7 +179,7 @@ pub async fn transactions(pool: &PgPool) -> Value {
                 "stock": r.get::<String, _>("stock"),
                 "primary_exchange": r.get::<String, _>("primary_exchange"),
                 "currency": r.get::<String, _>("currency"),
-                "order_perm_id": r.get::<i32, _>("order_perm_id"),
+                "order_perm_id": r.get::<i64, _>("order_perm_id"),
                 "time": time(r.get::<Option<DateTime<Utc>>, _>("time")),
                 "price": r.get::<f64, _>("price"),
                 "quantity": r.get::<f64, _>("quantity"),
@@ -199,7 +199,7 @@ pub async fn transactions(pool: &PgPool) -> Value {
             "strike": r.get::<f64, _>("strike"),
             "multiplier": r.get::<String, _>("multiplier"),
             "option_type": r.get::<OptionType, _>("option_type").to_string(),
-            "order_perm_id": r.get::<i32, _>("order_perm_id"),
+            "order_perm_id": r.get::<i64, _>("order_perm_id"),
             "time": time(r.get::<Option<DateTime<Utc>>, _>("time")),
             "price": r.get::<f64, _>("price"),
             "quantity": r.get::<f64, _>("quantity"),

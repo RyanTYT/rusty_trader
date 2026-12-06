@@ -9,27 +9,32 @@
 
 pub mod fake_client;
 pub mod fake_scheduler;
+pub mod ibkr;
 pub mod scenario;
+// Every test binary includes this whole module; not every binary uses
+// every fixture helper.
+#[allow(unused_imports)]
+pub use ibkr::{details, expiration_date, expiry, expiry_text, status_kind};
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 #[cfg(feature = "backtest")]
 use std::sync::Arc;
 use tokio::sync::{Mutex, MutexGuard};
 
 #[cfg(feature = "backtest")]
+use trading_app::backtester::client::BacktestClient;
+#[cfg(feature = "backtest")]
 use trading_app::backtester::client::accounts::Accounts;
 #[cfg(feature = "backtest")]
 use trading_app::backtester::client::dataset::HistoricalData;
 #[cfg(feature = "backtest")]
-use trading_app::backtester::client::BacktestClient;
-#[cfg(feature = "backtest")]
 use trading_app::backtester::config::BacktestConfig;
 #[cfg(feature = "backtest")]
-use trading_app::backtester::session::{install, ReplaySession, SessionGuard};
+use trading_app::backtester::session::{ReplaySession, SessionGuard, install};
 use trading_app::database::db::{DbConn, DbDirect, DbTxn, Exec};
 
 /// Serializes tests that build the process-wide order-update controller.

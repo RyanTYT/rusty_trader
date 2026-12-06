@@ -36,7 +36,7 @@ impl FromJson for TargetPositionsQtyDiff {
                     currency,
                     expiry: string(value, "expiry")?,
                     strike: number(value, "strike")?,
-                    multiplier: string(value, "multiplier")?,
+                    multiplier: number(value, "multiplier")?,
                     option_type: option_type(value)?,
                     avg_price,
                     qty_diff,

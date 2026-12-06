@@ -8,7 +8,7 @@
 //! always spell the side out).
 
 use ibapi::contracts::Contract;
-use ibapi::orders::{CommissionReport, Execution, ExecutionData};
+use ibapi::orders::{CommissionAndFeesReport, Execution, ExecutionData};
 use serde_json::Value;
 
 use super::traits::{FromJson, JsonError, integer, number, opt_integer, opt_string, string};
@@ -34,26 +34,38 @@ impl FromJson for ExecutionData {
             contract,
             execution: Execution {
                 order_id: integer(value, "order_id")? as i32,
-                perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i32,
+                perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i64,
                 execution_id: string(value, "id")?,
                 time: opt_string(value, "time").unwrap_or_else(|| EXECUTION_TIME.to_string()),
                 shares,
                 price,
                 cumulative_quantity,
                 average_price: price,
-                order_reference: opt_string(value, "reference").unwrap_or_default(),
-                side: opt_string(value, "side").unwrap_or_default(),
+                order_ref: opt_string(value, "reference").unwrap_or_default(),
+                side: match opt_string(value, "side").unwrap_or_default().as_str() {
+                    "BOT" => ibapi::orders::ExecutionSide::Bought,
+                    "SLD" => ibapi::orders::ExecutionSide::Sold,
+                    _ => panic!("Invalid JSON for ExecutionSide: not 'BOT' or 'SLD'"),
+                },
                 ..Default::default()
             },
         })
     }
 }
 
-impl FromJson for CommissionReport {
+impl FromJson for CommissionAndFeesReport {
     fn from_json(value: &Value) -> Result<Self, JsonError> {
-        Ok(CommissionReport {
+        // The 6.x report calls it `commission_and_fees`; older fixtures (and
+        // the wire's own wording) say `fees`.
+        let amount = value
+            .get("commission_and_fees")
+            .or_else(|| value.get("fees"))
+            .ok_or_else(|| JsonError::missing("commission_and_fees"))?;
+        Ok(CommissionAndFeesReport {
             execution_id: string(value, "execution_id")?,
-            commission: number(value, "fees")?,
+            commission_and_fees: amount
+                .as_f64()
+                .ok_or_else(|| JsonError::expected("commission_and_fees", "number"))?,
             ..Default::default()
         })
     }

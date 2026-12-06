@@ -81,7 +81,7 @@ impl FromJson for StrategyFullKeys {
 impl FromJson for OpenStockOrdersFullKeys {
     fn from_json(value: &Value) -> Result<Self, JsonError> {
         Ok(OpenStockOrdersFullKeys {
-            order_perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i32,
+            order_perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i64,
             order_id: opt_integer(value, "order_id").unwrap_or(0) as i32,
             strategy: strategy(value),
             stock: opt_string(value, "stock").unwrap_or_else(|| "AAPL".to_string()),
@@ -108,7 +108,7 @@ impl FromJson for OpenStockOrdersFullKeys {
 impl FromJson for OpenOptionOrdersFullKeys {
     fn from_json(value: &Value) -> Result<Self, JsonError> {
         Ok(OpenOptionOrdersFullKeys {
-            order_perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i32,
+            order_perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i64,
             order_id: opt_integer(value, "order_id").unwrap_or(0) as i32,
             strategy: strategy(value),
             stock: opt_string(value, "stock").unwrap_or_else(|| "AAPL".to_string()),
@@ -119,7 +119,10 @@ impl FromJson for OpenOptionOrdersFullKeys {
             parent_order_id: opt_integer(value, "parent_order_id").unwrap_or(0) as i32,
             expiry: string(value, "expiry")?,
             strike: number(value, "strike")?,
-            multiplier: opt_string(value, "multiplier").unwrap_or_else(|| "100".to_string()),
+            multiplier: opt_string(value, "multiplier")
+                .unwrap_or_else(|| "100".to_string())
+                .parse()
+                .expect("Failed to parse multiplier as f64"),
             option_type: option_type(value)?,
             executions: value
                 .get("executions")
@@ -172,7 +175,10 @@ impl FromJson for CurrentOptionPositionsFullKeys {
             strategy: strategy(value),
             expiry: string(value, "expiry")?,
             strike: number(value, "strike")?,
-            multiplier: opt_string(value, "multiplier").unwrap_or_else(|| "100".to_string()),
+            multiplier: opt_string(value, "multiplier")
+                .unwrap_or_else(|| "100".to_string())
+                .parse()
+                .expect("Failed to parse multiplier as f64"),
             option_type: option_type(value)?,
             quantity: quantity(value)?,
             avg_price: avg_price(value)?,
@@ -203,7 +209,10 @@ impl FromJson for TargetOptionPositionsFullKeys {
             currency: opt_string(value, "currency").unwrap_or_else(|| "USD".to_string()),
             expiry: string(value, "expiry")?,
             strike: number(value, "strike")?,
-            multiplier: opt_string(value, "multiplier").unwrap_or_else(|| "100".to_string()),
+            multiplier: opt_string(value, "multiplier")
+                .unwrap_or_else(|| "100".to_string())
+                .parse()
+                .expect("Failed to parse multiplier as f64"),
             option_type: option_type(value)?,
             avg_price: avg_price(value)?,
             quantity: quantity(value)?,

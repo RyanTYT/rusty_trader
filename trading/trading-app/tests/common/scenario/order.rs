@@ -6,8 +6,10 @@
 //! [`super::plan`] uses the full serialized order.
 
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use ibapi::contracts::Contract;
+use ibapi::orders::OrderStatusKind;
 use ibapi::orders::{
     Action, Order, OrderStatus,
     order_builder::{limit_order, market_order},
@@ -52,7 +54,7 @@ impl FromJson for Order {
         };
 
         order.order_ref = opt_string(value, "order_ref").unwrap_or_default();
-        order.perm_id = opt_integer(value, "perm_id").unwrap_or(0) as i32;
+        order.perm_id = opt_integer(value, "perm_id").unwrap_or(0) as i64;
         order.order_id = opt_integer(value, "order_id").unwrap_or(0) as i32;
         order.parent_id = opt_integer(value, "parent_id").unwrap_or(0) as i32;
         order.transmit = opt_boolean(value, "transmit").unwrap_or(true);
@@ -64,8 +66,13 @@ impl FromJson for OrderStatus {
     fn from_json(value: &Value) -> Result<Self, JsonError> {
         Ok(OrderStatus {
             order_id: integer(value, "order_id")? as i32,
-            perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i32,
-            status: opt_string(value, "status").unwrap_or_else(|| "Submitted".to_string()),
+            perm_id: opt_integer(value, "perm_id").unwrap_or(0) as i64,
+            status: OrderStatusKind::from_str(
+                opt_string(value, "status")
+                    .unwrap_or_else(|| "Submitted".to_string())
+                    .as_str(),
+            )
+            .expect("Failed to parse status from OrderStatus in FromJson"),
             filled: value.get("filled").and_then(Value::as_f64).unwrap_or(0.0),
             remaining: value
                 .get("remaining")
@@ -98,11 +105,7 @@ impl ToJson for OrderIBKR {
             "order_ref": order.order_ref,
             "parent_id": order.parent_id,
             "transmit": order.transmit,
-            "order_type": match order.order_type.as_str() {
-                "MKT" => "Market".to_string(),
-                "LMT" => "Limit".to_string(),
-                other => other.to_string(),
-            },
+            "order_type": order.order_type.as_ref().expect("OrderIBKR had empty order_type").as_str(),
             "limit_price": order.limit_price,
         })
     }
