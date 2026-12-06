@@ -73,7 +73,7 @@ Routing:
 | `OrderStatus::PendingCancel / Cancelled / Inactive / ApiCancelled` | `order_status::cancelled` (delete both tables) |
 | `OpenOrder::Submitted / PreSubmitted` | `open_order::submitted` (replace optimistic row) |
 | `ExecutionData` | `execution::on_execution_update` |
-| `CommissionReport` | `commission_report::on_commission_update` |
+| `CommissionAndFeesReport` | `commission_report::on_commission_update` |
 
 `open_order::submitted` validates the contract through `ContractBroker`, then in
 one transaction deletes `(-1, order_id)` and inserts the acknowledged row. It is
