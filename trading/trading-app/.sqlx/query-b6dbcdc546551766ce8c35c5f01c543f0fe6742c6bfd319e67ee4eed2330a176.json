@@ -41,7 +41,7 @@
       {
         "ordinal": 7,
         "name": "multiplier!",
-        "type_info": "Varchar"
+        "type_info": "Float8"
       },
       {
         "ordinal": 8,
@@ -61,7 +61,7 @@
       {
         "ordinal": 9,
         "name": "order_perm_id!",
-        "type_info": "Int4"
+        "type_info": "Int8"
       },
       {
         "ordinal": 10,
@@ -91,7 +91,7 @@
         "Text",
         "Text",
         "Float8",
-        "Text",
+        "Float8",
         {
           "Custom": {
             "name": "option_type",
