@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use ibapi::orders::{CommissionReport, ExecutionData};
+use ibapi::orders::{CommissionAndFeesReport, ExecutionData};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -116,7 +116,7 @@ async fn run_scenario(case: &Value) -> Result<(), String> {
                 }
             }
             Some("commission") => {
-                let report = CommissionReport::from_json(event)
+                let report = CommissionAndFeesReport::from_json(event)
                     .map_err(|e| e.prefix(format!("events[{index}]")).to_string())?;
                 on_commission_update(db.pool.clone(), &report)?;
             }
@@ -237,6 +237,7 @@ async fn run_scenario_execution(
         details,
         STRATEGY,
         tokio::runtime::Handle::current(),
+        false,
         weak_router,
         store.clone(),
     )
@@ -436,9 +437,9 @@ async fn run_concurrent_pairs(stagger_arrival: bool) {
             "side": "BOT",
         }))
         .expect("execution fixture");
-        let report = CommissionReport::from_json(&json!({
+        let report = CommissionAndFeesReport::from_json(&json!({
             "execution_id": execution_id,
-            "fees": COMMISSION,
+            "commission_and_fees": COMMISSION,
         }))
         .expect("commission fixture");
 
@@ -461,6 +462,7 @@ async fn run_concurrent_pairs(stagger_arrival: bool) {
                     &details,
                     STRATEGY,
                     tokio::runtime::Handle::current(),
+                    false,
                     &Arc::downgrade(&router),
                     store.clone(),
                 )

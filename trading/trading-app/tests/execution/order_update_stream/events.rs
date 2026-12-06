@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use ibapi::contracts::Contract;
-use ibapi::messages::Notice;
 use ibapi::orders::{
-    Action, CommissionReport, ExecutionData, Order, OrderData, OrderState, OrderStatus, OrderUpdate,
+    Action, CommissionAndFeesReport, ExecutionData, Order, OrderData, OrderState, OrderStatus,
+    OrderType, OrderUpdate,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
@@ -123,35 +123,34 @@ fn contract() -> Contract {
     Contract::stock("AAPL").build()
 }
 
-fn broker_order(order_id: i32, perm_id: i32, quantity: f64, strategy: &str) -> Order {
+fn broker_order(order_id: i32, perm_id: i64, quantity: f64, strategy: &str) -> Order {
     Order {
         order_id,
         perm_id,
         action: Action::Buy,
         total_quantity: quantity,
-        order_type: "MKT".to_string(),
+        order_type: Some(OrderType::Market),
         order_ref: strategy.to_string(),
         ..Default::default()
     }
 }
 
-fn open_order(order_id: i32, perm_id: i32, quantity: f64, strategy: &str) -> OrderUpdate {
+fn open_order(order_id: i32, perm_id: i64, quantity: f64, strategy: &str) -> OrderUpdate {
     OrderUpdate::OpenOrder(OrderData {
-        order_id,
         contract: contract(),
         order: broker_order(order_id, perm_id, quantity, strategy),
         order_state: OrderState {
-            status: "Submitted".to_string(),
+            status: crate::common::status_kind("Submitted"),
             ..Default::default()
         },
     })
 }
 
-fn status(order_id: i32, perm_id: i32, state: &str, filled: f64, remaining: f64) -> OrderUpdate {
+fn status(order_id: i32, perm_id: i64, state: &str, filled: f64, remaining: f64) -> OrderUpdate {
     OrderUpdate::OrderStatus(OrderStatus {
         order_id,
         perm_id,
-        status: state.to_string(),
+        status: crate::common::status_kind(state),
         filled,
         remaining,
         ..Default::default()
@@ -179,9 +178,9 @@ fn execution(
 }
 
 fn commission(execution_id: &str, amount: f64) -> OrderUpdate {
-    OrderUpdate::CommissionReport(CommissionReport {
+    OrderUpdate::CommissionAndFeesReport(CommissionAndFeesReport {
         execution_id: execution_id.to_string(),
-        commission: amount,
+        commission_and_fees: amount,
         ..Default::default()
     })
 }
@@ -336,23 +335,27 @@ async fn commission_report_is_applied_to_the_settled_fill() {
     rig.stop().await;
 }
 
+/// A failed poll is a transport event, not an order event: the controller
+/// retries and writes nothing. (Notices no longer travel through the
+/// controller at all — `OrderFeed` logs them and yields `None`.)
 #[tokio::test]
-async fn message_updates_write_nothing() {
+async fn stream_errors_write_nothing() {
     let _guard = crate::common::CONTROLLER.lock().await;
     let mut rig = Rig::new("t_message").await;
 
-    rig.push(OrderUpdate::Message(Notice {
-        code: 2104,
-        message: "Market data farm connection is OK".to_string(),
-        error_time: None,
-    }));
+    rig.client
+        .push_order_update(Err(ibapi::Error::InvalidArgument(
+            "Market data farm connection is OK".to_string(),
+        )));
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let position_key =
-        match CurrentPositionsPrimaryKeys::from_strat_and_contract(&rig.strategy, &contract()) {
-            CurrentPositionsPrimaryKeys::Stock(key) => key,
-            CurrentPositionsPrimaryKeys::Options(_) => panic!("AAPL is not an option"),
-        };
+    let position_key = match CurrentPositionsPrimaryKeys::from_strat_and_contract(
+        &crate::common::details(&rig.strategy),
+        &contract(),
+    ) {
+        CurrentPositionsPrimaryKeys::Stock(key) => key,
+        CurrentPositionsPrimaryKeys::Options(_) => panic!("AAPL is not an option"),
+    };
     let mut db = DbDirect::connect(&rig.db.pool);
     let positions = db
         .current_stock_positions()

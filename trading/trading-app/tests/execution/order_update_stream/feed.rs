@@ -35,7 +35,7 @@ use crate::support::open_store;
 const STRATEGY: &str = "manual";
 const STRATEGY_B: &str = "manual_b";
 const ORDER_ID: i32 = 51;
-const PERM_ID: i32 = 5101;
+const PERM_ID: i64 = 5101;
 
 #[tokio::test]
 async fn feed_dispatch_applies_the_execution() {
@@ -53,11 +53,13 @@ async fn feed_dispatch_applies_the_execution() {
     let mut controller = controller(&db, &client, store, STRATEGY);
 
     let transaction_key = TransactionsPrimaryKeys::from(&execution);
-    let position_key =
-        match CurrentPositionsPrimaryKeys::from_strat_and_contract(STRATEGY, &contract("AAPL")) {
-            CurrentPositionsPrimaryKeys::Stock(key) => key,
-            CurrentPositionsPrimaryKeys::Options(_) => panic!("AAPL is not an option"),
-        };
+    let position_key = match CurrentPositionsPrimaryKeys::from_strat_and_contract(
+        &crate::common::details(STRATEGY),
+        &contract("AAPL"),
+    ) {
+        CurrentPositionsPrimaryKeys::Stock(key) => key,
+        CurrentPositionsPrimaryKeys::Options(_) => panic!("AAPL is not an option"),
+    };
 
     let mut transaction = None;
     for _ in 0..100 {
@@ -111,7 +113,7 @@ async fn partial_fills_settle_once_out_of_order_and_concurrently() {
     seed_strategy(&db.pool, STRATEGY_B).await;
 
     let client = Arc::new(FakeClient::new().with_default_price(100.0));
-    let mut controller = controller(&db, &client, store, STRATEGY);
+    let mut controller = controller_with(&db, &client, store, STRATEGY, &[STRATEGY, STRATEGY_B]);
 
     // Scenario A: fills before the acknowledgement, plus a duplicate report of
     // the first fill (IBKR can repeat execDetails).
@@ -198,7 +200,7 @@ fn contract(symbol: &str) -> Contract {
 fn execution(
     id: &str,
     order_id: i32,
-    perm_id: i32,
+    perm_id: i64,
     shares: f64,
     price: f64,
     strategy: &str,
@@ -209,7 +211,7 @@ fn execution(
 fn execution_on(
     id: &str,
     order_id: i32,
-    perm_id: i32,
+    perm_id: i64,
     shares: f64,
     price: f64,
     strategy: &str,
@@ -230,25 +232,24 @@ fn execution_on(
 
 fn open_order(
     order_id: i32,
-    perm_id: i32,
+    perm_id: i64,
     quantity: f64,
     strategy: &str,
     symbol: &str,
 ) -> OrderUpdate {
     OrderUpdate::OpenOrder(OrderData {
-        order_id,
         contract: contract(symbol),
         order: Order {
             order_id,
             perm_id,
             action: Action::Buy,
             total_quantity: quantity,
-            order_type: "MKT".to_string(),
+            order_type: Some(ibapi::orders::OrderType::Market),
             order_ref: strategy.to_string(),
             ..Default::default()
         },
         order_state: OrderState {
-            status: "Submitted".to_string(),
+            status: ibapi::orders::OrderStatusKind::Submitted,
             ..Default::default()
         },
     })
@@ -265,17 +266,58 @@ async fn seed_strategy(pool: &PgPool, strategy: &str) {
         .expect("seed strategy");
 }
 
+/// An `order_ref` that is not in the strategy map is not an active strategy:
+/// the fill is booked under the default, never under a name that has no
+/// `trading.strategy` row (which the position FK would reject).
+#[tokio::test]
+async fn unmapped_order_ref_books_under_the_default() {
+    let _guard = crate::common::CONTROLLER.lock().await;
+    let db = TestDb::setup().await;
+    let (_dir, _env, store) = open_store();
+    seed_strategy(&db.pool, STRATEGY).await;
+
+    let client = Arc::new(FakeClient::new());
+    client.push_order_update(Ok(OrderUpdate::ExecutionData(execution(
+        "E-STALE-1",
+        61,
+        6101,
+        4.0,
+        100.0,
+        "retired_strategy",
+    ))));
+
+    let mut controller = controller(&db, &client, store, STRATEGY);
+    let position = wait_for_position(&db.pool, STRATEGY, &contract("AAPL"), 4.0).await;
+    controller.async_drop().await;
+
+    assert_eq!(position, 4.0, "the default strategy absorbs the fill");
+}
+
 fn controller(
     db: &TestDb,
     client: &Arc<FakeClient>,
     store: trading_app::execution::fx_backed_up_order::OrderStore,
     strategy: &str,
 ) -> OrderUpdateStreamController {
+    controller_with(db, client, store, strategy, &[strategy])
+}
+
+/// A controller whose strategy map holds every `names` entry and whose
+/// fallback is `default_strategy`.
+fn controller_with(
+    db: &TestDb,
+    client: &Arc<FakeClient>,
+    store: trading_app::execution::fx_backed_up_order::OrderStore,
+    default_strategy: &str,
+    names: &[&str],
+) -> OrderUpdateStreamController {
     let mut strategy_details = HashMap::new();
-    strategy_details.insert(
-        strategy.to_string(),
-        StrategyDetails::new(0, strategy.to_string(), false, false),
-    );
+    for name in names {
+        strategy_details.insert(
+            (*name).to_string(),
+            StrategyDetails::new(0, (*name).to_string(), false, false),
+        );
+    }
 
     OrderUpdateStreamController::new(
         (**client).clone(),
@@ -284,7 +326,7 @@ fn controller(
         Arc::downgrade(client),
         Arc::new(strategy_details),
         Arc::new(HashMap::new()),
-        Some(strategy.to_string()),
+        Some(default_strategy.to_string()),
         tokio::runtime::Handle::current(),
         Arc::new(store),
     )
@@ -297,11 +339,13 @@ async fn wait_for_position(
     contract: &Contract,
     expected: f64,
 ) -> f64 {
-    let position_key =
-        match CurrentPositionsPrimaryKeys::from_strat_and_contract(strategy, contract) {
-            CurrentPositionsPrimaryKeys::Stock(key) => key,
-            CurrentPositionsPrimaryKeys::Options(_) => panic!("stock contract"),
-        };
+    let position_key = match CurrentPositionsPrimaryKeys::from_strat_and_contract(
+        &crate::common::details(strategy),
+        contract,
+    ) {
+        CurrentPositionsPrimaryKeys::Stock(key) => key,
+        CurrentPositionsPrimaryKeys::Options(_) => panic!("stock contract"),
+    };
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut quantity = 0.0;
     while Instant::now() < deadline {
@@ -318,11 +362,13 @@ async fn wait_for_position(
 }
 
 async fn cash_position(pool: &PgPool, strategy: &str, contract: &Contract) -> f64 {
-    let key =
-        match CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(strategy, contract) {
-            CurrentPositionsPrimaryKeys::Stock(key) => key,
-            CurrentPositionsPrimaryKeys::Options(_) => panic!("cash is a stock position"),
-        };
+    let key = match CurrentPositionsPrimaryKeys::from_strat_and_contract_currency(
+        &crate::common::details(strategy),
+        contract,
+    ) {
+        CurrentPositionsPrimaryKeys::Stock(key) => key,
+        CurrentPositionsPrimaryKeys::Options(_) => panic!("cash is a stock position"),
+    };
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         let mut conn = DbDirect::connect(pool);
@@ -383,7 +429,7 @@ async fn filled_tracks_the_cumulative_quantity_when_events_arrive_out_of_order()
     client.push_order_update(Ok(OrderUpdate::OrderStatus(ibapi::orders::OrderStatus {
         order_id: ORDER_ID,
         perm_id: PERM_ID,
-        status: "Submitted".to_string(),
+        status: ibapi::orders::OrderStatusKind::Submitted,
         filled: 4.0,
         remaining: 6.0,
         ..Default::default()
@@ -455,7 +501,7 @@ async fn filled_tracks_the_cumulative_quantity_when_events_arrive_out_of_order()
 fn cumulative_execution(
     id: &str,
     order_id: i32,
-    perm_id: i32,
+    perm_id: i64,
     shares: f64,
     cumulative: f64,
     price: f64,

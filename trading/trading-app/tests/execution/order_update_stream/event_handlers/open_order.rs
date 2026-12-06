@@ -102,7 +102,7 @@ async fn run_scenario(case: &Value) -> Result<(), String> {
                     .get("perm_id")
                     .and_then(Value::as_i64)
                     .ok_or_else(|| format!("{prefix}: missing perm_id"))?
-                    as i32;
+                    as i64;
                 open_order::cancelled(db.pool.clone(), order_id, perm_id, &contract.security_type);
             }
             other => return Err(format!("event with unknown type {other:?}: {event}")),
