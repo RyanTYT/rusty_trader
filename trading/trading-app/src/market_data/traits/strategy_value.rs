@@ -209,7 +209,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                 continue;
             }
 
-            if position.contract.security_type == SecurityType::ForexPair {
+            if position.contract.security_type == Some(SecurityType::ForexPair) {
                 let hash_contract = HashContract::borrowed(&position.contract);
                 if !exchange_rates.contains_key(&hash_contract) {
                     let rate = if position.stock == "CASH:SGD" {
@@ -226,7 +226,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
             if position.currency != "SGD" {
                 let fx_contract = Contract {
                     symbol: position.currency.clone().into(),
-                    security_type: SecurityType::ForexPair,
+                    security_type: Some(SecurityType::ForexPair),
                     exchange: "IDEALPRO".into(),
                     currency: "SGD".into(),
                     ..Default::default()

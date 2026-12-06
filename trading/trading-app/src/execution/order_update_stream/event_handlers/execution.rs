@@ -162,7 +162,11 @@ where
             tracing::error!(
                 "New Order received for CASH asset - need to identify why ({}, {})",
                 execution_data.contract.symbol,
-                execution_data.contract.security_type
+                execution_data
+                    .contract
+                    .security_type
+                    .as_ref()
+                    .map_or("(unknown security_type)", |v| v.as_str())
             );
             return Err("ERORORKOKEOKRK".to_string());
         }
@@ -171,7 +175,11 @@ where
                 message=%format!(
                     "New Execution: Unknown security type encountered in system for symbol {}: {}",
                     execution_data.contract.symbol,
-                    execution_data.contract.security_type
+                    execution_data
+                        .contract
+                        .security_type
+                        .as_ref()
+                        .map_or("(unknown security_type)", |v| v.as_str())
                 )
             );
             return Err("ERORORKOKEOKRK".to_string());
@@ -179,8 +187,8 @@ where
         _ => {}
     }
 
-    let strategy_name = if execution_data.execution.order_reference != "" {
-        execution_data.execution.order_reference.clone()
+    let strategy_name = if execution_data.execution.order_ref != "" {
+        execution_data.execution.order_ref.clone()
     } else {
         default_strategy.to_string()
     };

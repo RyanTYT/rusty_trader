@@ -14,10 +14,7 @@ use std::{sync::Arc, time::Duration};
 
 use ibapi::{
     Client, Error,
-    accounts::{
-        AccountUpdate, PositionUpdateMulti,
-        types::{AccountId, ModelCode},
-    },
+    accounts::{AccountId, AccountUpdate, ModelCode, PositionUpdateMulti},
     orders::{ExecutionFilter, Executions, Orders},
 };
 
@@ -37,10 +34,25 @@ macro_rules! timeout_iter {
                 return None;
             }
             match subscription.next_timeout(SYNC_IDLE_TIMEOUT) {
-                Some(item) => Some(Ok(item)),
+                Some(v) => match v {
+                    Ok(ibapi::subscriptions::SubscriptionItem::Data(item)) => Some(Ok(item)),
+                    Ok(ibapi::subscriptions::SubscriptionItem::Notice(notice)) => {
+                        tracing::warn!("one of the syncer calls returned a notice: {notice}");
+                        None
+                    }
+                    Ok(ibapi::subscriptions::SubscriptionItem::Gap(_)) => {
+                        tracing::error!(
+                            "Gap when fetching positions/open orders/executions from client!"
+                        );
+                        None
+                    }
+                    Err(e) => Some(Err(e)),
+                },
                 None => {
-                    finished = true;
-                    subscription.error().map(Err)
+                    if subscription.is_terminated() {
+                        finished = true;
+                    }
+                    None
                 }
             }
         })
@@ -172,12 +184,19 @@ impl PositionsTracker for Client {
 
     fn get_positions_multi(
         &self,
-        account_id: Option<&AccountId>,
-        model_code: Option<&ModelCode>,
+        opt_account_id: Option<&AccountId>,
+        opt_model_code: Option<&ModelCode>,
     ) -> impl Iterator<Item = Result<PositionUpdateMulti, Error>> {
-        timeout_iter!(
-            self.positions_multi(account_id, model_code)
+        timeout_iter!({
+            let mut call = self.positions_multi();
+            if let Some(account_id) = opt_account_id {
+                call = call.account(account_id);
+            }
+            if let Some(model_code) = opt_model_code {
+                call = call.model_code(model_code);
+            }
+            call.subscribe()
                 .expect("Error requesting positions multi from IBKR")
-        )
+        })
     }
 }

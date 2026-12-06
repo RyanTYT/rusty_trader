@@ -185,8 +185,8 @@ implement_mem_crud!(
         if let Some(strike) = uk.strike {
             row.strike = strike;
         }
-        if let Some(multiplier) = &uk.multiplier {
-            row.multiplier = multiplier.clone();
+        if let Some(multiplier) = uk.multiplier {
+            row.multiplier = multiplier;
         }
         if let Some(option_type) = &uk.option_type {
             row.option_type = option_type.clone();

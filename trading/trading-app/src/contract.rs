@@ -14,10 +14,10 @@
 //! map without a fallback scan.
 
 use ibapi::{
-    contracts::{Currency, Exchange},
+    contracts::{Currency, Exchange, ExpirationDate},
     prelude::{Contract, ContractMonth, SecurityType, Symbol},
 };
-use std::{borrow::Cow, hash::Hash};
+use std::{borrow::Cow, hash::Hash, str::FromStr};
 
 use crate::database::{
     models::{
@@ -89,10 +89,14 @@ impl<'a> HashContract<'a> {
 /// `PositionKey`) to the published contract — so the `publish_close` cache
 /// hits O(1) instead of falling through to a search.
 fn contracts_eq(a: &Contract, b: &Contract) -> bool {
-    let option_fields_match = if a.security_type == SecurityType::Option {
+    let option_fields_match = if a
+        .security_type
+        .as_ref()
+        .is_some_and(|v| v == &SecurityType::Option)
+    {
         a.right == b.right
             && a.last_trade_date_or_contract_month == b.last_trade_date_or_contract_month
-            && ordered_float::OrderedFloat(a.strike) == ordered_float::OrderedFloat(b.strike)
+            && a.strike == b.strike
             && a.multiplier == b.multiplier
     } else {
         true
@@ -108,12 +112,24 @@ fn hash_contract<H: std::hash::Hasher>(contract: &Contract, state: &mut H) {
     contract.primary_exchange.as_str().trim().hash(state);
     contract.symbol.as_str().hash(state);
     contract.currency.as_str().hash(state);
-    contract.security_type.to_string().hash(state);
-    if contract.security_type == SecurityType::Option {
+    contract
+        .security_type
+        .as_ref()
+        .map_or("null", |v| v.as_str())
+        .hash(state);
+    if contract
+        .security_type
+        .as_ref()
+        .is_some_and(|v| v == &SecurityType::Option)
+    {
         contract.right.hash(state);
         contract.last_trade_date_or_contract_month.hash(state);
-        ordered_float::OrderedFloat(contract.strike).hash(state);
-        contract.multiplier.hash(state);
+        if let Some(strike) = contract.strike {
+            ordered_float::OrderedFloat(strike).hash(state);
+        }
+        if let Some(mult) = contract.multiplier {
+            ordered_float::OrderedFloat(mult).hash(state);
+        }
     }
 }
 
@@ -228,7 +244,7 @@ pub fn build_contract_from_stock(
         let symbol = stock.strip_prefix("CFD:").unwrap();
         Contract {
             symbol: symbol.into(),
-            security_type: SecurityType::CFD,
+            security_type: Some(SecurityType::CFD),
             exchange: "SMART".into(),
             currency: currency.into(),
             ..Default::default()
@@ -238,7 +254,7 @@ pub fn build_contract_from_stock(
         // Contract::forex(currencies.next().unwrap(), currencies.next().unwrap()).build()
         Contract {
             symbol: Symbol::new(currencies.next().unwrap()),
-            security_type: ibapi::prelude::SecurityType::ForexPair,
+            security_type: Some(ibapi::prelude::SecurityType::ForexPair),
             exchange: "IDEALPRO".into(),
             currency: ibapi::prelude::Currency(currencies.next().unwrap().to_string()),
             ..Default::default()
@@ -252,7 +268,7 @@ pub fn build_contract_from_stock(
     } else if prior == Some("CASH") {
         Contract {
             symbol: Symbol::new(stock.strip_prefix("CASH:").unwrap()),
-            security_type: ibapi::prelude::SecurityType::ForexPair,
+            security_type: Some(ibapi::prelude::SecurityType::ForexPair),
             exchange: "IDEALPRO".into(),
             currency: "SGD".into(),
             ..Default::default()
@@ -291,17 +307,22 @@ pub(crate) fn get_contract_from(pos_diff: &LocalContractTypes) -> Contract {
                 ..
             }) => {
                 let mut contract = Contract::option(
-                    &stock,
-                    &expiry,
+                    stock,
+                    ExpirationDate::from_str(expiry)
+                        .expect("Expected to be able to validate expiration date of option"),
                     *strike,
                     match option_type {
-                        crate::database::models::OptionType::Put => "P",
-                        crate::database::models::OptionType::Call => "C",
+                        crate::database::models::OptionType::Put => {
+                            ibapi::contracts::OptionRight::Put
+                        }
+                        crate::database::models::OptionType::Call => {
+                            ibapi::contracts::OptionRight::Call
+                        }
                     },
                 );
                 contract.primary_exchange = Exchange::from(primary_exchange);
                 contract.currency = Currency::from(currency);
-                contract.multiplier = multiplier.clone();
+                contract.multiplier = Some(*multiplier);
                 contract
             }
         },
@@ -323,17 +344,22 @@ pub(crate) fn get_contract_from(pos_diff: &LocalContractTypes) -> Contract {
                 ..
             }) => {
                 let mut contract = Contract::option(
-                    &stock,
-                    &expiry,
+                    stock,
+                    ExpirationDate::from_str(expiry)
+                        .expect("Expected to be able to convert expiry string to ExpirationDate"),
                     *strike,
                     match option_type {
-                        crate::database::models::OptionType::Put => "P",
-                        crate::database::models::OptionType::Call => "C",
+                        crate::database::models::OptionType::Put => {
+                            ibapi::contracts::OptionRight::Put
+                        }
+                        crate::database::models::OptionType::Call => {
+                            ibapi::contracts::OptionRight::Call
+                        }
                     },
                 );
                 contract.primary_exchange = Exchange::from(primary_exchange);
                 contract.currency = Currency::from(currency);
-                contract.multiplier = multiplier.clone();
+                contract.multiplier = Some(*multiplier);
                 contract
             }
         },
@@ -355,17 +381,22 @@ pub(crate) fn get_contract_from(pos_diff: &LocalContractTypes) -> Contract {
                 ..
             }) => {
                 let mut contract = Contract::option(
-                    &stock,
-                    &expiry,
+                    stock,
+                    ExpirationDate::from_str(expiry)
+                        .expect("Expected to be able to convert expiry string to ExpirationDate"),
                     *strike,
                     match option_type {
-                        crate::database::models::OptionType::Put => "P",
-                        crate::database::models::OptionType::Call => "C",
+                        crate::database::models::OptionType::Put => {
+                            ibapi::contracts::OptionRight::Put
+                        }
+                        crate::database::models::OptionType::Call => {
+                            ibapi::contracts::OptionRight::Call
+                        }
                     },
                 );
                 contract.primary_exchange = Exchange::from(primary_exchange);
                 contract.currency = Currency::from(currency);
-                contract.multiplier = multiplier.clone();
+                contract.multiplier = Some(*multiplier);
                 contract
             }
         },

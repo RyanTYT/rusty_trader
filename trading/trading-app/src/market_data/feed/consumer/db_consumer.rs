@@ -115,7 +115,12 @@ pub fn begin_db_consumer_thread_singular<
     let thread_handle = std::thread::Builder::new()
         .name(format!(
             "{}_{}_consumer",
-            consumer.contract.symbol, consumer.contract.security_type
+            consumer.contract.symbol,
+            consumer
+                .contract
+                .security_type
+                .as_ref()
+                .map_or("unkown_sec_type", |v| v.as_str())
         ))
         .spawn(move || {
             let mut small_bars: VecDeque<Bar> = VecDeque::new();
@@ -249,7 +254,11 @@ pub fn begin_db_consumer_thread_grouped<
             format!(
                 "    ({}, {})",
                 consumer.contract.symbol.clone(),
-                consumer.contract.security_type.clone()
+                consumer
+                    .contract
+                    .security_type
+                    .as_ref()
+                    .map_or("unkown_sec_type", |v| v.as_str())
             )
         })
         .collect::<Vec<String>>()
@@ -265,7 +274,9 @@ pub fn begin_db_consumer_thread_grouped<
             .first()
             .expect("Expected consumers argument to not be empty")
             .contract
-            .security_type,
+            .security_type
+            .as_ref()
+            .map_or("unkown_sec_type", |v| v.as_str()),
         actual_consumers
     );
     let thread_handle = std::thread::Builder::new()
@@ -280,7 +291,9 @@ pub fn begin_db_consumer_thread_grouped<
                 .first()
                 .expect("Expected consumers argument to not be empty")
                 .contract
-                .security_type,
+                .security_type
+                .as_ref()
+                .map_or("unkown_sec_type", |v| v.as_str())
         ))
         .spawn(move || {
             let mut next_deadline = hotpath::measure_block!("align_and_prime_schedule_grouped", {

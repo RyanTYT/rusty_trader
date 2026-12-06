@@ -40,8 +40,8 @@ use tokio_postgres::binary_copy::BinaryCopyInWriter;
 use tokio_postgres::types::Type;
 
 use crate::database::models::{
-    DailyHistoricalStockDataFullKeys, HistoricalForexDataFullKeys, HistoricalOptionsDataFullKeys,
-    HistoricalStockDataFullKeys, OptionType,
+    HistoricalForexDataFullKeys, HistoricalOptionsDataFullKeys, HistoricalStockDataFullKeys,
+    OptionType,
 };
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 
@@ -301,36 +301,16 @@ impl_bulk_insertable! {
 }
 
 impl_bulk_insertable! {
-    DailyHistoricalStockDataFullKeys {
-        table: "market_data.daily_ohlcv",
-        pk_type: (String, String, String, DateTime<Utc>),
-        pk_fields: (self) -> [self.stock.clone(), self.primary_exchange.clone(), self.currency.clone(), self.day.clone()],
-        pk_field_names: [stock, primary_exchange, currency, day],
-        columns: [
-            stock: "VARCHAR(50) NOT NULL" => Type::VARCHAR [pk],
-            primary_exchange: "VARCHAR(50) NOT NULL" => Type::VARCHAR [pk],
-            currency: "VARCHAR(10) NOT NULL" => Type::VARCHAR [pk],
-            day: "TIMESTAMPTZ NOT NULL" => Type::TIMESTAMPTZ [pk],
-            open: "DOUBLE PRECISION" => Type::FLOAT8,
-            high: "DOUBLE PRECISION" => Type::FLOAT8,
-            low: "DOUBLE PRECISION" => Type::FLOAT8,
-            close: "DOUBLE PRECISION" => Type::FLOAT8,
-            volume: "NUMERIC(30, 6)" => Type::NUMERIC,
-        ]
-    }
-}
-
-impl_bulk_insertable! {
     HistoricalOptionsDataFullKeys {
         table: "market_data.historical_options_data",
-        pk_type: (String, String, String, String, u64, String, OptionType, DateTime<Utc>),
+        pk_type: (String, String, String, String, u64, u64, OptionType, DateTime<Utc>),
         pk_fields: (self) -> [
             self.stock.clone(),
             self.primary_exchange.clone(),
             self.currency.clone(),
             self.expiry.clone(),
             self.strike.to_bits().clone(),
-            self.multiplier.clone(),
+            self.multiplier.to_bits().clone(),
             self.option_type.clone(),
             self.time.clone()
         ],
@@ -341,7 +321,7 @@ impl_bulk_insertable! {
             currency: "VARCHAR(10) NOT NULL" => Type::VARCHAR [pk],
             expiry: "VARCHAR(20) NOT NULL" => Type::VARCHAR [pk],
             strike: "DOUBLE PRECISION" => Type::FLOAT8 [pk],
-            multiplier: "VARCHAR(50) NOT NULL" => Type::VARCHAR [pk],
+            multiplier: "DOUBLE PRECISION" => Type::VARCHAR [pk],
             option_type: "option_type" => Type::VARCHAR [pk],
             time: "TIMESTAMPTZ NOT NULL" => Type::TIMESTAMPTZ [pk],
             open: "DOUBLE PRECISION" => Type::FLOAT8,

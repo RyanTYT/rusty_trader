@@ -91,7 +91,7 @@ impl TargetPositionsOps for MemTargetPositions {
                     currency.clone(),
                     expiry.clone(),
                     strike.to_bits(),
-                    multiplier.clone(),
+                    multiplier.to_bits(),
                     option_type.clone(),
                 );
                 let target = account
@@ -171,7 +171,7 @@ impl TargetPositionsOps for MemTargetPositions {
             )
             .collect();
 
-        type OptionSortKey = (String, String, String, String, u64, String, u8);
+        type OptionSortKey = (String, String, String, String, u64, u64, u8);
         let mut options: BTreeMap<OptionSortKey, (OptionKey, f64, f64, f64)> = BTreeMap::new();
         for (key, row) in account
             .option_targets
@@ -210,7 +210,7 @@ impl TargetPositionsOps for MemTargetPositions {
                         currency: key.2,
                         expiry: key.3,
                         strike: f64::from_bits(key.4),
-                        multiplier: key.5,
+                        multiplier: f64::from_bits(key.5),
                         option_type: key.6,
                         avg_price,
                         qty_diff: target - current,
@@ -242,7 +242,7 @@ impl TargetPositionsOps for MemTargetPositions {
 /// Sort key spanning stock and option diff rows.
 fn diff_sort_key(
     row: &TargetPositionsQtyDiff,
-) -> (String, String, String, u8, String, u64, String, u8) {
+) -> (String, String, String, u8, String, u64, u64, u8) {
     match row {
         TargetPositionsQtyDiff::Stock(row) => (
             row.stock.clone(),
@@ -251,7 +251,7 @@ fn diff_sort_key(
             0,
             String::new(),
             0,
-            String::new(),
+            0,
             0,
         ),
         TargetPositionsQtyDiff::Options(row) => (
@@ -261,7 +261,7 @@ fn diff_sort_key(
             1,
             row.expiry.clone(),
             row.strike.to_bits(),
-            row.multiplier.clone(),
+            row.multiplier.to_bits(),
             match row.option_type {
                 OptionType::Call => 0,
                 OptionType::Put => 1,
@@ -271,14 +271,14 @@ fn diff_sort_key(
 }
 
 /// Deterministic sort key for an [`OptionKey`] (`Call` before `Put`).
-fn option_sort_key(key: &OptionKey) -> (String, String, String, String, u64, String, u8) {
+fn option_sort_key(key: &OptionKey) -> (String, String, String, String, u64, u64, u8) {
     (
         key.0.clone(),
         key.1.clone(),
         key.2.clone(),
         key.3.clone(),
         key.4,
-        key.5.clone(),
+        key.5,
         match key.6 {
             OptionType::Call => 0,
             OptionType::Put => 1,
@@ -339,7 +339,7 @@ implement_mem_crud!(
         row.currency.clone(),
         row.expiry.clone(),
         row.strike.to_bits(),
-        row.multiplier.clone(),
+        row.multiplier.to_bits(),
         row.option_type.clone()
     ),
     pk_key = |pk: &TargetOptionPositionsPrimaryKeys| (
@@ -348,7 +348,7 @@ implement_mem_crud!(
         pk.currency.clone(),
         pk.expiry.clone(),
         pk.strike.to_bits(),
-        pk.multiplier.clone(),
+        pk.multiplier.to_bits(),
         pk.option_type.clone()
     ),
     pk_strategy = |pk: &TargetOptionPositionsPrimaryKeys| Some(pk.strategy.clone()),
@@ -360,7 +360,7 @@ implement_mem_crud!(
             currency: pk.currency.clone(),
             expiry: pk.expiry.clone(),
             strike: pk.strike,
-            multiplier: pk.multiplier.clone(),
+            multiplier: pk.multiplier,
             option_type: pk.option_type.clone(),
             avg_price: uk.avg_price.unwrap_or(0.0),
             quantity: uk.quantity.unwrap_or(0.0),

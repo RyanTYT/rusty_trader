@@ -59,7 +59,7 @@ impl OrderRouter for Client {
     }
 
     fn cancel_local_order(&self, order_id: i32) {
-        if let Err(e) = self.cancel_order(order_id, "") {
+        if let Err(e) = self.cancel_order(order_id) {
             tracing::error!("Failed to cancel order in IBKR client: {e:?}");
         };
     }

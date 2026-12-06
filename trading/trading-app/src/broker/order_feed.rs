@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use ibapi::{Client, Error, client::Subscription, orders::OrderUpdate};
+use ibapi::{Client, Error, orders::OrderUpdate, subscriptions::Subscription};
 
 /// Source of order updates for the order-update controller.
 ///
@@ -66,16 +66,27 @@ impl OrderFeed for Arc<Client> {
 
             let current = subscription.as_ref().expect("subscription set above");
             match current.try_next() {
-                Some(event) => Some(Ok(event)),
-                None => {
-                    if let Some(e) = current.error() {
+                Some(event_res) => match event_res {
+                    Ok(sub_item) => match sub_item {
+                        ibapi::subscriptions::SubscriptionItem::Data(event) => Some(Ok(event)),
+                        ibapi::subscriptions::SubscriptionItem::Notice(notice) => {
+                            tracing::warn!("NOTICE FROM IBKR order update stream: {notice}");
+                            None
+                        }
+                        ibapi::subscriptions::SubscriptionItem::Gap(_) => {
+                            tracing::error!("Gap in data for order_update_stream!");
+                            None
+                        }
+                    },
+                    Err(e) => {
                         tracing::warn!(
                             "Order-update subscription died; resubscribing on the next poll: {e:?}"
                         );
                         subscription = None;
+                        Some(Err(e))
                     }
-                    None
-                }
+                },
+                None => None,
             }
         })
     }

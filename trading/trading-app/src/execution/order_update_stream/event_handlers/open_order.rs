@@ -112,7 +112,12 @@ where
 ///
 /// Panics when the security type maps to `CASH` or [`Unknown`](crate::strategy::unknown), which cannot
 /// address an open-order table.
-pub fn cancelled(pool: PgPool, order_id: i32, order_perm_id: i32, security_type: &SecurityType) {
+pub fn cancelled(
+    pool: PgPool,
+    order_id: i32,
+    order_perm_id: i64,
+    security_type: &Option<SecurityType>,
+) {
     let asset_type = AssetType::from_str(security_type);
     let open_orders_pk = OpenOrdersPrimaryKeys::new(&asset_type, order_perm_id, order_id);
     let open_orders_pk_fake = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);

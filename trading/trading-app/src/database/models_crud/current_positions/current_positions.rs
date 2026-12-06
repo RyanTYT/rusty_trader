@@ -106,7 +106,7 @@
 //! # }
 //! ```
 
-use ibapi::{contracts::Contract, orders::ExecutionData};
+use ibapi::{contracts::Contract, orders::{ExecutionData, ExecutionSide}};
 use sqlx::{postgres::PgRow, prelude::FromRow};
 
 use crate::{
@@ -299,7 +299,7 @@ impl CurrentPositionsPrimaryKeys {
                 strategy: strategy.clone(),
                 expiry: expiry.clone(),
                 strike: *strike,
-                multiplier: multiplier.clone(),
+                multiplier: *multiplier,
                 option_type: option_type.clone(),
             }),
         }
@@ -322,9 +322,13 @@ impl CurrentPositionsPrimaryKeys {
                 stock: contract.symbol.to_string(),
                 primary_exchange: contract.primary_exchange.to_string(),
                 currency: contract.currency.to_string(),
-                expiry: contract.last_trade_date_or_contract_month.to_string(),
-                strike: contract.strike,
-                multiplier: contract.multiplier.to_string(),
+                expiry: contract
+                    .last_trade_date_or_contract_month
+                    .as_ref()
+                    .expect("Expected options contract to have expiry date")
+                    .to_string(),
+                strike: contract.strike.expect("Expected option contract to have strike price"),
+                multiplier: contract.multiplier.expect("Expected option contract to have multiplier"),
                 option_type: OptionType::from_str(&contract.right).expect(
                     "Error parsing OptionType from contract right in from_strat_and_contract",
                 ),
@@ -415,7 +419,7 @@ impl CurrentPositionsUpdateKeys {
             AssetType::Option => Self::Options(CurrentOptionPositionsUpdateKeys {
                 quantity: Some(
                     execution_data.execution.shares
-                        * if execution_data.execution.side == "BOT" {
+                        * if execution_data.execution.side == ExecutionSide::Bought {
                             1.0
                         } else {
                             -1.0
@@ -428,7 +432,7 @@ impl CurrentPositionsUpdateKeys {
                 Self::Stock(CurrentStockPositionsUpdateKeys {
                     quantity: Some(
                         execution_data.execution.shares
-                            * if execution_data.execution.side == "BOT" {
+                            * if execution_data.execution.side == ExecutionSide::Bought {
                                 1.0
                             } else {
                                 -1.0
@@ -455,7 +459,7 @@ impl CurrentPositionsUpdateKeys {
             quantity: Some(
                 execution_data.execution.price
                     * execution_data.execution.shares
-                    * if execution_data.execution.side == "BOT" {
+                    * if execution_data.execution.side == ExecutionSide::Bought {
                         -1.0
                     } else {
                         1.0

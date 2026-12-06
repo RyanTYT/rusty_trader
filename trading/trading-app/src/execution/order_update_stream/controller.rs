@@ -423,10 +423,10 @@ where
                 message=%format!(
                     "New Execution recorded with id: {} for strategy: {}",
                     &execution_data.request_id,
-                    &execution_data.execution.order_reference
+                    &execution_data.execution.order_ref
                 )
             );
-            if let Err(e) = order_update_stream::event_handlers::execution::on_execution_update(
+            order_update_stream::event_handlers::execution::on_execution_update(
                 &consolidator,
                 pool.clone(),
                 execution_data,
@@ -437,26 +437,32 @@ where
                 false,
                 weak_client,
                 backed_up_orders,
-            ) {
-                return Err(format!("Error while running on_execution_update: {e:?}"));
-            };
+            )
+            .map_err(|e| format!("Error while running on_execution_update: {e:?}"))?;
             Ok(())
         }
 
-        OrderUpdate::CommissionReport(commission_report) => {
-            if let Err(e) =
-                order_update_stream::event_handlers::commission_report::on_commission_update(
-                    pool,
-                    &commission_report,
+        OrderUpdate::CommissionAndFeesReport(commission_report) => {
+            order_update_stream::event_handlers::commission_report::on_commission_update(
+                pool,
+                &commission_report,
+            )
+            .map_err(|e| format!("Error while running on_commission_update: {e:?}"))?;
+            Ok(())
+        }
+
+        OrderUpdate::OrderBound(order_bound) => {
+            tokio::spawn(async move {
+                order_update_stream::event_handlers::order_bound::on_order_bound(
+                    &pool,
+                    &order_bound,
                 )
-            {
-                return Err(format!("Error while running on_commission_update: {e:?}"));
-            };
-            Ok(())
-        }
-
-        OrderUpdate::Message(message) => {
-            tracing::warn!("Message from OrderEngine.order_update_stream: {message:?}");
+                .await
+                .map_err(|e| format!("Error while running on_order_bound: {e:?}"))?;
+                Ok::<(), String>(())
+            })
+            .await
+            .map_err(|e| format!("Error on order_bound: {e:?}"))??;
             Ok(())
         }
     }

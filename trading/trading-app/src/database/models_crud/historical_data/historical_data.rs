@@ -106,11 +106,12 @@
 //! ```
 
 use async_trait::async_trait;
-#[cfg(feature = "backtest")]
-use chrono::TimeZone;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
-use ibapi::{contracts::Contract, market_data::realtime::WhatToShow};
+use ibapi::{
+    contracts::Contract,
+    market_data::{historical::BarTimestamp, realtime::WhatToShow},
+};
 use rust_decimal::{Decimal, dec, prelude::FromPrimitive};
 use sqlx::prelude::FromRow;
 
@@ -119,13 +120,12 @@ use crate::{
     database::{
         db::Exec,
         models::{
-            AssetType, DailyHistoricalStockDataPrimaryKeys, HistoricalForexDataFullKeys,
-            HistoricalForexDataPrimaryKeys, HistoricalForexDataPrimaryKeysWoTime,
-            HistoricalForexDataUpdateKeys, HistoricalOptionsDataFullKeys,
-            HistoricalOptionsDataPrimaryKeys, HistoricalOptionsDataPrimaryKeysWoTime,
-            HistoricalOptionsDataUpdateKeys, HistoricalStockDataFullKeys,
-            HistoricalStockDataPrimaryKeys, HistoricalStockDataPrimaryKeysWoTime,
-            HistoricalStockDataUpdateKeys, OptionType,
+            AssetType, HistoricalForexDataFullKeys, HistoricalForexDataPrimaryKeys,
+            HistoricalForexDataPrimaryKeysWoTime, HistoricalForexDataUpdateKeys,
+            HistoricalOptionsDataFullKeys, HistoricalOptionsDataPrimaryKeys,
+            HistoricalOptionsDataPrimaryKeysWoTime, HistoricalOptionsDataUpdateKeys,
+            HistoricalStockDataFullKeys, HistoricalStockDataPrimaryKeys,
+            HistoricalStockDataPrimaryKeysWoTime, HistoricalStockDataUpdateKeys, OptionType,
         },
         models_crud::historical_data::{
             historical_forex_data::HistoricalForexDataCRUD,
@@ -135,6 +135,32 @@ use crate::{
     },
     implement_crud_trait_for_interface,
 };
+
+pub trait DtConverter {
+    fn into_dt(&self) -> Option<chrono::DateTime<chrono::Utc>>;
+}
+
+impl DtConverter for BarTimestamp {
+    fn into_dt(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        match self {
+            BarTimestamp::DateTime(odt) => {
+                let utc_dt = DateTime::from_timestamp(odt.unix_timestamp(), odt.nanosecond())?;
+                let offset = FixedOffset::east_opt(odt.offset().whole_seconds())?;
+                Some(utc_dt.with_timezone(&offset).to_utc())
+            }
+            BarTimestamp::Date(d) => {
+                let naive_date =
+                    NaiveDate::from_ymd_opt(d.year(), u8::from(d.month()) as u32, d.day() as u32)?;
+                let naive_dt = naive_date.and_hms_opt(0, 0, 0)?;
+                let utc_offset = FixedOffset::east_opt(0)?;
+                utc_offset
+                    .from_local_datetime(&naive_dt)
+                    .single()
+                    .map(|v| v.to_utc())
+            }
+        }
+    }
+}
 
 /// Asset-dispatching handle over the three historical tables.
 ///
@@ -343,9 +369,17 @@ impl HistoricalDataFullKeys {
                 stock: get_local_symbol(contract),
                 primary_exchange: contract.primary_exchange.to_string(),
                 currency: contract.currency.to_string(),
-                expiry: contract.last_trade_date_or_contract_month.clone(),
-                strike: contract.strike,
-                multiplier: contract.multiplier.clone(),
+                expiry: contract
+                    .last_trade_date_or_contract_month
+                    .as_ref()
+                    .expect("Expected options contract to have expiry")
+                    .to_string(),
+                strike: contract
+                    .strike
+                    .expect("Expected options contract to have strike"),
+                multiplier: contract
+                    .multiplier
+                    .expect("Expected options contract to have multiplier"),
                 option_type: OptionType::from_str(&contract.right)
                     .expect("Expected to be able to decode contract right to OptionType"),
                 time,
@@ -416,13 +450,14 @@ impl HistoricalDataFullKeys {
                 }
                 _ => panic!("Tried to get WhatToShow that is currently unsupported"),
             },
-            DateTime::from_timestamp(bar.date.unix_timestamp(), bar.date.nanosecond() as u32)
-                .expect("Expected to be able to convert bar time to DateTime<Utc>"),
+            bar.date
+                .into_dt()
+                .expect("Expected to be able to convert BarTimestamp to DateTime"),
             bar.open,
             bar.high,
             bar.low,
             bar.close,
-            bar.volume,
+            bar.volume.unwrap_or(-1.0),
         )
     }
 }
@@ -432,9 +467,6 @@ impl HistoricalDataFullKeys {
 pub enum HistoricalDataPrimaryKeys {
     /// A stock/future/CFD/cash bar.
     Stock(HistoricalStockDataPrimaryKeys),
-    /// Legacy daily-bar key. Current code never produces it; retained for the
-    /// historical enum surface.
-    DailyStock(DailyHistoricalStockDataPrimaryKeys),
     /// An option bar (includes the option identity).
     Options(HistoricalOptionsDataPrimaryKeys),
     /// A forex bar.
@@ -466,9 +498,17 @@ impl HistoricalDataPrimaryKeys {
                     primary_exchange: contract.primary_exchange.to_string(),
                     currency: contract.currency.to_string(),
 
-                    expiry: contract.last_trade_date_or_contract_month.clone(),
-                    strike: contract.strike,
-                    multiplier: contract.multiplier.clone(),
+                    expiry: contract
+                        .last_trade_date_or_contract_month
+                        .as_ref()
+                        .expect("Expected options contract to have expiry")
+                        .to_string(),
+                    strike: contract
+                        .strike
+                        .expect("Expected options contract to have strike"),
+                    multiplier: contract
+                        .multiplier
+                        .expect("Expected options contract to have multiplier"),
                     option_type: OptionType::from_str(&contract.right)
                         .expect("Expected option_type to be derivable from contract right"),
 
@@ -519,9 +559,17 @@ impl HistoricalDataPrimaryKeysWoTime {
                 primary_exchange: contract.primary_exchange.to_string(),
                 currency: contract.currency.to_string(),
 
-                expiry: contract.last_trade_date_or_contract_month.clone(),
-                strike: contract.strike,
-                multiplier: contract.multiplier.clone(),
+                expiry: contract
+                    .last_trade_date_or_contract_month
+                    .as_ref()
+                    .expect("Expected options contract to have expiry")
+                    .to_string(),
+                strike: contract
+                    .strike
+                    .expect("Expected options contract to have strike price"),
+                multiplier: contract
+                    .multiplier
+                    .expect("Expected options contract to have multiplier"),
                 option_type: OptionType::from_str(&contract.right)
                     .expect("Expected option_type to be derivable from contract right"),
             }),
@@ -1428,7 +1476,7 @@ impl HistoricalDataOps for HistoricalDataCRUD<'_> {
                         currency: row.currency.clone(),
                         expiry: row.expiry.clone(),
                         strike: row.strike,
-                        multiplier: row.multiplier.clone(),
+                        multiplier: row.multiplier,
                         option_type: row.option_type.clone(),
                         open: row.open,
                         high: row.high,

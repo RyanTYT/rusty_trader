@@ -233,7 +233,7 @@ async fn get_possible_stock_contracts(
         }
     };
     let contracts = match timeout(Duration::from_secs(1), move || {
-        client.contract_details(&cloned_contract)
+        client.contract_details(&cloned_contract).fetch()
     }) {
         Ok(validated_contracts) => {
             if validated_contracts.len() == 0 {
@@ -328,7 +328,7 @@ async fn get_exchange_rate(
     match consolidator.get_current_price(
         Contract {
             symbol: Symbol::new(quote),
-            security_type: ibapi::prelude::SecurityType::ForexPair,
+            security_type: Some(ibapi::prelude::SecurityType::ForexPair),
             exchange: "IDEALPRO".into(),
             currency: ibapi::prelude::Currency(currency),
             ..Default::default()

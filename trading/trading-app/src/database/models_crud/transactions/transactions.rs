@@ -150,7 +150,7 @@ use crate::{
     implement_crud_trait_for_interface,
 };
 use chrono::{DateTime, NaiveDateTime, Utc};
-use ibapi::orders::ExecutionData;
+use ibapi::orders::{ExecutionData, ExecutionSide};
 use rust_decimal::dec;
 
 /// Handle over the two transaction tables, selected by asset class.
@@ -228,16 +228,24 @@ impl TransactionsFullKeys {
                 expiry: execution_data
                     .contract
                     .last_trade_date_or_contract_month
-                    .clone(),
-                strike: execution_data.contract.strike.clone(),
-                multiplier: execution_data.contract.multiplier.clone(),
+                    .as_ref()
+                    .expect("Expected options contract to have expiry")
+                    .to_string(),
+                strike: execution_data
+                    .contract
+                    .strike
+                    .expect("Expected options contract to have strike price"),
+                multiplier: execution_data
+                    .contract
+                    .multiplier
+                    .expect("Expected options contract to have multiplier"),
                 option_type: OptionType::from_str(&execution_data.contract.right).expect(
                     "Error parsing OptionType from contract right in update_option_execution",
                 ),
                 time: execution_time,
 
                 price: execution_data.execution.average_price,
-                quantity: if execution_data.execution.side == "BOT" {
+                quantity: if execution_data.execution.side == ExecutionSide::Bought {
                     execution_data.execution.shares
                 } else {
                     -execution_data.execution.shares
@@ -255,7 +263,7 @@ impl TransactionsFullKeys {
                     currency: execution_data.contract.currency.to_string(),
                     time: execution_time,
                     price: execution_data.execution.price,
-                    quantity: if execution_data.execution.side == "BOT" {
+                    quantity: if execution_data.execution.side == ExecutionSide::Bought {
                         execution_data.execution.shares
                     } else {
                         -execution_data.execution.shares

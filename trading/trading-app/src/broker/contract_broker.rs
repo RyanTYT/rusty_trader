@@ -47,7 +47,9 @@ impl ContractBroker for Arc<Client> {
         let timeout_duration = Duration::from_secs(10);
         let symbol = contract.symbol.clone();
         let client = self.clone();
-        match timeout_panic(timeout_duration, move || client.contract_details(&contract)) {
+        match timeout_panic(timeout_duration, move || {
+            client.contract_details(&contract).fetch()
+        }) {
             Ok(validated_contracts) => {
                 if validated_contracts.len() == 0 {
                     return None;

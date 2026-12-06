@@ -20,6 +20,7 @@
 //! bucket, and upserts the rest (optionally through the batch channel), fetching
 //! both bid and ask for FX.
 
+use crate::database::models_crud::historical_data::historical_data::DtConverter;
 use crate::database::tables::DbTables;
 use std::sync::Arc;
 
@@ -218,7 +219,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
         .await
         .map_err(|e| format!("Failed to fetch historical data: {e:?}"))?;
 
-        let bar_interval = if contract.security_type == SecurityType::ForexPair {
+        let bar_interval = if contract.security_type == Some(SecurityType::ForexPair) {
             60
         } else {
             300
@@ -252,7 +253,14 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
         let asset_type = AssetType::from_str(&contract.security_type);
         let mut join_handles = Vec::new();
         for bar in historical_bars {
-            if bar.date.unix_timestamp() == latest_request_time_bar {
+            if bar
+                .date
+                .into_dt()
+                .expect("Expected to be able to convert bar date to DateTime")
+                .to_utc()
+                .timestamp()
+                == latest_request_time_bar
+            {
                 continue;
             }
             let cloned_pool = pool.clone();
@@ -260,8 +268,9 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                 HistoricalDataFullKeys::from_contract_and_bar(&contract, &config.what_to_show, bar);
             let historical_data_pk = HistoricalDataPrimaryKeys::from_contract(
                 &contract,
-                DateTime::from_timestamp(bar.date.unix_timestamp(), bar.date.nanosecond() as u32)
-                    .expect("Expected to be able to convert bar time to DateTime<Utc>"),
+                bar.date
+                    .into_dt()
+                    .expect("Expected to be able to convert bar date to UTC DateTime"),
             );
             let historical_data_uk = HistoricalDataUpdateKeys::from_historical_bar(
                 &contract,
@@ -366,7 +375,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
 
         // An option's Yahoo ticker is an OCC symbol, not the underlying's ticker.
         // Never fall back to the stock quote for an option.
-        if contract.security_type == SecurityType::Option {
+        if contract.security_type == Some(SecurityType::Option) {
             tracing::warn!(
                 "Cannot derive a Yahoo Finance ticker for option {}: \
                  options must be priced from their own contract.",
@@ -707,8 +716,8 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
         let now_ny = Utc::now().with_timezone(&New_York);
         let mut earliest_datetime = now_ny;
 
-        let required_num_bars = if matches!(contract.security_type, SecurityType::ForexPair)
-            || matches!(contract.security_type, SecurityType::CFD)
+        let required_num_bars = if matches!(contract.security_type, Some(SecurityType::ForexPair))
+            || matches!(contract.security_type, Some(SecurityType::CFD))
         {
             // Start from the previous FX trading day (one minute before the day starts)
             let mut cursor = fx_trading_day_start(&now_ny.date_naive(), &New_York)

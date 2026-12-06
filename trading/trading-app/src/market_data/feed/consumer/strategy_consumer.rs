@@ -110,7 +110,7 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
     /// such a bar cannot be paired into a bid/ask bucket.
     pub fn get_bar_type(&self) -> IbkrBarType {
         match self.contract.security_type {
-            ibapi::contracts::SecurityType::ForexPair => match self.what_to_show {
+            Some(ibapi::contracts::SecurityType::ForexPair) => match self.what_to_show {
                 WhatToShow::Bid => IbkrBarType::ForexBid,
                 WhatToShow::Ask => IbkrBarType::ForexAsk,
                 _ => panic!("ForexPair Security subscribing to data that is not bid or ask"),

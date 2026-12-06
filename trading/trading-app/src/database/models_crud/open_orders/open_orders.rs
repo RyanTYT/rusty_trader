@@ -189,6 +189,13 @@ impl OpenOrdersFullKeys {
         }
     }
 
+    pub fn with_order_perm_id(&mut self, order_perm_id: i64) {
+        match self {
+            OpenOrdersFullKeys::Stock(v) => v.order_perm_id = order_perm_id,
+            OpenOrdersFullKeys::Options(v) => v.order_perm_id = order_perm_id,
+        };
+    }
+
     /// Build a row from an IBKR [`Contract`] and [`Order`].
     ///
     /// `strategy` is copied verbatim from `order.order_ref`; `executions`
@@ -241,9 +248,17 @@ impl OpenOrdersFullKeys {
                     stock: contract.symbol.as_str().to_string(),
                     primary_exchange: contract.primary_exchange.to_string(),
                     currency: contract.currency.to_string(),
-                    expiry: contract.last_trade_date_or_contract_month.to_string(),
-                    strike: contract.strike,
-                    multiplier: contract.multiplier.to_string(),
+                    expiry: contract
+                        .last_trade_date_or_contract_month
+                        .as_ref()
+                        .expect("Expected options contract to have expiry")
+                        .to_string(),
+                    strike: contract
+                        .strike
+                        .expect("Expected option contract to have strike price"),
+                    multiplier: contract
+                        .multiplier
+                        .expect("Expected options contract to have multiplier"),
                     option_type: crate::database::models::OptionType::from_str(&contract.right)
                         .unwrap_or_else(|e| panic!("{}", e)),
                     time: Utc::now(),
@@ -257,7 +272,10 @@ impl OpenOrdersFullKeys {
                 tracing::error!(
                     "Tried to create OpenOrdersFullKeys for CASH Asset Type: ({}, {})",
                     contract.symbol,
-                    contract.security_type
+                    contract
+                        .security_type
+                        .as_ref()
+                        .map_or("(unknown security_type)", |v| v.as_str())
                 );
                 panic!("Tried to create OpenOrdersFullKeys from AssetType::CASH");
             }
@@ -265,7 +283,10 @@ impl OpenOrdersFullKeys {
                 tracing::error!(
                     message=%format!("Tried to create OpenOrdersFullKeys for Unknown Asset Type: ({}, {})",
                     contract.symbol,
-                    contract.security_type
+                    contract
+                        .security_type
+                        .as_ref()
+                        .map_or("(unknown security_type)", |v| v.as_str())
                     )
                 );
                 panic!("Tried to create OpenOrdersFullKeys from AssetType::Unknown");
@@ -313,7 +334,7 @@ impl OpenOrdersPrimaryKeys {
     ///
     /// Panics for `AssetType::CASH` and `AssetType::Unknown`; neither has a
     /// working-order table.
-    pub fn new(asset_type: &AssetType, order_perm_id: i32, order_id: i32) -> Self {
+    pub fn new(asset_type: &AssetType, order_perm_id: i64, order_id: i32) -> Self {
         match asset_type {
             AssetType::Stock | AssetType::Future | AssetType::CFD | AssetType::ForexPair => {
                 Self::Stock(OpenStockOrdersPrimaryKeys {
@@ -451,9 +472,12 @@ impl OpenOrdersUpdateKeys {
                 stock: Some(get_local_symbol(&contract)),
                 primary_exchange: Some(contract.primary_exchange.to_string()),
                 currency: Some(contract.currency.to_string()),
-                expiry: Some(contract.last_trade_date_or_contract_month.to_string()),
-                strike: Some(contract.strike),
-                multiplier: Some(contract.multiplier.to_string()),
+                expiry: contract
+                    .last_trade_date_or_contract_month
+                    .as_ref()
+                    .map(|v| v.to_string()),
+                strike: contract.strike,
+                multiplier: contract.multiplier,
                 option_type: Some(OptionType::from_str(&contract.right).unwrap()),
                 time: Some(Utc::now()),
                 quantity: Some(
