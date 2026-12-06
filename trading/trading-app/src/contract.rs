@@ -96,8 +96,12 @@ fn contracts_eq(a: &Contract, b: &Contract) -> bool {
     {
         a.right == b.right
             && a.last_trade_date_or_contract_month == b.last_trade_date_or_contract_month
-            && a.strike == b.strike
-            && a.multiplier == b.multiplier
+            // `OrderedFloat` canonicalises NaN and signed zero, matching the hash
+            // above; plain `f64` equality would make a NaN-strike key unfindable
+            // and leave `Eq` unsound.
+            && a.strike.map(ordered_float::OrderedFloat) == b.strike.map(ordered_float::OrderedFloat)
+            && a.multiplier.map(ordered_float::OrderedFloat)
+                == b.multiplier.map(ordered_float::OrderedFloat)
     } else {
         true
     };
