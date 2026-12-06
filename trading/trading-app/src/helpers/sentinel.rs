@@ -7,7 +7,10 @@
 //! loops.
 
 use chrono::{DateTime, Utc};
-use ibapi::{contracts::Contract, market_data::realtime::WhatToShow};
+use ibapi::{
+    contracts::{Contract, SecurityType},
+    market_data::realtime::WhatToShow,
+};
 
 use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
 
@@ -23,6 +26,9 @@ impl Sentinel for Contract {
     fn sentinel() -> Self {
         Contract {
             symbol: "__SENTINEL__".into(),
+            // A placeholder must still classify: `HistoricalDataFullKeys::from_data`
+            // rejects `AssetType::Unknown`, and a sentinel slot is a stock slot.
+            security_type: Some(SecurityType::Stock),
             ..Default::default()
         }
     }
