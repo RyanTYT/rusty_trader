@@ -54,7 +54,7 @@
 //! # let pool = sqlx::PgPool::connect(&url).await?;
 //! let strategy = format!("doc_open_orders_{}", std::process::id());
 //! let other = format!("{strategy}_other");
-//! let base = (std::process::id() % 10_000) as i32 * 10;
+//! let base = (std::process::id() % 10_000) as i64 * 10;
 //!
 //! let mut db = DbDirect::connect(&pool);
 //! for name in [&strategy, &other] {
@@ -63,10 +63,10 @@
 //!         .await?;
 //! }
 //!
-//! let order = |strategy: &str, perm_id: i32, order_id: i32, qty: f64| {
+//! let order = |strategy: &str, perm_id: i64, order_id: i64, qty: f64| {
 //!     OpenStockOrdersFullKeys {
 //!         order_perm_id: perm_id,
-//!         order_id,
+//!         order_id: order_id as i32,
 //!         strategy: strategy.to_string(),
 //!         stock: "AAPL".into(),
 //!         primary_exchange: "NASDAQ".into(),
@@ -121,7 +121,7 @@
 //!
 //! // Clean up the surviving row and both strategy rows.
 //! db.open_stock_orders()
-//!     .delete(&OpenStockOrdersPrimaryKeys { order_perm_id: base + 3, order_id: base + 3 })
+//!     .delete(&OpenStockOrdersPrimaryKeys { order_perm_id: base + 3, order_id: (base + 3) as i32 })
 //!     .await?;
 //! db.strategy()
 //!     .delete(&StrategyPrimaryKeys { strategy: strategy.clone() })
@@ -622,9 +622,9 @@ pub trait OpenOrdersOps {
     /// }
     /// let time = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
     ///     .expect("valid timestamp");
-    /// let order = |id: i32, strategy: &str, quantity: f64| OpenStockOrdersFullKeys {
+    /// let order = |id: i64, strategy: &str, quantity: f64| OpenStockOrdersFullKeys {
     ///     order_perm_id: id,
-    ///     order_id: id,
+    ///     order_id: id as i32,
     ///     strategy: strategy.to_string(),
     ///     stock: "AAPL".into(),
     ///     primary_exchange: "NASDAQ".into(),
@@ -659,11 +659,11 @@ pub trait OpenOrdersOps {
     /// );
     ///
     /// // Cleanup.
-    /// for id in [11, 12, 13] {
+    /// for id in [11_i64, 12, 13] {
     ///     db.open_stock_orders()
     ///         .delete(&OpenStockOrdersPrimaryKeys {
     ///             order_perm_id: id,
-    ///             order_id: id,
+    ///             order_id: id as i32,
     ///         })
     ///         .await?;
     /// }
@@ -712,7 +712,7 @@ pub trait OpenOrdersOps {
     /// let other = format!("{strategy}_other");
     /// // The primary key is only (order_perm_id, order_id), so derive ids from
     /// // the process id to keep concurrent/repeated doctest runs isolated.
-    /// let base = (std::process::id() as i32 % 100_000) * 10;
+    /// let base = (std::process::id() as i64 % 100_000) * 10;
     /// let (first, second, third) = (base + 1, base + 2, base + 3);
     /// let mut db = DbDirect::connect(&pool);
     ///
@@ -724,9 +724,9 @@ pub trait OpenOrdersOps {
     ///         })
     ///         .await?;
     /// }
-    /// let order = |id: i32, strategy: &str, quantity: f64| OpenStockOrdersFullKeys {
+    /// let order = |id: i64, strategy: &str, quantity: f64| OpenStockOrdersFullKeys {
     ///     order_perm_id: id,
-    ///     order_id: id,
+    ///     order_id: id as i32,
     ///     strategy: strategy.to_string(),
     ///     stock: "AAPL".into(),
     ///     primary_exchange: "NASDAQ".into(),
@@ -765,7 +765,7 @@ pub trait OpenOrdersOps {
     /// db.open_stock_orders()
     ///     .delete(&OpenStockOrdersPrimaryKeys {
     ///         order_perm_id: third,
-    ///         order_id: third,
+    ///         order_id: third as i32,
     ///     })
     ///     .await?;
     /// for name in [strategy, other] {
