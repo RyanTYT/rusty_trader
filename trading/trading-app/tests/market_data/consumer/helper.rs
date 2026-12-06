@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{DateTime, TimeZone, Utc};
-use ibapi::contracts::{Contract, SecurityType};
+use ibapi::contracts::{Contract, OptionRight, SecurityType};
 use ibapi::market_data::realtime::{Bar, WhatToShow};
 use rust_decimal::Decimal;
 use time::{OffsetDateTime, UtcOffset};
@@ -42,9 +42,9 @@ fn bar(secs: i64, o: f64, h: f64, l: f64, c: f64, v: f64) -> Bar {
         high: h,
         low: l,
         close: c,
-        volume: v,
-        wap: c,
-        count: 1,
+        volume: Some(v),
+        wap: Some(c),
+        count: Some(1),
     }
 }
 
@@ -71,7 +71,7 @@ fn series(start: i64, count: i64, base: f64) -> Vec<Bar> {
 fn stock() -> Contract {
     Contract {
         symbol: "AAPL".into(),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         currency: "USD".into(),
         primary_exchange: "NASDAQ".into(),
         exchange: "SMART".into(),
@@ -82,7 +82,7 @@ fn stock() -> Contract {
 fn forex(base: &str, quote: &str) -> Contract {
     Contract {
         symbol: base.into(),
-        security_type: SecurityType::ForexPair,
+        security_type: Some(SecurityType::ForexPair),
         currency: quote.into(),
         exchange: "IDEALPRO".into(),
         primary_exchange: "IDEALPRO".into(),
@@ -93,14 +93,14 @@ fn forex(base: &str, quote: &str) -> Contract {
 fn option() -> Contract {
     Contract {
         symbol: "AAPL".into(),
-        security_type: SecurityType::Option,
+        security_type: Some(SecurityType::Option),
         currency: "USD".into(),
         primary_exchange: "NASDAQ".into(),
         exchange: "SMART".into(),
-        right: "C".into(),
-        last_trade_date_or_contract_month: "20261218".into(),
-        strike: 150.0,
-        multiplier: "100".into(),
+        right: Some(OptionRight::Call),
+        last_trade_date_or_contract_month: Some(crate::common::expiry("20261218")),
+        strike: Some(150.0),
+        multiplier: Some(100.0),
         ..Default::default()
     }
 }
@@ -444,9 +444,9 @@ fn aggregate_bars_uses_the_instant_not_the_clock_offset() {
         high: 2.0,
         low: 0.5,
         close: 1.5,
-        volume: 1.0,
-        wap: 1.5,
-        count: 1,
+        volume: Some(1.0),
+        wap: Some(1.5),
+        count: Some(1),
     }];
 
     let (out, _) = run(&stock(), &WhatToShow::Trades, bars, 60);
@@ -473,7 +473,7 @@ fn aggregate_bars_option_contract_produces_options_variant() {
             assert_eq!(o.currency, "USD");
             assert_eq!(o.expiry, "20261218");
             assert_eq!(o.strike, 150.0);
-            assert_eq!(o.multiplier, "100");
+            assert_eq!(o.multiplier, 100.0);
             assert!(matches!(o.option_type, OptionType::Call), "right C -> Call");
             assert_eq!(o.time, stamp(0));
             assert_eq!((o.open, o.high, o.low, o.close), (100.0, 211.0, 0.0, 161.0));

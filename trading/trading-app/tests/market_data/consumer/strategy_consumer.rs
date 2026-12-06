@@ -50,7 +50,7 @@ type Ring = SpmcRingBuffer<Bar, CAP, NC>;
 fn contract(symbol: &str, security_type: SecurityType, currency: &str, pe: &str) -> Contract {
     Contract {
         symbol: symbol.into(),
-        security_type,
+        security_type: Some(security_type),
         currency: currency.into(),
         primary_exchange: pe.into(),
         exchange: "SMART".into(),
@@ -109,9 +109,9 @@ fn bar(secs: i64, close: f64) -> Bar {
         high: close + 1.0,
         low: close - 2.0,
         close,
-        volume: 1.0,
-        wap: close,
-        count: 1,
+        volume: Some(1.0),
+        wap: Some(close),
+        count: Some(1),
     }
 }
 
@@ -237,7 +237,7 @@ fn new_preserves_contract_and_what_to_show() {
     assert_eq!(c.contract.symbol.as_str(), "EUR");
     assert_eq!(c.contract.currency.as_str(), "USD");
     assert_eq!(c.contract.primary_exchange.as_str(), "IDEALPRO");
-    assert_eq!(c.contract.security_type, SecurityType::ForexPair);
+    assert_eq!(c.contract.security_type, Some(SecurityType::ForexPair));
     assert!(matches!(c.what_to_show, WhatToShow::Ask));
 }
 
@@ -276,7 +276,7 @@ fn sort_puts_forex_pairs_before_equities() {
         .map(|c| c.contract.symbol.as_str().to_string())
         .collect();
     assert_eq!(syms, vec!["ZZZ", "AAA", "BBB"]);
-    assert_eq!(v[0].contract.security_type, SecurityType::ForexPair);
+    assert_eq!(v[0].contract.security_type, Some(SecurityType::ForexPair));
 }
 
 #[test]

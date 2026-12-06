@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use ibapi::contracts::{Contract, SecurityType};
+use ibapi::contracts::{Contract, OptionRight, SecurityType};
 use ibapi::market_data::realtime::WhatToShow;
 use trading_app::market_data::feed::{DataSubscription, MarketDataHandler};
 
@@ -43,7 +43,7 @@ fn stock(symbol: &str, what: WhatToShow) -> DataSubscription {
     DataSubscription::new(
         Contract {
             symbol: symbol.into(),
-            security_type: SecurityType::Stock,
+            security_type: Some(SecurityType::Stock),
             currency: "USD".into(),
             primary_exchange: "NASDAQ".into(),
             exchange: "SMART".into(),
@@ -57,19 +57,23 @@ fn option(
     right: &str,
     expiry: &str,
     strike: f64,
-    multiplier: &str,
+    multiplier: f64,
     what: WhatToShow,
 ) -> DataSubscription {
     DataSubscription::new(
         Contract {
             symbol: "AAPL".into(),
-            security_type: SecurityType::Option,
+            security_type: Some(SecurityType::Option),
             currency: "USD".into(),
             primary_exchange: "NASDAQ".into(),
-            right: right.into(),
-            last_trade_date_or_contract_month: expiry.into(),
-            strike,
-            multiplier: multiplier.into(),
+            right: Some(match right {
+                "P" => ibapi::contracts::OptionRight::Put,
+                "C" => ibapi::contracts::OptionRight::Call,
+                _ => panic!("Failed to parse option right from &str to OptionRight"),
+            }),
+            last_trade_date_or_contract_month: Some(crate::common::expiry(expiry)),
+            strike: Some(strike),
+            multiplier: Some(multiplier),
             ..Default::default()
         },
         what,
@@ -89,7 +93,7 @@ fn lazy_pool() -> sqlx::PgPool {
 fn new_stores_contract_and_what_to_show() {
     let contract = Contract {
         symbol: "AAPL".into(),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         currency: "USD".into(),
         primary_exchange: "NASDAQ".into(),
         ..Default::default()
@@ -99,7 +103,7 @@ fn new_stores_contract_and_what_to_show() {
     assert_eq!(sub.contract.symbol.as_str(), "AAPL");
     assert_eq!(sub.contract.currency.as_str(), "USD");
     assert_eq!(sub.contract.primary_exchange.as_str(), "NASDAQ");
-    assert_eq!(sub.contract.security_type, SecurityType::Stock);
+    assert_eq!(sub.contract.security_type, Some(SecurityType::Stock));
     assert!(matches!(sub.what_to_show, WhatToShow::Trades));
 }
 
@@ -120,6 +124,7 @@ fn identical_subscriptions_are_equal_and_hash_equal() {
                 WhatToShow::Ask => WhatToShow::Ask,
                 WhatToShow::Trades => WhatToShow::Trades,
                 WhatToShow::MidPoint => WhatToShow::MidPoint,
+                WhatToShow::AggTrades => WhatToShow::AggTrades,
             },
         );
         let b = stock(
@@ -129,6 +134,7 @@ fn identical_subscriptions_are_equal_and_hash_equal() {
                 WhatToShow::Ask => WhatToShow::Ask,
                 WhatToShow::Trades => WhatToShow::Trades,
                 WhatToShow::MidPoint => WhatToShow::MidPoint,
+                WhatToShow::AggTrades => WhatToShow::AggTrades,
             },
         );
         assert_eq!(a, b, "same fields must compare equal");
@@ -171,10 +177,10 @@ fn non_option_ignores_option_only_fields() {
     // security_type != Option => right/expiry/strike/multiplier are not keyed.
     let a = stock("AAPL", WhatToShow::Trades);
     let mut c = a.contract.clone();
-    c.right = "P".into();
-    c.last_trade_date_or_contract_month = "20261218".into();
-    c.strike = 200.0;
-    c.multiplier = "100".into();
+    c.right = Some(OptionRight::Put);
+    c.last_trade_date_or_contract_month = Some(crate::common::expiry("20261218"));
+    c.strike = Some(200.0);
+    c.multiplier = Some(100.0);
     let b = DataSubscription::new(c, WhatToShow::Trades);
 
     assert_eq!(a, b);
@@ -200,6 +206,7 @@ fn all_four_what_to_show_variants_are_pairwise_distinct() {
                     WhatToShow::Ask => WhatToShow::Ask,
                     WhatToShow::Trades => WhatToShow::Trades,
                     WhatToShow::MidPoint => WhatToShow::MidPoint,
+                    WhatToShow::AggTrades => WhatToShow::AggTrades,
                 },
             );
             let sb = stock(
@@ -209,6 +216,7 @@ fn all_four_what_to_show_variants_are_pairwise_distinct() {
                     WhatToShow::Ask => WhatToShow::Ask,
                     WhatToShow::Trades => WhatToShow::Trades,
                     WhatToShow::MidPoint => WhatToShow::MidPoint,
+                    WhatToShow::AggTrades => WhatToShow::AggTrades,
                 },
             );
             if i == j {
@@ -240,7 +248,7 @@ fn different_symbol_currency_or_security_type_is_not_equal() {
         }),
         ("security_type", {
             let mut c = base.contract.clone();
-            c.security_type = SecurityType::CFD;
+            c.security_type = Some(SecurityType::CFD);
             DataSubscription::new(c, WhatToShow::Trades)
         }),
     ];
@@ -259,27 +267,27 @@ fn different_symbol_currency_or_security_type_is_not_equal() {
 
 #[test]
 fn option_identity_covers_right_expiry_strike_multiplier() {
-    let base = option("C", "20261218", 150.0, "100", WhatToShow::Trades);
-    let same = option("C", "20261218", 150.0, "100", WhatToShow::Trades);
+    let base = option("C", "20261218", 150.0, 100.0, WhatToShow::Trades);
+    let same = option("C", "20261218", 150.0, 100.0, WhatToShow::Trades);
     assert_eq!(base, same);
     assert_eq!(hash_of(&base), hash_of(&same));
 
     let variants = vec![
         (
             "right",
-            option("P", "20261218", 150.0, "100", WhatToShow::Trades),
+            option("P", "20261218", 150.0, 100.0, WhatToShow::Trades),
         ),
         (
             "expiry",
-            option("C", "20270115", 150.0, "100", WhatToShow::Trades),
+            option("C", "20270115", 150.0, 100.0, WhatToShow::Trades),
         ),
         (
             "strike",
-            option("C", "20261218", 155.0, "100", WhatToShow::Trades),
+            option("C", "20261218", 155.0, 100.0, WhatToShow::Trades),
         ),
         (
             "multiplier",
-            option("C", "20261218", 150.0, "10", WhatToShow::Trades),
+            option("C", "20261218", 150.0, 10.0, WhatToShow::Trades),
         ),
     ];
 
@@ -295,7 +303,7 @@ fn option_identity_covers_right_expiry_strike_multiplier() {
 
 #[test]
 fn option_versus_stock_with_same_symbol_is_not_equal() {
-    let o = option("C", "20261218", 150.0, "100", WhatToShow::Trades);
+    let o = option("C", "20261218", 150.0, 100.0, WhatToShow::Trades);
     let s = stock("AAPL", WhatToShow::Trades);
     assert_ne!(o, s);
     assert_ne!(s, o);
@@ -348,7 +356,7 @@ async fn fresh_handler_has_no_subscriptions() {
     );
     assert!(
         handler
-            .get_subsription(&option("C", "20261218", 150.0, "100", WhatToShow::Bid))
+            .get_subsription(&option("C", "20261218", 150.0, 100.0, WhatToShow::Bid))
             .is_none()
     );
 }

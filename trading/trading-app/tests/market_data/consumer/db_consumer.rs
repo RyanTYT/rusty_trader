@@ -48,7 +48,7 @@ fn asset_type_from_security_type_table() {
 
     for (security_type, expected) in cases {
         assert_eq!(
-            AssetType::from_str(security_type),
+            AssetType::from_str(&Some(security_type.clone())),
             *expected,
             "AssetType::from_str({security_type:?})"
         );
@@ -68,7 +68,7 @@ fn unsupported_security_types_fall_back_to_unknown() {
         SecurityType::ContinuousFuture,
     ] {
         assert_eq!(
-            AssetType::from_str(&security_type),
+            AssetType::from_str(&Some(security_type.clone())),
             AssetType::Unknown,
             "expected Unknown for {security_type:?}"
         );
@@ -84,8 +84,8 @@ fn asset_type_from_security_type_is_pure_and_repeatable() {
         SecurityType::Future,
         SecurityType::CFD,
     ] {
-        let first = AssetType::from_str(&security_type);
-        let second = AssetType::from_str(&security_type);
+        let first = AssetType::from_str(&Some(security_type.clone()));
+        let second = AssetType::from_str(&Some(security_type.clone()));
         assert_eq!(first, second, "no hidden state for {security_type:?}");
     }
 }

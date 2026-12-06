@@ -8,7 +8,6 @@
 //! (network round trip), and the 10 s detail timeout it owns.
 
 use std::mem::{align_of, size_of};
-use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Timelike, Utc};
 use chrono_tz::America::New_York;
