@@ -12,7 +12,7 @@ mod fx {
     use super::*;
     use trading_app::database::tables::DbTables;
 
-    fn seq(tag: &str) -> i32 {
+    fn seq(tag: &str) -> i64 {
         tag.rsplit('_')
             .next()
             .and_then(|s| s.parse().ok())
@@ -33,7 +33,7 @@ mod fx {
         CancelledOrdersFullKeys {
             time: Utc::now(),
             order_perm_id: seq(tag),
-            order_id: seq(tag),
+            order_id: seq(tag) as i32,
             strategy: STRATEGY.to_string(),
             stock: format!("AAPL_{tag}"),
             primary_exchange: "NASDAQ".to_string(),

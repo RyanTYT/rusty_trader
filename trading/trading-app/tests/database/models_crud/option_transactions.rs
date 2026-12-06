@@ -10,9 +10,9 @@ const EXCHANGE: &str = "NASDAQ";
 const CURRENCY: &str = "USD";
 const EXPIRY: &str = "20261218";
 const STRIKE: f64 = 150.0;
-const MULTIPLIER: &str = "100";
+const MULTIPLIER: f64 = 100.0;
 
-fn seq(tag: &str) -> i32 {
+fn seq(tag: &str) -> i64 {
     tag.rsplit('_')
         .next()
         .and_then(|s| s.parse().ok())
@@ -28,7 +28,7 @@ pub fn fk(tag: &str) -> OptionTransactionsFullKeys {
         currency: CURRENCY.to_string(),
         expiry: EXPIRY.to_string(),
         strike: STRIKE,
-        multiplier: MULTIPLIER.to_string(),
+        multiplier: MULTIPLIER,
         option_type: OptionType::Call,
         order_perm_id: seq(tag),
         time: Utc::now(),
@@ -78,7 +78,7 @@ pub fn uk_full(_tag: &str) -> OptionTransactionsUpdateKeys {
         currency: Some(CURRENCY.to_string()),
         expiry: Some(EXPIRY.to_string()),
         strike: Some(STRIKE),
-        multiplier: Some(MULTIPLIER.to_string()),
+        multiplier: Some(MULTIPLIER),
         option_type: Some(OptionType::Call),
         order_perm_id: Some(0),
         time: Some(Utc::now()),

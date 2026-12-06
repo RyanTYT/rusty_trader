@@ -9,7 +9,7 @@ const STRATEGY: &str = "test_stock_transactions";
 const EXCHANGE: &str = "NASDAQ";
 const CURRENCY: &str = "USD";
 
-fn seq(tag: &str) -> i32 {
+fn seq(tag: &str) -> i64 {
     tag.rsplit('_')
         .next()
         .and_then(|s| s.parse().ok())

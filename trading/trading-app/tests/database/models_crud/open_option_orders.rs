@@ -9,9 +9,9 @@ const EXCHANGE: &str = "NASDAQ";
 const CURRENCY: &str = "USD";
 const EXPIRY: &str = "20261218";
 const STRIKE: f64 = 150.0;
-const MULTIPLIER: &str = "100";
+const MULTIPLIER: f64 = 100.0;
 
-fn seq(tag: &str) -> i32 {
+fn seq(tag: &str) -> i64 {
     tag.rsplit('_')
         .next()
         .and_then(|s| s.parse().ok())
@@ -22,7 +22,7 @@ pub fn fk(tag: &str) -> OpenOptionOrdersFullKeys {
     let n = seq(tag);
     OpenOptionOrdersFullKeys {
         order_perm_id: n,
-        order_id: n,
+        order_id: n as i32,
         strategy: STRATEGY.to_string(),
         stock: format!("OOO_{tag}"),
         primary_exchange: EXCHANGE.to_string(),
@@ -32,7 +32,7 @@ pub fn fk(tag: &str) -> OpenOptionOrdersFullKeys {
         parent_order_id: 0,
         expiry: EXPIRY.to_string(),
         strike: STRIKE,
-        multiplier: MULTIPLIER.to_string(),
+        multiplier: MULTIPLIER,
         option_type: OptionType::Call,
         executions: vec![],
         filled: 0.0,
@@ -50,7 +50,7 @@ pub fn pk_other(tag: &str) -> OpenOptionOrdersPrimaryKeys {
     let n = seq(tag);
     OpenOptionOrdersPrimaryKeys {
         order_perm_id: n,
-        order_id: n,
+        order_id: n as i32,
     }
 }
 
@@ -85,7 +85,7 @@ pub fn uk_full(_tag: &str) -> OpenOptionOrdersUpdateKeys {
         parent_order_id: Some(0),
         expiry: Some(EXPIRY.to_string()),
         strike: Some(STRIKE),
-        multiplier: Some(MULTIPLIER.to_string()),
+        multiplier: Some(MULTIPLIER),
         option_type: Some(OptionType::Call),
         executions: Some(vec!["exec-1".to_string()]),
         filled: Some(25.0),
