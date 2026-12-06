@@ -9,7 +9,7 @@
 //!   `fill_model_for_order` + `CommissionModel::get_commission`, covered here.
 
 use chrono::{TimeZone, Utc};
-use ibapi::orders::{Action, Order};
+use ibapi::orders::{Action, ExecutionSide, Order, OrderType};
 use rust_decimal::Decimal;
 use trading_app::backtester::helpers::fill_model::{
     CommissionModel, FillEval, FillModel, ForexFillModel, LimitFillModel, MarketFillModel,
@@ -26,6 +26,9 @@ fn order(action: Action, qty: f64) -> Order {
     Order {
         action,
         total_quantity: qty,
+        // 6.x carries the type as an enum; an unset field panics in
+        // `fill_model_for_order`, and an untagged order means market.
+        order_type: Some(OrderType::Market),
         ..Default::default()
     }
 }
@@ -34,7 +37,7 @@ fn limit_order(action: Action, qty: f64, limit: f64) -> Order {
     Order {
         action,
         total_quantity: qty,
-        order_type: "LMT".to_string(),
+        order_type: Some(OrderType::Limit),
         limit_price: Some(limit),
         ..Default::default()
     }
@@ -129,7 +132,7 @@ fn non_positive_limit_price_means_market_order() {
     let b = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 105.0, 95.0, 102.0);
     for lp in [None, Some(0.0), Some(-1.0)] {
         let mut o = order(Action::Buy, 1.0);
-        o.order_type = "LMT".to_string();
+        o.order_type = Some(OrderType::Limit);
         o.limit_price = lp;
         let price = fill_price(&o, &b, 10.0);
         assert_close(price.unwrap(), 102.0 * 1.001, 1e-12);
@@ -155,7 +158,7 @@ fn options_bars_use_their_ohlc() {
         currency: "USD".to_string(),
         expiry: "20240621".to_string(),
         strike: 400.0,
-        multiplier: "100".to_string(),
+        multiplier: 100.0,
         option_type: trading_app::database::models::OptionType::Call,
         time,
         open: 5.0,
@@ -450,14 +453,14 @@ fn fill_model_for_order_dispatches_by_order_type_and_limit() {
 
     // LMT without a limit -> market fill at the close.
     let mut o = order(Action::Buy, 1.0);
-    o.order_type = "LMT".to_string();
+    o.order_type = Some(OrderType::Limit);
     let mut m = fill_model_for_order(&o, 0.0);
     assert!(m.is_immediate());
     assert_close(eval_price(m.evaluate(&b)).unwrap(), 102.0, 0.0);
 
     // STP with aux only -> market stop, fills at the stop on a breach.
     let mut o = order(Action::Sell, 1.0);
-    o.order_type = "STP".to_string();
+    o.order_type = Some(OrderType::Stop);
     o.aux_price = Some(95.0);
     let mut m = fill_model_for_order(&o, 5.0);
     let breach = bar(utc(2024, 6, 14, 14, 30, 0), 100.0, 106.0, 94.0, 104.0);
@@ -465,7 +468,7 @@ fn fill_model_for_order_dispatches_by_order_type_and_limit() {
 
     // STP + limit -> stop-limit (left alone until triggered).
     let mut o = order(Action::Sell, 1.0);
-    o.order_type = "STP".to_string();
+    o.order_type = Some(OrderType::Stop);
     o.aux_price = Some(95.0);
     o.limit_price = Some(94.0);
     let mut m = fill_model_for_order(&o, 5.0);
@@ -475,13 +478,18 @@ fn fill_model_for_order_dispatches_by_order_type_and_limit() {
     );
 
     // Market / midprice / midclose orders fill at the close.
-    for ty in ["MKT", "MIDPRICE", "MIDCLOSE", ""] {
+    for ty in [
+        OrderType::Market,
+        OrderType::Midprice,
+        OrderType::StopLimit,
+        OrderType::Unknown("MIDCLOSE".to_string()),
+    ] {
         let o = Order {
-            order_type: ty.to_string(),
+            order_type: Some(ty.clone()),
             ..order(Action::Buy, 1.0)
         };
         let mut m = fill_model_for_order(&o, 0.0);
-        assert!(m.is_immediate(), "order_type {ty}");
+        assert!(m.is_immediate(), "order_type {ty:?}");
         assert_close(eval_price(m.evaluate(&b)).unwrap(), 102.0, 0.0);
     }
 }
@@ -501,7 +509,7 @@ fn stop_market_fill_model_applies_pct_of_bar_slippage() {
 #[test]
 fn fill_model_for_order_uses_aux_price_default_zero_when_missing() {
     let mut o = order(Action::Buy, 1.0);
-    o.order_type = "STP".to_string();
+    o.order_type = Some(OrderType::Stop);
     // aux_price None -> stop 0.0. A buy stop breaches whenever high >= 0, so
     // every bar fills at 0 in the market-stop model (documented fallback, not
     // a live-order shape; a sell stop at 0 would never breach).
@@ -513,7 +521,7 @@ fn fill_model_for_order_uses_aux_price_default_zero_when_missing() {
 #[test]
 fn fill_model_for_order_stop_limit_ignores_zero_or_negative_limit() {
     let mut o = order(Action::Sell, 1.0);
-    o.order_type = "STP".to_string();
+    o.order_type = Some(OrderType::Stop);
     o.aux_price = Some(95.0);
     o.limit_price = Some(0.0);
     let mut m = fill_model_for_order(&o, 0.0);
@@ -538,20 +546,20 @@ fn synthetic_execution_mirrors_prod_execution_conventions() {
     assert_eq!(data.execution.execution_id, "bt-7");
     assert_eq!(data.execution.time, "20240614 16:30:00");
     assert_eq!(data.execution.exchange, "SMART");
-    assert_eq!(data.execution.side, "BOT");
+    assert_eq!(data.execution.side, ExecutionSide::Bought);
     assert_eq!(data.execution.shares, 10.5);
     assert_eq!(data.execution.price, 412.34);
-    assert_eq!(data.execution.order_reference, "noise");
+    assert_eq!(data.execution.order_ref, "noise");
     assert_eq!(data.execution.cumulative_quantity, 10.5);
     assert_eq!(data.execution.average_price, 412.34);
-    assert_eq!(data.execution.account_number, "backtest");
+    assert_eq!(data.execution.account, "backtest");
     assert_eq!(data.execution.client_id, 0);
     assert_eq!(data.execution.perm_id, 0);
-    assert_eq!(data.execution.liquidation, 0);
+    assert!(!data.execution.is_liquidation);
     assert_eq!(data.execution.ev_rule, "");
     assert!(data.execution.ev_multiplier.is_none());
     assert_eq!(data.execution.model_code, "");
-    assert!(!data.execution.pending_price_revision);
+    assert!(!data.execution.is_price_revision_pending);
     assert_eq!(data.execution.submitter, "");
     assert_eq!(data.contract.symbol.to_string(), "QQQ");
 }
@@ -568,7 +576,11 @@ fn synthetic_execution_sell_sides_are_all_sld_and_qty_is_absolute() {
             utc(2024, 6, 14, 14, 30, 0),
             "s",
         );
-        assert_eq!(data.execution.side, "SLD", "action {action:?}");
+        assert_eq!(
+            data.execution.side,
+            ExecutionSide::Sold,
+            "action {action:?}"
+        );
         assert_eq!(data.execution.shares, 3.0);
         assert_eq!(data.execution.cumulative_quantity, 3.0);
     }
@@ -628,7 +640,7 @@ fn synthetic_execution_escapes_no_fields_and_keeps_contract_identity() {
     );
     assert_eq!(data.execution.exchange, "ARCA");
     assert_eq!(data.execution.execution_id, "bt-42");
-    assert_eq!(data.execution.order_reference, "relative");
+    assert_eq!(data.execution.order_ref, "relative");
     // request_id default (no historical stream in backtest).
     assert_eq!(data.request_id, 0);
 }
@@ -660,7 +672,7 @@ fn synthetic_execution_accepts_forex_contract_identity() {
         utc(2024, 6, 14, 14, 30, 0),
         "fx",
     );
-    assert_eq!(data.execution.side, "SLD");
+    assert_eq!(data.execution.side, ExecutionSide::Sold);
     assert_eq!(data.execution.exchange, "IDEALPRO");
     assert_eq!(data.contract.symbol.to_string(), "USD");
     assert_eq!(data.contract.currency.to_string(), "SGD");

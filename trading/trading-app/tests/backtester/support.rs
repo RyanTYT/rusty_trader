@@ -26,7 +26,7 @@ pub fn utc(y: i32, m: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime<Utc> {
 pub fn stock(symbol: &str) -> Contract {
     Contract {
         symbol: symbol.into(),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         exchange: "SMART".into(),
         primary_exchange: "NASDAQ".into(),
         currency: "USD".into(),
@@ -38,7 +38,7 @@ pub fn stock(symbol: &str) -> Contract {
 pub fn stock_full(symbol: &str, primary_exchange: &str, currency: &str) -> Contract {
     Contract {
         symbol: symbol.into(),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         exchange: "SMART".into(),
         primary_exchange: primary_exchange.into(),
         currency: currency.into(),
@@ -50,7 +50,7 @@ pub fn stock_full(symbol: &str, primary_exchange: &str, currency: &str) -> Contr
 pub fn forex(base: &str, quote: &str) -> Contract {
     Contract {
         symbol: base.into(),
-        security_type: SecurityType::ForexPair,
+        security_type: Some(SecurityType::ForexPair),
         exchange: "IDEALPRO".into(),
         primary_exchange: "".into(),
         currency: quote.into(),
@@ -124,5 +124,3 @@ pub fn assert_close(actual: f64, expected: f64, eps: f64) {
         (actual - expected).abs()
     );
 }
-
-
