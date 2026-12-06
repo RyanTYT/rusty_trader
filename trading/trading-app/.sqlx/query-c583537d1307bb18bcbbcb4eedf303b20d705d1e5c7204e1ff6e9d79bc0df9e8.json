@@ -11,7 +11,7 @@
         "Varchar",
         "Varchar",
         "Float8",
-        "Varchar",
+        "Float8",
         {
           "Custom": {
             "name": "option_type",

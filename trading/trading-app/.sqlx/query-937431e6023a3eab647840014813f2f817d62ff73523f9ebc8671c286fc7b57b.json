@@ -17,7 +17,7 @@
         "Text",
         "Text",
         "Float8",
-        "Text",
+        "Float8",
         {
           "Custom": {
             "name": "option_type",

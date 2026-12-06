@@ -31,7 +31,7 @@
       {
         "ordinal": 5,
         "name": "order_perm_id!",
-        "type_info": "Int4"
+        "type_info": "Int8"
       },
       {
         "ordinal": 6,

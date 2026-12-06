@@ -31,7 +31,7 @@
       {
         "ordinal": 5,
         "name": "multiplier!",
-        "type_info": "Varchar"
+        "type_info": "Float8"
       },
       {
         "ordinal": 6,
