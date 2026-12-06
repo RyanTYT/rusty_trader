@@ -68,9 +68,9 @@ fn bar(secs: i64, o: f64, h: f64, l: f64, c: f64, v: f64) -> Bar {
         high: h,
         low: l,
         close: c,
-        volume: v,
-        wap: c,
-        count: 3,
+        volume: Some(v),
+        wap: Some(c),
+        count: Some(3),
     }
 }
 
@@ -82,7 +82,7 @@ fn stock() -> Contract {
     Contract {
         contract_id: 265598,
         symbol: "AAPL".into(),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         exchange: "SMART".into(),
         primary_exchange: "NASDAQ".into(),
         currency: "USD".into(),
@@ -112,7 +112,7 @@ fn producer_new_exposes_contract_and_what_to_show() {
 
     assert_eq!(p.contract.contract_id, 265598);
     assert_eq!(p.contract.symbol.as_str(), "AAPL");
-    assert_eq!(p.contract.security_type, SecurityType::Stock);
+    assert_eq!(p.contract.security_type, Some(SecurityType::Stock));
     assert_eq!(p.contract.primary_exchange.as_str(), "NASDAQ");
     assert!(matches!(p.what_to_show, WhatToShow::Bid));
 }
@@ -276,9 +276,9 @@ fn producer_to_consumer_preserves_exact_bar_fields() {
     assert_eq!(got.high, 13.25);
     assert_eq!(got.low, 11.75);
     assert_eq!(got.close, 13.0);
-    assert_eq!(got.volume, 4_321.0);
-    assert_eq!(got.wap, 13.0);
-    assert_eq!(got.count, 3);
+    assert_eq!(got.volume, Some(4_321.0));
+    assert_eq!(got.wap, Some(13.0));
+    assert_eq!(got.count, Some(3));
     assert_eq!(got, sent);
 }
 

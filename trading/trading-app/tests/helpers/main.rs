@@ -20,6 +20,9 @@
 //!     `test_internals` (only `timeout` is, src/lib.rs:47). Covering them would
 //!     need a src-level re-export; no src edits were made.
 
+#[path = "../common/ibkr.rs"]
+mod ibkr;
+
 mod allocator;
 mod contract;
 mod sentinel;

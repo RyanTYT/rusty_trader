@@ -17,7 +17,7 @@
 //! Covering it externally would need a src-level helper that fabricates a
 //! subscription; no src edits were made.
 
-use ibapi::Client;
+use ibapi::{Client, contracts::OptionRight};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -41,7 +41,7 @@ fn contract(
 ) -> Contract {
     Contract {
         symbol: Symbol::from(symbol),
-        security_type,
+        security_type: Some(security_type),
         exchange: Exchange::from(exchange),
         primary_exchange: Exchange::from(primary_exchange),
         currency: Currency::from(currency),
@@ -224,15 +224,15 @@ fn yahoo_ticker_from_contract_exchange_table() {
 #[test]
 fn yahoo_ticker_from_contract_rejects_options() {
     let call_option = Contract {
-        right: "C".to_string(),
-        strike: 200.0,
-        last_trade_date_or_contract_month: "20261218".to_string(),
+        right: Some(OptionRight::Call),
+        strike: Some(200.0),
+        last_trade_date_or_contract_month: Some(crate::common::expiry("20261218")),
         ..stock("AAPL", "SMART", "NASDAQ", "USD")
     };
     let put_option = Contract {
-        right: "P".to_string(),
-        strike: 150.0,
-        last_trade_date_or_contract_month: "20270115".to_string(),
+        right: Some(OptionRight::Put),
+        strike: Some(150.0),
+        last_trade_date_or_contract_month: Some(crate::common::expiry("20270115")),
         ..stock("AAPL", "SMART", "NASDAQ", "USD")
     };
 
@@ -240,14 +240,14 @@ fn yahoo_ticker_from_contract_rejects_options() {
     // the underlying's quote would price the option wrongly.
     assert_eq!(
         Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&Contract {
-            security_type: SecurityType::Option,
+            security_type: Some(SecurityType::Option),
             ..call_option
         }),
         None
     );
     assert_eq!(
         Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&Contract {
-            security_type: SecurityType::Option,
+            security_type: Some(SecurityType::Option),
             ..put_option
         }),
         None
@@ -257,14 +257,14 @@ fn yahoo_ticker_from_contract_rejects_options() {
     // encoding (Yahoo indices need a leading '^', which is never added).
     assert_eq!(
         Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&Contract {
-            security_type: SecurityType::Bond,
+            security_type: Some(SecurityType::Bond),
             ..stock("US912828", "SMART", "NYSE", "USD")
         }),
         Some("US912828".to_string())
     );
     assert_eq!(
         Consolidator::<Arc<Client>>::yahoo_ticker_from_contract(&Contract {
-            security_type: SecurityType::Index,
+            security_type: Some(SecurityType::Index),
             ..stock("SPX", "SMART", "CBOE", "USD")
         }),
         Some("SPX".to_string())
@@ -367,22 +367,17 @@ fn historical_data_config_new_constructs_every_supported_form() {
     assert_send_static::<HistoricalDataConfig>();
 
     let cases = [
+        (Duration::days(1), BarSize::Min, WhatToShow::Trades, true),
         (
-            Duration::from("1 D"),
-            BarSize::Min,
-            WhatToShow::Trades,
-            true,
-        ),
-        (
-            Duration::from("2 W"),
+            Duration::weeks(2),
             BarSize::Min5,
             WhatToShow::MidPoint,
             false,
         ),
-        (Duration::from("6 M"), BarSize::Hour, WhatToShow::Bid, true),
-        (Duration::from("1 Y"), BarSize::Day, WhatToShow::Ask, false),
+        (Duration::months(6), BarSize::Hour, WhatToShow::Bid, true),
+        (Duration::years(1), BarSize::Day, WhatToShow::Ask, false),
         (
-            Duration::from("3600 S"),
+            Duration::seconds(3600),
             BarSize::Sec,
             WhatToShow::BidAsk,
             true,
@@ -546,12 +541,8 @@ fn arc_price_supplier_forwards_error_verbatim() {
 async fn arc_price_supplier_forwards_populate_historical_data_to_inner() {
     let inner = Arc::new(FakePriceSupplier::ok(1.0));
     let contract = stock("7203", "SMART", "TSEJ", "JPY");
-    let config = HistoricalDataConfig::new(
-        Duration::from("5 D"),
-        BarSize::Min5,
-        WhatToShow::Trades,
-        false,
-    );
+    let config =
+        HistoricalDataConfig::new(Duration::days(5), BarSize::Min5, WhatToShow::Trades, false);
     let config_addr = &config as *const HistoricalDataConfig as usize;
 
     let out = <Arc<FakePriceSupplier> as PriceSupplier>::populate_historical_data(

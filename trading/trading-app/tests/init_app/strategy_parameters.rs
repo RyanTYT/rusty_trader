@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use ibapi::contracts::{Contract, Currency, Exchange, SecurityType, Symbol};
+use ibapi::contracts::{Contract, Currency, Exchange, OptionRight, SecurityType, Symbol};
 use ibapi::prelude::RealtimeWhatToShow;
 use trading_app::market_data::feed::DataSubscription;
 use trading_app::strategy::manual::Manual;
@@ -28,7 +28,7 @@ use super::lazy_pool;
 fn stock(symbol: &str, primary_exchange: &str, currency: &str) -> Contract {
     Contract {
         symbol: Symbol::from(symbol),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         exchange: Exchange::from("SMART"),
         primary_exchange: Exchange::from(primary_exchange),
         currency: Currency::from(currency),
@@ -36,17 +36,21 @@ fn stock(symbol: &str, primary_exchange: &str, currency: &str) -> Contract {
     }
 }
 
-fn option(symbol: &str, right: &str, expiry: &str, strike: f64, multiplier: &str) -> Contract {
+fn option(symbol: &str, right: &str, expiry: &str, strike: f64, multiplier: f64) -> Contract {
     Contract {
         symbol: Symbol::from(symbol),
-        security_type: SecurityType::Option,
+        security_type: Some(SecurityType::Option),
         exchange: Exchange::from("SMART"),
         primary_exchange: Exchange::from("NASDAQ"),
         currency: Currency::from("USD"),
-        right: right.to_string(),
-        last_trade_date_or_contract_month: expiry.to_string(),
-        strike,
-        multiplier: multiplier.to_string(),
+        right: Some(match right {
+            "C" => ibapi::contracts::OptionRight::Call,
+            "P" => ibapi::contracts::OptionRight::Put,
+            _ => panic!("Failed to convert right from &str to OptionRight"),
+        }),
+        last_trade_date_or_contract_month: Some(crate::ibkr::expiry(expiry)),
+        strike: Some(strike),
+        multiplier: Some(multiplier),
         ..Default::default()
     }
 }
@@ -70,6 +74,7 @@ fn what_label(what: RealtimeWhatToShow) -> &'static str {
         RealtimeWhatToShow::Ask => "ask",
         RealtimeWhatToShow::Trades => "trades",
         RealtimeWhatToShow::MidPoint => "midpoint",
+        RealtimeWhatToShow::AggTrades => "agg_trades",
     }
 }
 
@@ -102,7 +107,7 @@ fn manual_parameters_fields() {
         assert_eq!(s.contract.symbol.as_str(), "SPY");
         assert_eq!(s.contract.primary_exchange.as_str(), "ARCA");
         assert_eq!(s.contract.currency.as_str(), "USD");
-        assert_eq!(s.contract.security_type, SecurityType::Stock);
+        assert_eq!(s.contract.security_type, Some(SecurityType::Stock));
     }
 }
 
@@ -235,11 +240,11 @@ fn data_subscription_identity_matrix() {
         (
             "option: identical",
             sub(
-                option("AAPL", "C", "20270115", 150.0, "100"),
+                option("AAPL", "C", "20270115", 150.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             sub(
-                option("AAPL", "C", "20270115", 150.0, "100"),
+                option("AAPL", "C", "20270115", 150.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             true,
@@ -247,11 +252,11 @@ fn data_subscription_identity_matrix() {
         (
             "option: different right",
             sub(
-                option("AAPL", "C", "20270115", 150.0, "100"),
+                option("AAPL", "C", "20270115", 150.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             sub(
-                option("AAPL", "P", "20270115", 150.0, "100"),
+                option("AAPL", "P", "20270115", 150.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             false,
@@ -259,11 +264,11 @@ fn data_subscription_identity_matrix() {
         (
             "option: different expiry",
             sub(
-                option("AAPL", "C", "20270115", 150.0, "100"),
+                option("AAPL", "C", "20270115", 150.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             sub(
-                option("AAPL", "C", "20270219", 150.0, "100"),
+                option("AAPL", "C", "20270219", 150.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             false,
@@ -271,11 +276,11 @@ fn data_subscription_identity_matrix() {
         (
             "option: different strike",
             sub(
-                option("AAPL", "C", "20270115", 150.0, "100"),
+                option("AAPL", "C", "20270115", 150.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             sub(
-                option("AAPL", "C", "20270115", 155.0, "100"),
+                option("AAPL", "C", "20270115", 155.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             false,
@@ -283,11 +288,11 @@ fn data_subscription_identity_matrix() {
         (
             "option: different multiplier",
             sub(
-                option("AAPL", "C", "20270115", 150.0, "100"),
+                option("AAPL", "C", "20270115", 150.0, 100.0),
                 RealtimeWhatToShow::Trades,
             ),
             sub(
-                option("AAPL", "C", "20270115", 150.0, "10"),
+                option("AAPL", "C", "20270115", 150.0, 10.0),
                 RealtimeWhatToShow::Trades,
             ),
             false,
@@ -296,10 +301,10 @@ fn data_subscription_identity_matrix() {
             "stock: option fields are ignored",
             sub(
                 Contract {
-                    right: "C".to_string(),
-                    last_trade_date_or_contract_month: "20270115".to_string(),
-                    strike: 150.0,
-                    multiplier: "100".to_string(),
+                    right: Some(OptionRight::Call),
+                    last_trade_date_or_contract_month: Some(crate::ibkr::expiry("20270115")),
+                    strike: Some(150.0),
+                    multiplier: Some(100.0),
                     ..base.clone()
                 },
                 RealtimeWhatToShow::Trades,
@@ -347,7 +352,7 @@ trait WithSecurityType {
 
 impl WithSecurityType for Contract {
     fn with_security_type(mut self, security_type: SecurityType) -> Contract {
-        self.security_type = security_type;
+        self.security_type = Some(security_type);
         self
     }
 }

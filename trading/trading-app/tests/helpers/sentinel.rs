@@ -28,7 +28,7 @@ fn bar(
 fn stock(symbol: &str, exchange: &str, primary_exchange: &str, currency: &str) -> Contract {
     Contract {
         symbol: symbol.into(),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         exchange: exchange.into(),
         primary_exchange: primary_exchange.into(),
         currency: currency.into(),
@@ -46,10 +46,11 @@ fn contract_sentinel_is_marked_only_by_its_symbol() {
     assert_eq!(sentinel.exchange.as_str(), "SMART");
     assert_eq!(sentinel.primary_exchange.as_str(), "");
     assert_eq!(sentinel.currency.as_str(), "USD");
-    assert_eq!(sentinel.security_type, SecurityType::Stock);
-    assert_eq!(sentinel.strike, 0.0);
-    assert_eq!(sentinel.right, "");
-    assert_eq!(sentinel.multiplier, "");
+    assert_eq!(sentinel.security_type, Some(SecurityType::Stock));
+    // 6.x normalises an unset/zero strike to `None`.
+    assert_eq!(sentinel.strike, None);
+    assert_eq!(sentinel.right, None);
+    assert_eq!(sentinel.multiplier, None);
     assert!(Contract::is_sentinel(&sentinel));
 
     // A default contract is not a sentinel.
@@ -146,7 +147,14 @@ fn historical_is_sentinel_is_an_exact_epoch_comparison() {
     assert!(!HistoricalDataFullKeys::is_sentinel(&one_ns_after));
 
     // Option variant: any right/strike/expiry at the epoch is a sentinel.
-    let option_contract = Contract::option("AAPL", "20261218", 200.0, "C");
+    let mut option_contract = Contract::option(
+        "AAPL",
+        crate::ibkr::expiration_date("20261218"),
+        200.0,
+        ibapi::contracts::OptionRight::Call,
+    );
+    // A real option arrives with its multiplier; `from_data` refuses one without.
+    option_contract.multiplier = Some(100.0);
     let option_bar = bar(&option_contract, &WhatToShow::Trades, epoch());
     let HistoricalDataFullKeys::Options(key) = &option_bar else {
         panic!("option contract must build HistoricalDataFullKeys::Options");
@@ -161,7 +169,7 @@ fn historical_is_sentinel_is_an_exact_epoch_comparison() {
     let forex_contract = Contract {
         symbol: "EUR".into(),
         currency: "USD".into(),
-        security_type: SecurityType::ForexPair,
+        security_type: Some(SecurityType::ForexPair),
         ..Default::default()
     };
     let forex_bar = bar(&forex_contract, &WhatToShow::Bid, epoch());

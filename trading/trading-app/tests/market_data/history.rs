@@ -40,14 +40,14 @@ fn two_trading_days_of_bars() -> Vec<Bar> {
         let mut timestamp = day + Duration::hours(14) + Duration::minutes(30);
         for _ in 0..78 {
             bars.push(Bar {
-                date: timestamp,
+                date: ibapi::market_data::historical::BarTimestamp::DateTime(timestamp),
                 open: 100.0,
                 high: 101.0,
                 low: 99.0,
                 close: 100.5,
-                volume: 1_000.0,
-                wap: 100.5,
-                count: 10,
+                volume: Some(1_000.0),
+                wap: Some(100.5),
+                count: Some(10),
             });
             timestamp += Duration::minutes(5);
         }
@@ -80,7 +80,7 @@ async fn update_at_least_n_days_data_fetches_missing_bars_once() {
     let contract = contract();
     let bars = two_trading_days_of_bars();
     assert_eq!(bars.len(), 156);
-    assert_eq!(contract.security_type, SecurityType::Stock);
+    assert_eq!(contract.security_type, Some(SecurityType::Stock));
 
     let client = FakeClient::new().with_historical_bars(bars);
     let consolidator = Consolidator::<FakeClient, FakeScheduler>::new(

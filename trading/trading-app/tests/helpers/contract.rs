@@ -10,7 +10,7 @@
 //!     payloads, extra `FX:` segments, and the missing-quote panic.
 
 use chrono::{DateTime, Utc};
-use ibapi::contracts::{Contract, SecurityType};
+use ibapi::contracts::{Contract, OptionRight, SecurityType};
 use trading_app::database::models::{
     OpenOptionOrdersFullKeys, OpenStockOrdersFullKeys, OptionType,
 };
@@ -29,7 +29,7 @@ fn epoch() -> DateTime<Utc> {
 fn stock_contract(symbol: &str, primary_exchange: &str, currency: &str) -> Contract {
     Contract {
         symbol: symbol.into(),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         exchange: "SMART".into(),
         primary_exchange: primary_exchange.into(),
         currency: currency.into(),
@@ -57,7 +57,7 @@ fn target_option(
     strike: f64,
     primary_exchange: &str,
     currency: &str,
-    multiplier: &str,
+    multiplier: f64,
 ) -> TargetPositionsQtyDiff {
     TargetPositionsQtyDiff::Options(TargetOptionPositionsQtyDiff {
         strategy: "s".to_string(),
@@ -66,7 +66,7 @@ fn target_option(
         currency: currency.to_string(),
         expiry: "20261218".to_string(),
         strike,
-        multiplier: multiplier.to_string(),
+        multiplier: multiplier,
         option_type,
         avg_price: 5.0,
         qty_diff: -3.0,
@@ -134,7 +134,10 @@ fn get_contract_from_target_stock_table() {
             case.currency,
         )));
         assert_eq!(
-            contract.security_type, case.expected_security_type,
+            contract
+                .security_type
+                .expect("Expected security_type not to be None"),
+            case.expected_security_type,
             "{}",
             case.label
         );
@@ -170,8 +173,8 @@ fn get_contract_from_target_stock_table() {
 #[test]
 fn get_contract_from_target_option_table() {
     let cases = [
-        (OptionType::Call, "C", 200.0),
-        (OptionType::Put, "P", 150.5),
+        (OptionType::Call, OptionRight::Call, 200.0),
+        (OptionType::Put, OptionRight::Put, 150.5),
     ];
 
     for (option_type, right, strike) in cases {
@@ -181,12 +184,12 @@ fn get_contract_from_target_option_table() {
             strike,
             "NASDAQ",
             "USD",
-            "100",
+            100.0,
         )));
 
         assert_eq!(
             contract.security_type,
-            SecurityType::Option,
+            Some(SecurityType::Option),
             "{option_type:?}"
         );
         assert_eq!(contract.symbol.as_str(), "AAPL", "{option_type:?}");
@@ -197,13 +200,14 @@ fn get_contract_from_target_option_table() {
             "{option_type:?}"
         );
         assert_eq!(contract.currency.as_str(), "USD", "{option_type:?}");
-        assert_eq!(contract.right, right, "{option_type:?}");
+        assert_eq!(contract.right, Some(right), "{option_type:?}");
         assert_eq!(
-            contract.last_trade_date_or_contract_month, "20261218",
+            crate::ibkr::expiry_text(&contract.last_trade_date_or_contract_month).as_deref(),
+            Some("20261218"),
             "{option_type:?}"
         );
-        assert_eq!(contract.strike, strike, "{option_type:?}");
-        assert_eq!(contract.multiplier, "100", "{option_type:?}");
+        assert_eq!(contract.strike, Some(strike), "{option_type:?}");
+        assert_eq!(contract.multiplier, Some(100.0), "{option_type:?}");
     }
 }
 
@@ -231,7 +235,7 @@ fn open_option(
     strike: f64,
     primary_exchange: &str,
     currency: &str,
-    multiplier: &str,
+    multiplier: f64,
 ) -> OpenOrdersFullKeys {
     OpenOrdersFullKeys::Options(OpenOptionOrdersFullKeys {
         order_perm_id: 1,
@@ -242,7 +246,7 @@ fn open_option(
         currency: currency.to_string(),
         expiry: "20261218".to_string(),
         strike,
-        multiplier: multiplier.to_string(),
+        multiplier: multiplier,
         option_type,
         time: epoch(),
         quantity: 10.0,
@@ -300,7 +304,10 @@ fn get_contract_from_open_orders_stock_table() {
             case.currency,
         )));
         assert_eq!(
-            contract.security_type, case.expected_security_type,
+            contract
+                .security_type
+                .expect("Expected contract security_type not to be None"),
+            case.expected_security_type,
             "{}",
             case.label
         );
@@ -336,8 +343,8 @@ fn get_contract_from_open_orders_stock_table() {
 #[test]
 fn get_contract_from_open_orders_option_table() {
     let cases = [
-        (OptionType::Call, "C", 200.0),
-        (OptionType::Put, "P", 150.5),
+        (OptionType::Call, OptionRight::Call, 200.0),
+        (OptionType::Put, OptionRight::Put, 150.5),
     ];
 
     for (option_type, right, strike) in cases {
@@ -347,12 +354,12 @@ fn get_contract_from_open_orders_option_table() {
             strike,
             "NYSE",
             "USD",
-            "10",
+            10.0,
         )));
 
         assert_eq!(
             contract.security_type,
-            SecurityType::Option,
+            Some(SecurityType::Option),
             "{option_type:?}"
         );
         assert_eq!(contract.symbol.as_str(), "AAPL", "{option_type:?}");
@@ -363,13 +370,14 @@ fn get_contract_from_open_orders_option_table() {
             "{option_type:?}"
         );
         assert_eq!(contract.currency.as_str(), "USD", "{option_type:?}");
-        assert_eq!(contract.right, right, "{option_type:?}");
+        assert_eq!(contract.right, Some(right), "{option_type:?}");
         assert_eq!(
-            contract.last_trade_date_or_contract_month, "20261218",
+            crate::ibkr::expiry_text(&contract.last_trade_date_or_contract_month).as_deref(),
+            Some("20261218"),
             "{option_type:?}"
         );
-        assert_eq!(contract.strike, strike, "{option_type:?}");
-        assert_eq!(contract.multiplier, "10", "{option_type:?}");
+        assert_eq!(contract.strike, Some(strike), "{option_type:?}");
+        assert_eq!(contract.multiplier, Some(10.0), "{option_type:?}");
     }
 }
 
@@ -389,7 +397,7 @@ fn get_local_symbol_edge_cases() {
         (
             "future prefix is kept even with a blank symbol",
             Contract {
-                security_type: SecurityType::Future,
+                security_type: Some(SecurityType::Future),
                 ..stock_contract("", "", "USD")
             },
             "FUT:",
@@ -397,7 +405,7 @@ fn get_local_symbol_edge_cases() {
         (
             "forex formats missing parts verbatim",
             Contract {
-                security_type: SecurityType::ForexPair,
+                security_type: Some(SecurityType::ForexPair),
                 ..stock_contract("", "", "")
             },
             "FX:/",
@@ -405,7 +413,7 @@ fn get_local_symbol_edge_cases() {
         (
             "CFD prefix is kept even with a blank symbol",
             Contract {
-                security_type: SecurityType::CFD,
+                security_type: Some(SecurityType::CFD),
                 ..stock_contract("", "", "USD")
             },
             "CFD:",
@@ -418,7 +426,7 @@ fn get_local_symbol_edge_cases() {
         (
             "ContinuousFuture is Unknown -> symbol only",
             Contract {
-                security_type: SecurityType::ContinuousFuture,
+                security_type: Some(SecurityType::ContinuousFuture),
                 ..stock_contract("ES", "CME", "USD")
             },
             "ES",
@@ -426,7 +434,7 @@ fn get_local_symbol_edge_cases() {
         (
             "FuturesOption is Unknown -> symbol only",
             Contract {
-                security_type: SecurityType::FuturesOption,
+                security_type: Some(SecurityType::FuturesOption),
                 ..stock_contract("ES", "CME", "USD")
             },
             "ES",
@@ -434,7 +442,7 @@ fn get_local_symbol_edge_cases() {
         (
             "Warrant is Unknown -> symbol only",
             Contract {
-                security_type: SecurityType::Warrant,
+                security_type: Some(SecurityType::Warrant),
                 ..stock_contract("ABC.WS", "NYSE", "USD")
             },
             "ABC.WS",
@@ -541,7 +549,10 @@ fn build_contract_from_stock_prefix_edge_cases() {
             &case.currency.to_string(),
         );
         assert_eq!(
-            contract.security_type, case.expected_security_type,
+            contract
+                .security_type
+                .expect("Expected security_type not to be None"),
+            case.expected_security_type,
             "{}",
             case.label
         );

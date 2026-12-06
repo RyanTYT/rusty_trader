@@ -51,7 +51,7 @@ use std::{
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::{America::New_York, Tz, UTC};
-use ibapi::contracts::{Contract, Currency, Exchange, SecurityType, Symbol};
+use ibapi::contracts::{Contract, Currency, Exchange, OptionRight, SecurityType, Symbol};
 
 use trading_app::{
     database::models::{
@@ -90,7 +90,7 @@ fn epoch() -> DateTime<Utc> {
 fn stock(symbol: &str, exchange: &str, primary_exchange: &str, currency: &str) -> Contract {
     Contract {
         symbol: Symbol::from(symbol),
-        security_type: SecurityType::Stock,
+        security_type: Some(SecurityType::Stock),
         exchange: Exchange::from(exchange),
         primary_exchange: Exchange::from(primary_exchange),
         currency: Currency::from(currency),
@@ -101,24 +101,28 @@ fn stock(symbol: &str, exchange: &str, primary_exchange: &str, currency: &str) -
 fn forex(base: &str, quote: &str) -> Contract {
     Contract {
         symbol: Symbol::from(base),
-        security_type: SecurityType::ForexPair,
+        security_type: Some(SecurityType::ForexPair),
         exchange: Exchange::from("IDEALPRO"),
         currency: Currency::from(quote),
         ..Default::default()
     }
 }
 
-fn option(symbol: &str, right: &str, expiry: &str, strike: f64, multiplier: &str) -> Contract {
+fn option(symbol: &str, right: &str, expiry: &str, strike: f64, multiplier: f64) -> Contract {
     Contract {
         symbol: Symbol::from(symbol),
-        security_type: SecurityType::Option,
+        security_type: Some(SecurityType::Option),
         exchange: Exchange::from("SMART"),
         primary_exchange: Exchange::from("NASDAQ"),
         currency: Currency::from("USD"),
-        right: right.to_string(),
-        last_trade_date_or_contract_month: expiry.to_string(),
-        strike,
-        multiplier: multiplier.to_string(),
+        right: Some(match right {
+            "C" => OptionRight::Call,
+            "P" => OptionRight::Put,
+            _ => panic!("Failed to convert right from &str to OptionRight"),
+        }),
+        last_trade_date_or_contract_month: Some(crate::common::expiry(expiry)),
+        strike: Some(strike),
+        multiplier: Some(multiplier),
         ..Default::default()
     }
 }
@@ -241,7 +245,7 @@ fn hash_contract_stock_identity_table() {
             "security_type differs",
             stock("AAPL", "SMART", "NASDAQ", "USD"),
             Contract {
-                security_type: SecurityType::Future,
+                security_type: Some(SecurityType::Future),
                 ..stock("AAPL", "SMART", "NASDAQ", "USD")
             },
             false,
@@ -288,32 +292,32 @@ fn hash_contract_stock_identity_table() {
 /// and multiplier to the key; exchange stays out of it.
 #[test]
 fn hash_contract_option_identity_table() {
-    let base = || option("AAPL", "C", "20261218", 200.0, "100");
+    let base = || option("AAPL", "C", "20261218", 200.0, 100.0);
 
     let cases: Vec<(&str, Contract, Contract, bool)> = vec![
         ("identical", base(), base(), true),
         (
             "right differs",
             base(),
-            option("AAPL", "P", "20261218", 200.0, "100"),
+            option("AAPL", "P", "20261218", 200.0, 100.0),
             false,
         ),
         (
             "expiry differs",
             base(),
-            option("AAPL", "C", "20270115", 200.0, "100"),
+            option("AAPL", "C", "20270115", 200.0, 100.0),
             false,
         ),
         (
             "strike differs",
             base(),
-            option("AAPL", "C", "20261218", 200.5, "100"),
+            option("AAPL", "C", "20261218", 200.5, 100.0),
             false,
         ),
         (
             "multiplier differs",
             base(),
-            option("AAPL", "C", "20261218", 200.0, "10"),
+            option("AAPL", "C", "20261218", 200.0, 10.0),
             false,
         ),
         (
@@ -328,7 +332,7 @@ fn hash_contract_option_identity_table() {
         (
             "primary_exchange is trimmed",
             base(),
-            option("AAPL", "C", "20261218", 200.0, "100").tap_primary("  NASDAQ "),
+            option("AAPL", "C", "20261218", 200.0, 100.0).tap_primary("  NASDAQ "),
             true,
         ),
         (
@@ -340,7 +344,7 @@ fn hash_contract_option_identity_table() {
         (
             "options with a different underlying",
             base(),
-            option("MSFT", "C", "20261218", 200.0, "100"),
+            option("MSFT", "C", "20261218", 200.0, 100.0),
             false,
         ),
     ];
@@ -418,7 +422,7 @@ fn hash_contract_forex_identity_table() {
             build_contract_from_stock(&"CASH:USD".to_string(), &String::new(), &String::new()),
             Contract {
                 symbol: Symbol::from("USD"),
-                security_type: SecurityType::ForexPair,
+                security_type: Some(SecurityType::ForexPair),
                 exchange: Exchange::from("IDEALPRO"),
                 currency: Currency::from("SGD"),
                 ..Default::default()
@@ -445,15 +449,15 @@ fn hash_contract_forex_identity_table() {
 
 #[test]
 fn hash_contract_float_edge_cases() {
-    let base = || option("AAPL", "C", "20261218", 200.0, "100");
+    let base = || option("AAPL", "C", "20261218", 200.0, 100.0);
 
     // OrderedFloat treats all NaNs as equal and hashes them canonically.
     let nan_a = hc(Contract {
-        strike: f64::NAN,
+        strike: Some(f64::NAN),
         ..base()
     });
     let nan_b = hc(Contract {
-        strike: -f64::NAN,
+        strike: Some(-f64::NAN),
         ..base()
     });
     assert_eq!(nan_a, nan_b);
@@ -461,18 +465,18 @@ fn hash_contract_float_edge_cases() {
     assert_ne!(
         nan_a,
         hc(Contract {
-            strike: 200.0,
+            strike: Some(200.0),
             ..base()
         })
     );
 
     // ... and +0.0 == -0.0 with a canonical hash, so the cache key is stable.
     let zero = hc(Contract {
-        strike: 0.0,
+        strike: Some(0.0),
         ..base()
     });
     let neg_zero = hc(Contract {
-        strike: -0.0,
+        strike: Some(-0.0),
         ..base()
     });
     assert_eq!(zero, neg_zero);
@@ -482,11 +486,11 @@ fn hash_contract_float_edge_cases() {
     // differs by rounding is a different cache key.
     assert_ne!(
         hc(Contract {
-            strike: 0.1 + 0.2,
+            strike: Some(0.1 + 0.2),
             ..base()
         }),
         hc(Contract {
-            strike: 0.3,
+            strike: Some(0.3),
             ..base()
         })
     );
@@ -505,7 +509,7 @@ fn hash_contract_map_lookup_ignores_non_key_fields() {
     );
     // Same symbol, but an option contract, does not.
     assert_eq!(
-        cache.get(&hc(option("AAPL", "C", "20261218", 200.0, "100"))),
+        cache.get(&hc(option("AAPL", "C", "20261218", 200.0, 100.0))),
         None
     );
     assert_eq!(cache.len(), 1);
@@ -529,12 +533,12 @@ fn hash_contract_set_dedupes_equivalent_contracts() {
 
     // Options with the same key fields but different venues/points of origin
     // are one entry; a different strike is a second entry.
-    assert!(set.insert(hc(option("AAPL", "C", "20261218", 200.0, "100"))));
+    assert!(set.insert(hc(option("AAPL", "C", "20261218", 200.0, 100.0))));
     assert!(!set.insert(hc(Contract {
         exchange: Exchange::from("CBOE"),
-        ..option("AAPL", "C", "20261218", 200.0, "100")
+        ..option("AAPL", "C", "20261218", 200.0, 100.0)
     })));
-    assert!(set.insert(hc(option("AAPL", "C", "20261218", 205.0, "100"))));
+    assert!(set.insert(hc(option("AAPL", "C", "20261218", 205.0, 100.0))));
     assert_eq!(set.len(), 3);
 }
 
@@ -1058,7 +1062,11 @@ fn build_contract_from_stock_prefix_table() {
             &primary_exchange.to_string(),
             &currency.to_string(),
         );
-        assert_eq!(contract.security_type, expected.security_type, "{label}");
+        assert_eq!(
+            contract.security_type,
+            Some(expected.security_type.clone()),
+            "{label}"
+        );
         assert_eq!(contract.symbol.as_str(), expected.symbol, "{label}");
         assert_eq!(contract.exchange.as_str(), expected.exchange, "{label}");
         assert_eq!(contract.currency.as_str(), expected.currency, "{label}");
@@ -1072,7 +1080,8 @@ fn build_contract_from_stock_prefix_table() {
     // Futures get the next quarterly month in `YYYYMM` form.
     let future =
         build_contract_from_stock(&"FUT:ES".to_string(), &String::new(), &"USD".to_string());
-    let expiry = &future.last_trade_date_or_contract_month;
+    let expiry = crate::common::expiry_text(&future.last_trade_date_or_contract_month)
+        .expect("a future has an expiry");
     assert_eq!(expiry.len(), 6, "futures expiry must be YYYYMM: {expiry}");
     assert!(
         expiry.chars().all(|c| c.is_ascii_digit()),
@@ -1089,7 +1098,7 @@ fn get_local_symbol_format_table() {
         (
             "future",
             Contract {
-                security_type: SecurityType::Future,
+                security_type: Some(SecurityType::Future),
                 ..stock("ES", "CME", "", "USD")
             },
             "FUT:ES",
@@ -1098,14 +1107,14 @@ fn get_local_symbol_format_table() {
         (
             "cfd",
             Contract {
-                security_type: SecurityType::CFD,
+                security_type: Some(SecurityType::CFD),
                 ..stock("USOIL", "SMART", "", "USD")
             },
             "CFD:USOIL",
         ),
         (
             "option: symbol only — expiry/strike/right are not encoded",
-            option("AAPL", "C", "20261218", 200.0, "100"),
+            option("AAPL", "C", "20261218", 200.0, 100.0),
             "AAPL",
         ),
         (
@@ -1116,7 +1125,7 @@ fn get_local_symbol_format_table() {
         (
             "index falls into the Unknown branch",
             Contract {
-                security_type: SecurityType::Index,
+                security_type: Some(SecurityType::Index),
                 ..stock("SPX", "CBOE", "", "USD")
             },
             "SPX",
@@ -1124,7 +1133,7 @@ fn get_local_symbol_format_table() {
         (
             "Other(\"CASH\") is Unknown, so the CASH branch is unreachable",
             Contract {
-                security_type: SecurityType::Other("CASH".to_string()),
+                security_type: Some(SecurityType::Unknown("CASH".to_string())),
                 ..stock("USD", "", "", "SGD")
             },
             "USD",
@@ -1166,7 +1175,7 @@ fn option_full_keys(
         strategy: "test-strategy".to_string(),
         expiry: "20261218".to_string(),
         strike,
-        multiplier: "100".to_string(),
+        multiplier: 100.0,
         option_type,
         quantity: 3.0,
         avg_price: 5.25,
@@ -1180,7 +1189,7 @@ fn get_contract_from_current_positions_table() {
     let stock_position = CurrentPositionsFullKeys::Stock(stock_full_keys("AAPL", "NASDAQ", "USD"));
     let contract = get_contract_from(&LocalContractTypes::CurrentPosFk(stock_position));
     assert_eq!(contract.symbol.as_str(), "AAPL");
-    assert_eq!(contract.security_type, SecurityType::Stock);
+    assert_eq!(contract.security_type, Some(SecurityType::Stock));
     assert_eq!(contract.exchange.as_str(), "SMART");
     assert_eq!(contract.primary_exchange.as_str(), "NASDAQ");
     assert_eq!(contract.currency.as_str(), "USD");
@@ -1189,7 +1198,7 @@ fn get_contract_from_current_positions_table() {
     let fx_position = CurrentPositionsFullKeys::Stock(stock_full_keys("FX:EUR/USD", "", "USD"));
     let fx_contract = get_contract_from(&LocalContractTypes::CurrentPosFk(fx_position));
     assert_eq!(fx_contract.symbol.as_str(), "EUR");
-    assert_eq!(fx_contract.security_type, SecurityType::ForexPair);
+    assert_eq!(fx_contract.security_type, Some(SecurityType::ForexPair));
     assert_eq!(fx_contract.exchange.as_str(), "IDEALPRO");
     assert_eq!(fx_contract.currency.as_str(), "USD");
 
@@ -1197,7 +1206,7 @@ fn get_contract_from_current_positions_table() {
     let cash_position = CurrentPositionsFullKeys::Stock(stock_full_keys("CASH:USD", "", "EUR"));
     let cash_contract = get_contract_from(&LocalContractTypes::CurrentPosFk(cash_position));
     assert_eq!(cash_contract.symbol.as_str(), "USD");
-    assert_eq!(cash_contract.security_type, SecurityType::ForexPair);
+    assert_eq!(cash_contract.security_type, Some(SecurityType::ForexPair));
     assert_eq!(cash_contract.exchange.as_str(), "IDEALPRO");
     assert_eq!(cash_contract.currency.as_str(), "SGD");
 
@@ -1206,22 +1215,25 @@ fn get_contract_from_current_positions_table() {
         CurrentPositionsFullKeys::Options(option_full_keys("AAPL", OptionType::Call, 200.0));
     let call_contract = get_contract_from(&LocalContractTypes::CurrentPosFk(call_position));
     assert_eq!(call_contract.symbol.as_str(), "AAPL");
-    assert_eq!(call_contract.security_type, SecurityType::Option);
+    assert_eq!(call_contract.security_type, Some(SecurityType::Option));
     assert_eq!(call_contract.exchange.as_str(), "SMART");
     assert_eq!(call_contract.primary_exchange.as_str(), "NASDAQ");
     assert_eq!(call_contract.currency.as_str(), "USD");
-    assert_eq!(call_contract.right, "C");
-    assert_eq!(call_contract.last_trade_date_or_contract_month, "20261218");
-    assert_eq!(call_contract.strike, 200.0);
-    assert_eq!(call_contract.multiplier, "100");
+    assert_eq!(call_contract.right, Some(OptionRight::Call));
+    assert_eq!(
+        crate::common::expiry_text(&call_contract.last_trade_date_or_contract_month).as_deref(),
+        Some("20261218")
+    );
+    assert_eq!(call_contract.strike, Some(200.0));
+    assert_eq!(call_contract.multiplier, Some(100.0));
 
     // Put differs only in `right`, and therefore in the cache key.
     let put_position =
         CurrentPositionsFullKeys::Options(option_full_keys("AAPL", OptionType::Put, 200.0));
     let put_contract = get_contract_from(&LocalContractTypes::CurrentPosFk(put_position));
-    assert_eq!(put_contract.right, "P");
-    assert_eq!(put_contract.strike, 200.0);
-    assert_eq!(put_contract.multiplier, "100");
+    assert_eq!(put_contract.right, Some(OptionRight::Put));
+    assert_eq!(put_contract.strike, Some(200.0));
+    assert_eq!(put_contract.multiplier, Some(100.0));
     assert_ne!(hc(call_contract), hc(put_contract));
 }
 
