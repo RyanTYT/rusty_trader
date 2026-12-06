@@ -21,14 +21,14 @@ use ibapi::prelude::{Action, Contract};
 ///   only parse format any prod consumer knows)
 /// - `execution.execution_id` = "bt-{order_id}" — joins the transaction rows
 ///   the engines already write, and is unique/dedup-safe like prod's ids
-/// - `execution.order_reference` = strategy key (clean `{strategy}`, per the
+/// - `execution.order_ref` = strategy key (clean `{strategy}`, per the
 ///   prod convention that all submitted orders carry clean refs)
 /// - `cumulative_quantity`/`average_price` = this fill (backtest fills whole
 ///   orders in one shot, so per-order cumulative == per-fill quantity)
 ///
 /// `signed_qty` carries the direction (+buy / −sell) and is converted to
 /// `shares = abs`; `bar_time` is the bar at which the fill was decided and is
-/// rendered in New York time; `strategy` becomes `order_reference` verbatim.
+/// rendered in New York time; `strategy` becomes `order_ref` verbatim.
 /// Broker metadata (`perm_id`, `client_id`, `submitter`, …) is deterministic
 /// zero/empty, and `request_id` keeps its default because a backtest has no
 /// historical stream.

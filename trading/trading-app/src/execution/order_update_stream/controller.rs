@@ -15,7 +15,7 @@
 //! | `OrderStatus` | anything else | no database write |
 //! | `OpenOrder` | `Submitted`, `PreSubmitted` | [`event_handlers::open_order::submitted`](crate::execution::order_update_stream::event_handlers::open_order::submitted) (replaces the optimistic row) |
 //! | `ExecutionData` | — | [`event_handlers::execution::on_execution_update`](crate::execution::order_update_stream::event_handlers::execution::on_execution_update) |
-//! | `CommissionReport` | — | [`event_handlers::commission_report::on_commission_update`](crate::execution::order_update_stream::event_handlers::commission_report::on_commission_update) |
+//! | `CommissionAndFeesReport` | — | [`event_handlers::commission_report::on_commission_update`](crate::execution::order_update_stream::event_handlers::commission_report::on_commission_update) |
 //! | `Message` | — | logged only |
 //!
 //! # Invariants

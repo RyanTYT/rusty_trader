@@ -23,7 +23,7 @@ The decoders/encoders live in `tests/common/scenario/` and nothing else does:
 | `traits.rs` | `FromJson`, `ToJson`, path-carrying `JsonError`, JSON accessors |
 | `contract.rs` | `FromJson for ibapi::contracts::Contract` |
 | `order.rs` | `FromJson`/`ToJson for `OrderIBKR`, `FromJson for ibapi::orders::Order` and `BarUpdateOutcome`, store-map encoder |
-| `events.rs` | `FromJson for `ExecutionData` and `CommissionReport` |
+| `events.rs` | `FromJson` for `ExecutionData` and `CommissionAndFeesReport` |
 | `keys.rs` | `FromJson` for the database row types used as seeds (`StrategyFullKeys`, position/order/target `*FullKeys`) |
 | `plan.rs` | `FromJson for` target diffs and `FxFundingPlan`, `ToJson for FxFundingPlan` |
 | `read.rs` | whole-table dumps (DB -> JSON encoders) |

@@ -9,7 +9,7 @@
 //!
 //! # Attribution
 //!
-//! A fill's strategy is its `order_reference`; an open order's is its
+//! A fill's strategy is its `order_ref`; an open order's is its
 //! `order_ref`, then the contract's configured strategy, then the default
 //! strategy, then `"unknown"`. When several strategies subscribe to the same
 //! contract, the smallest [`StrategyDetails`](crate::strategy::strategy::StrategyDetails) (priority, then name) owns it.
@@ -121,7 +121,7 @@ impl SyncerEngine {
             }
         }
         // The hub must resolve its own fills: funding conversions are tagged
-        // `order_reference = UNALLOCATED`. This entry only serves that exact
+        // `order_ref = UNALLOCATED`. This entry only serves that exact
         // ref — empty or unmatched refs still fall back to the default
         // strategy, so unknown order refs stay under `unknown`.
         strategy_details.insert(
@@ -156,7 +156,7 @@ pub trait SyncOps {
     ///
     /// Each fill is handed to `on_execution_update`, commission reports are
     /// staged, and notices are logged. A stream error stops the pass, so later
-    /// items are not applied. A fill with no `order_reference` uses
+    /// items are not applied. A fill with no `order_ref` uses
     /// `default_strategy`, or `"unknown"` when that is `None`. The stream ends
     /// after ten seconds of idling.
     fn sync_executions<Broker, MarketBroker>(

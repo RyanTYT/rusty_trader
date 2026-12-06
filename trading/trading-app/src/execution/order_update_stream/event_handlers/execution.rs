@@ -86,7 +86,7 @@ use crate::{
 /// - `pool` — database pool moved into the spawned task. The task begins one
 ///   [`DbTxn`](crate::database::db) per fill, so the duplicate check, open-order write, transaction
 ///   insert and both position upserts commit or roll back together.
-/// - `execution_data` — the fill as IBKR reported it. `execution.order_reference`
+/// - `execution_data` — the fill as IBKR reported it. `execution.order_ref`
 ///   names the strategy; the other execution fields drive the transaction row,
 ///   the position deltas and the open order's fill counter.
 /// - `execution_events_queue` — per-strategy ring buffers. When the resolved
@@ -97,7 +97,7 @@ use crate::{
 ///   entry decides whether the execution hook fires; an unknown strategy falls
 ///   back to the `default_strategy` entry.
 /// - `default_strategy` — used as the strategy name when the execution carries
-///   no `order_reference` (manual orders), and as the configuration fallback.
+///   no `order_ref` (manual orders), and as the configuration fallback.
 /// - `handle` — runtime used to spawn the database task. The caller does not
 ///   await it.
 /// - `weak_client` — order router (the IB client) used after the commit to
