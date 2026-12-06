@@ -887,7 +887,7 @@ pub struct CancelledOrders {
     /// Event/bar timestamp in UTC.
     pub time: DateTime<Utc>,
     /// IBKR permanent order id; `-1` on the optimistic row before acknowledgement.
-    pub order_perm_id: i32,
+    pub order_perm_id: i64,
     /// IBKR order id assigned when the order was placed.
     pub order_id: i32,
 
