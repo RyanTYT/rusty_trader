@@ -8,7 +8,7 @@ const STRATEGY: &str = "test_open_stock_orders";
 const EXCHANGE: &str = "NASDAQ";
 const CURRENCY: &str = "USD";
 
-fn seq(tag: &str) -> i32 {
+fn seq(tag: &str) -> i64 {
     tag.rsplit('_')
         .next()
         .and_then(|s| s.parse().ok())
@@ -19,7 +19,7 @@ pub fn fk(tag: &str) -> OpenStockOrdersFullKeys {
     let n = seq(tag);
     OpenStockOrdersFullKeys {
         order_perm_id: n,
-        order_id: n,
+        order_id: n as i32,
         strategy: STRATEGY.to_string(),
         stock: format!("OSO_{tag}"),
         primary_exchange: EXCHANGE.to_string(),
@@ -43,7 +43,7 @@ pub fn pk_other(tag: &str) -> OpenStockOrdersPrimaryKeys {
     let n = seq(tag);
     OpenStockOrdersPrimaryKeys {
         order_perm_id: n,
-        order_id: n,
+        order_id: n as i32,
     }
 }
 

@@ -9,7 +9,7 @@ const EXCHANGE: &str = "NASDAQ";
 const CURRENCY: &str = "USD";
 const EXPIRY: &str = "20261218";
 const STRIKE: f64 = 150.0;
-const MULTIPLIER: &str = "100";
+const MULTIPLIER: f64 = 100.0;
 
 fn seq(tag: &str) -> i32 {
     tag.rsplit('_')
@@ -29,7 +29,7 @@ pub fn fk(tag: &str) -> HistoricalOptionsDataFullKeys {
         currency: CURRENCY.to_string(),
         expiry: EXPIRY.to_string(),
         strike: STRIKE,
-        multiplier: MULTIPLIER.to_string(),
+        multiplier: MULTIPLIER,
         option_type: OptionType::Call,
         time: now(),
         open: 3.50,
@@ -60,7 +60,7 @@ pub fn pk_other(tag: &str) -> HistoricalOptionsDataPrimaryKeys {
         currency: CURRENCY.to_string(),
         expiry: EXPIRY.to_string(),
         strike: STRIKE,
-        multiplier: MULTIPLIER.to_string(),
+        multiplier: MULTIPLIER,
         option_type: OptionType::Call,
         time: now(),
     }

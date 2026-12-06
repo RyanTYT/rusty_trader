@@ -8,7 +8,7 @@ const EXCHANGE: &str = "NASDAQ";
 const CURRENCY: &str = "USD";
 const EXPIRY: &str = "20261218";
 const STRIKE: f64 = 150.0;
-const MULTIPLIER: &str = "100";
+const MULTIPLIER: f64 = 100.0;
 
 pub fn fk(tag: &str) -> TargetOptionPositionsFullKeys {
     TargetOptionPositionsFullKeys {
@@ -18,7 +18,7 @@ pub fn fk(tag: &str) -> TargetOptionPositionsFullKeys {
         stock: format!("TOP_{tag}"),
         expiry: EXPIRY.to_string(),
         strike: STRIKE,
-        multiplier: MULTIPLIER.to_string(),
+        multiplier: MULTIPLIER,
         option_type: OptionType::Call,
         avg_price: 150.0,
         quantity: 100.0,
@@ -46,7 +46,7 @@ pub fn pk_other(tag: &str) -> TargetOptionPositionsPrimaryKeys {
         stock: format!("TOP_{tag}"),
         expiry: EXPIRY.to_string(),
         strike: STRIKE,
-        multiplier: MULTIPLIER.to_string(),
+        multiplier: MULTIPLIER,
         option_type: OptionType::Call,
     }
 }
