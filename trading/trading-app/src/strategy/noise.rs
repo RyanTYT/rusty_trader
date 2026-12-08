@@ -6,13 +6,14 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::America::New_York;
 use ibapi::orders::ExecutionData;
-use ibapi::{Client, prelude::Contract};
+use ibapi::prelude::Contract;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 use sqlx::PgPool;
 
-use crate::broker::data_broker::DefaultDataBroker;
+use crate::strategy::StrategyParameters;
 use crate::strategy::strategy::StrategyBroker;
+use crate::strategy::strategy::{StrategyClient, StrategyEnum};
 
 // NOTE: adjust this import path if EwmMean doesn't actually live alongside
 // RollingMean/RollingStd/RollingDayVwap in your crate.
@@ -34,7 +35,6 @@ use crate::{
             },
         },
     },
-    market_data::consolidator::Consolidator,
     strategy::{
         portfolio_functions::proportional_integer_reduce,
         strategy::{BarUpdateOutcome, StrategyExecutor, StrategyFund},
@@ -358,22 +358,33 @@ impl StrategyExecutor for Noise {
         }
     }
 
-    fn get_contracts(&mut self, client: Arc<Client>) -> Vec<Contract> {
-        let contract = Contract::stock("QQQ")
-            .on_exchange("SMART")
-            .primary("NASDAQ")
-            .in_currency("USD")
-            .build();
-        #[cfg(not(feature = "backtest"))]
-        let res = vec![
-            Consolidator::<DefaultDataBroker>::_get_contract_details(client, None, contract)
-                .map(|v| v.contract)
-                .expect("Expected to be able to get_contracts when init_app"),
-        ];
-        #[cfg(feature = "backtest")]
-        let res = vec![contract];
+    async fn init(self, client: &dyn StrategyClient) -> StrategyParameters {
+        let contracts: Vec<Contract> = {
+            let contract = Contract::stock("QQQ")
+                .on_exchange("SMART")
+                .primary("NASDAQ")
+                .in_currency("USD")
+                .build();
+            #[cfg(not(feature = "backtest"))]
+            let res = vec![
+                client
+                    .get_contract_details(&contract)
+                    .await
+                    .map(|v| v.contract)
+                    .expect("Expected to be able to get_contracts when init_app"),
+            ];
+            #[cfg(feature = "backtest")]
+            let res = {
+                let _ = client;
+                vec![contract]
+            };
 
-        res
+            res
+        };
+        StrategyParameters {
+            strategy: StrategyEnum::Noise(self),
+            subscribed_contracts: crate::strategy::trade_subscriptions(contracts),
+        }
     }
 
     fn warmup_bars_required(&self) -> usize {
@@ -431,13 +442,15 @@ impl StrategyExecutor for Noise {
         #[cfg(not(feature = "backtest"))]
         {
             let consolidator = consolidator.clone();
-            let contract_opt = consolidator.validate_contract(
-                Contract::stock("QQQ")
-                    .on_exchange("SMART")
-                    .primary("NASDAQ")
-                    .in_currency("USD")
-                    .build(),
-            );
+            let contract_opt = consolidator
+                .validate_contract(
+                    &Contract::stock("QQQ")
+                        .on_exchange("SMART")
+                        .primary("NASDAQ")
+                        .in_currency("USD")
+                        .build(),
+                )
+                .await;
             consolidator
                 .update_at_least_n_days_data(
                     &contract_opt.expect("Expected QQQ contract"),
@@ -595,8 +608,9 @@ impl Noise {
                 .expect("Expected sufficient data for vwap"),
         );
 
-        let curr_available_funds = consolidator
-            .get_strategy_sgd_value(&self.get_name())
+        let curr_available_funds = self
+            .tokio_handle
+            .block_on(consolidator.get_strategy_sgd_value(&self.get_name()))
             .map_err(|e| {
                 tracing::error!("Failed to fetch strategy SGD value for noise: {e:?}");
                 BarUpdateOutcome::NoAction

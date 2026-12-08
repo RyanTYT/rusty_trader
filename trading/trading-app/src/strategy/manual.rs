@@ -2,20 +2,21 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use ibapi::{
-    Client,
     orders::ExecutionData,
     prelude::{Contract, Symbol},
 };
 use sqlx::PgPool;
 
-use crate::broker::data_broker::DefaultDataBroker;
 use crate::strategy::strategy::StrategyBroker;
+use crate::strategy::strategy::{StrategyClient, StrategyEnum};
+use crate::market_data::feed::DataSubscription;
+use crate::strategy::StrategyParameters;
+use ibapi::prelude::RealtimeWhatToShow;
 
 use crate::{
     database::{
         models::AssetType, models_crud::historical_data::historical_data::HistoricalDataFullKeys,
     },
-    market_data::consolidator::Consolidator,
     strategy::strategy::{BarUpdateOutcome, StrategyDetails, StrategyExecutor, StrategyFund},
 };
 
@@ -91,22 +92,36 @@ impl StrategyExecutor for Manual {
         ]))
     }
 
-    fn get_contracts(&mut self, client: Arc<Client>) -> Vec<Contract> {
+    async fn init(
+        self,
+        client: &dyn StrategyClient,
+    ) -> StrategyParameters {
+        let contracts: Vec<Contract> = {
         vec![
-            Consolidator::<DefaultDataBroker>::_get_contract_details(
-                client,
-                None,
-                Contract {
+            client
+                .get_contract_details(&Contract {
                     symbol: Symbol::new("GBP"),
                     security_type: Some(ibapi::prelude::SecurityType::ForexPair),
                     exchange: "IDEALPRO".into(),
                     currency: ibapi::prelude::Currency("USD".to_string()),
                     ..Default::default()
-                },
-            )
-            .map(|v| v.contract)
+                })
+                .await
+                .map(|v| v.contract)
             .expect("Expected forex_momentum contract not to be None"),
         ]
+        };
+        let contract = contracts
+            .into_iter()
+            .next()
+            .expect("expected a contract to resolve in init");
+        StrategyParameters {
+            strategy: StrategyEnum::Manual(self),
+            subscribed_contracts: vec![
+                DataSubscription::new(contract.clone(), RealtimeWhatToShow::Bid),
+                DataSubscription::new(contract, RealtimeWhatToShow::Ask),
+            ],
+        }
     }
 
     fn warmup_bars_required(&self) -> usize {
