@@ -99,13 +99,13 @@ impl ToJson for OrderIBKR {
         let order = self.order();
         json!({
             "symbol": contract.symbol.as_str(),
-            "security_type": format!("{:?}", contract.security_type),
+            "security_type": contract.security_type.as_ref().map(|s| format!("{s:?}")).unwrap_or_default(),
             "action": format!("{:?}", order.action),
             "quantity": order.total_quantity,
             "order_ref": order.order_ref,
             "parent_id": order.parent_id,
             "transmit": order.transmit,
-            "order_type": order.order_type.as_ref().expect("OrderIBKR had empty order_type").as_str(),
+            "order_type": format!("{:?}", order.order_type.as_ref().expect("OrderIBKR had empty order_type")),
             "limit_price": order.limit_price,
         })
     }

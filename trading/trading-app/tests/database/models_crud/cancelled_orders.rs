@@ -1,6 +1,6 @@
 //! `src/database/models_crud/cancelled_orders.rs`
 
-use chrono::Utc;
+use chrono::{Timelike, Utc};
 use trading_app::database::models::{
     CancelledOrdersFullKeys, CancelledOrdersPrimaryKeys, CancelledOrdersUpdateKeys, Status,
     StrategyFullKeys,
@@ -30,8 +30,14 @@ mod fx {
     }
 
     pub fn fk(tag: &str) -> CancelledOrdersFullKeys {
+        // Postgres keeps microseconds; a raw Utc::now() carries nanos and the
+        // read-back comparison would fail on Linux.
+        let now = Utc::now();
+        let time = now
+            .with_nanosecond((now.timestamp_subsec_nanos() / 1_000) * 1_000)
+            .unwrap();
         CancelledOrdersFullKeys {
-            time: Utc::now(),
+            time,
             order_perm_id: seq(tag),
             order_id: seq(tag) as i32,
             strategy: STRATEGY.to_string(),

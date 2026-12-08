@@ -50,7 +50,7 @@ async fn feed_dispatch_applies_the_execution() {
     let client = Arc::new(FakeClient::new());
     client.push_order_update(Ok(OrderUpdate::ExecutionData(execution.clone())));
 
-    let mut controller = controller(&db, &client, store, STRATEGY);
+    let mut controller = controller(&db, &client, store, STRATEGY).await;
 
     let transaction_key = TransactionsPrimaryKeys::from(&execution);
     let position_key = match CurrentPositionsPrimaryKeys::from_strat_and_contract(
@@ -113,7 +113,7 @@ async fn partial_fills_settle_once_out_of_order_and_concurrently() {
     seed_strategy(&db.pool, STRATEGY_B).await;
 
     let client = Arc::new(FakeClient::new().with_default_price(100.0));
-    let mut controller = controller_with(&db, &client, store, STRATEGY, &[STRATEGY, STRATEGY_B]);
+    let mut controller = controller_with(&db, &client, store, STRATEGY, &[STRATEGY, STRATEGY_B]).await;
 
     // Scenario A: fills before the acknowledgement, plus a duplicate report of
     // the first fill (IBKR can repeat execDetails).
@@ -286,25 +286,25 @@ async fn unmapped_order_ref_books_under_the_default() {
         "retired_strategy",
     ))));
 
-    let mut controller = controller(&db, &client, store, STRATEGY);
+    let mut controller = controller(&db, &client, store, STRATEGY).await;
     let position = wait_for_position(&db.pool, STRATEGY, &contract("AAPL"), 4.0).await;
     controller.async_drop().await;
 
     assert_eq!(position, 4.0, "the default strategy absorbs the fill");
 }
 
-fn controller(
+async fn controller(
     db: &TestDb,
     client: &Arc<FakeClient>,
     store: trading_app::execution::fx_backed_up_order::OrderStore,
     strategy: &str,
 ) -> OrderUpdateStreamController {
-    controller_with(db, client, store, strategy, &[strategy])
+    controller_with(db, client, store, strategy, &[strategy]).await
 }
 
 /// A controller whose strategy map holds every `names` entry and whose
 /// fallback is `default_strategy`.
-fn controller_with(
+async fn controller_with(
     db: &TestDb,
     client: &Arc<FakeClient>,
     store: trading_app::execution::fx_backed_up_order::OrderStore,
@@ -327,9 +327,9 @@ fn controller_with(
         Arc::new(strategy_details),
         Arc::new(HashMap::new()),
         Some(default_strategy.to_string()),
-        tokio::runtime::Handle::current(),
         Arc::new(store),
     )
+    .await
     .expect("first controller in the test binary")
 }
 
@@ -395,7 +395,7 @@ async fn filled_tracks_the_cumulative_quantity_when_events_arrive_out_of_order()
     seed_strategy(&db.pool, STRATEGY).await;
 
     let client = Arc::new(FakeClient::new().with_default_price(100.0));
-    let mut controller = controller(&db, &client, store, STRATEGY);
+    let mut controller = controller(&db, &client, store, STRATEGY).await;
     let open_order_key = OpenOrdersPrimaryKeys::new(&AssetType::Stock, PERM_ID, ORDER_ID);
 
     // A fill lands before the acknowledgement exists: 4 of 10 shares.

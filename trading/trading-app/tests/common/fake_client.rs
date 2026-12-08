@@ -18,8 +18,12 @@
 //! see writes made through any clone.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use futures::Stream;
 
 use ibapi::Error;
 use ibapi::accounts::{
@@ -69,9 +73,11 @@ struct State {
     placed: Mutex<Vec<OrderIBKR>>,
     cancelled: Mutex<Vec<i32>>,
     order_updates: Mutex<VecDeque<Result<OrderUpdate, Error>>>,
+    /// Waker of the stream currently polling `order_updates`.
+    order_update_waker: Mutex<Option<std::task::Waker>>,
     bars: Mutex<HashMap<String, VecDeque<Result<Bar, Error>>>>,
     historical_bars: Mutex<Vec<HistoricalBar>>,
-    historical_requests: Mutex<Vec<HistoricalBarsRequest>>,
+    historical_requests: Mutex<Vec<HistoricalBarsRequest<'static>>>,
     /// Canned contract details, keyed by `contract_id`.
     contract_details: Mutex<HashMap<i32, ContractDetails>>,
     /// Contracts passed to [`ContractBroker::get_contract_details`].
@@ -261,6 +267,9 @@ impl FakeClient {
     /// Queues one order-update event for [`OrderFeed`].
     pub fn push_order_update(&self, update: Result<OrderUpdate, Error>) {
         self.state.order_updates.lock().unwrap().push_back(update);
+        if let Some(waker) = self.state.order_update_waker.lock().unwrap().take() {
+            waker.wake();
+        }
     }
 
     /// Queues one realtime bar for `contract` for [`MarketDataFeed`].
@@ -290,8 +299,10 @@ impl FakeClient {
     }
 }
 
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl PriceSource for FakeClient {
-    fn get_current_price(&self, contract: Contract, _vwap: bool) -> Result<f64, String> {
+    async fn get_current_price(&self, contract: &Contract, _vwap: bool) -> Result<f64, String> {
         if contract.security_type == Some(SecurityType::ForexPair) {
             let base = contract.symbol.to_string();
             let quote = contract.currency.to_string();
@@ -316,15 +327,19 @@ impl PriceSource for FakeClient {
             .ok_or_else(|| format!("FakeClient: no price for {symbol}"))
     }
 
-    fn historical_bars(
+    async fn historical_bars(
         &self,
         request: &HistoricalBarsRequest,
     ) -> Result<Vec<HistoricalBar>, String> {
-        self.state
-            .historical_requests
-            .lock()
-            .unwrap()
-            .push(request.clone());
+        let contract: &'static Contract = Box::leak(Box::new(request.contract.clone()));
+        let req = HistoricalBarsRequest {
+            contract: contract,
+            duration: request.duration,
+            bar_size: request.bar_size,
+            what_to_show: request.what_to_show,
+        };
+        self.state.historical_requests.lock().unwrap().push(req);
+        // .push(req);
         let bars = self.state.historical_bars.lock().unwrap();
         if bars.is_empty() {
             return Err(format!(
@@ -349,13 +364,15 @@ impl FakeClient {
     }
 }
 
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl ContractBroker for FakeClient {
-    fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
+    async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {
         self.state.validated.lock().unwrap().push(contract.clone());
-        self.validate(contract)
+        self.validate(contract.clone())
     }
 
-    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails> {
+    async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails> {
         self.state
             .details_calls
             .lock()
@@ -370,15 +387,18 @@ impl ContractBroker for FakeClient {
         {
             return Some(details.clone());
         }
-        self.validate(contract).map(|contract| ContractDetails {
-            contract,
-            ..Default::default()
-        })
+        self.validate(contract.clone())
+            .map(|contract| ContractDetails {
+                contract,
+                ..Default::default()
+            })
     }
 }
 
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl OrderRouter for FakeClient {
-    fn place_local_order(&self, order_ibkr: &OrderIBKR) -> i32 {
+    async fn place_local_order(&self, order_ibkr: &OrderIBKR) -> i32 {
         let mut placed = self.state.placed.lock().unwrap();
         let index = placed.len();
         placed.push(order_ibkr.clone());
@@ -391,45 +411,51 @@ impl OrderRouter for FakeClient {
         id
     }
 
-    fn cancel_local_order(&self, order_id: i32) {
+    async fn cancel_local_order(&self, order_id: i32) {
         self.state.cancelled.lock().unwrap().push(order_id);
     }
 }
 
+#[async_trait::async_trait]
 impl PositionsTracker for FakeClient {
-    fn get_executions(
+    async fn get_executions(
         &self,
         _filter: ExecutionFilter,
-    ) -> impl Iterator<Item = Result<Executions, Error>> {
-        std::mem::take(&mut *self.state.executions.lock().unwrap()).into_iter()
+    ) -> impl Stream<Item = Result<Executions, Error>> + Send + Unpin {
+        futures::stream::iter(std::mem::take(&mut *self.state.executions.lock().unwrap()))
     }
 
-    fn get_all_open_orders(&self) -> impl Iterator<Item = Result<Orders, Error>> {
-        std::mem::take(&mut *self.state.open_orders.lock().unwrap()).into_iter()
+    async fn get_all_open_orders(
+        &self,
+    ) -> impl Stream<Item = Result<Orders, Error>> + Send + Unpin {
+        futures::stream::iter(std::mem::take(&mut *self.state.open_orders.lock().unwrap()))
     }
 
-    fn get_account_updates(
+    async fn get_account_updates(
         &self,
         _account_id: &AccountId,
-    ) -> impl Iterator<Item = Result<AccountUpdate, Error>> {
-        std::mem::take(&mut *self.state.account_updates.lock().unwrap()).into_iter()
+    ) -> impl Stream<Item = Result<AccountUpdate, Error>> + Send + Unpin {
+        futures::stream::iter(std::mem::take(
+            &mut *self.state.account_updates.lock().unwrap(),
+        ))
     }
 
-    fn get_positions_multi(
+    async fn get_positions_multi(
         &self,
         _account_id: Option<&AccountId>,
         _model_code: Option<&ModelCode>,
-    ) -> impl Iterator<Item = Result<PositionUpdateMulti, Error>> {
-        std::mem::take(&mut *self.state.positions.lock().unwrap()).into_iter()
+    ) -> impl Stream<Item = Result<PositionUpdateMulti, Error>> + Send + Unpin {
+        futures::stream::iter(std::mem::take(&mut *self.state.positions.lock().unwrap()))
     }
 }
 
 impl DataBroker for FakeClient {}
 
+#[async_trait::async_trait]
 impl OrderFeed for FakeClient {
-    /// A live stream: it yields whatever is queued and then `None`, so the
-    /// controller keeps polling and sees updates pushed after it subscribed.
-    fn order_updates(&self) -> impl Iterator<Item = Result<OrderUpdate, Error>> + Send {
+    /// A live stream: it yields queued events and parks afterwards, so updates
+    /// pushed after the controller subscribed still arrive.
+    async fn order_updates(&self) -> impl Stream<Item = Result<OrderUpdate, Error>> + Send {
         OrderUpdateStream {
             state: self.state.clone(),
         }
@@ -440,28 +466,41 @@ struct OrderUpdateStream {
     state: Arc<State>,
 }
 
-impl Iterator for OrderUpdateStream {
+impl Unpin for OrderUpdateStream {}
+
+impl Stream for OrderUpdateStream {
     type Item = Result<OrderUpdate, Error>;
 
-    fn next(&mut self) -> Option<Self::Item> {
-        self.state.order_updates.lock().unwrap().pop_front()
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let mut queue = self.state.order_updates.lock().unwrap();
+        if let Some(item) = queue.pop_front() {
+            return Poll::Ready(Some(item));
+        }
+        *self.state.order_update_waker.lock().unwrap() = Some(cx.waker().clone());
+        // A push between the two locks would otherwise be lost.
+        match queue.pop_front() {
+            Some(item) => Poll::Ready(Some(item)),
+            None => Poll::Pending,
+        }
     }
 }
 
+#[async_trait::async_trait]
 impl MarketDataFeed for FakeClient {
-    fn realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
+    async fn get_realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
         &self,
         contract: Contract,
         _what_to_show: ibapi::market_data::realtime::WhatToShow,
         _schedule: Arc<S>,
-    ) -> impl Iterator<Item = Result<Bar, Error>> + Send {
-        self.state
-            .bars
-            .lock()
-            .unwrap()
-            .remove(&get_local_symbol(&contract))
-            .unwrap_or_default()
-            .into_iter()
+    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin {
+        futures::stream::iter(
+            self.state
+                .bars
+                .lock()
+                .unwrap()
+                .remove(&get_local_symbol(&contract))
+                .unwrap_or_default(),
+        )
     }
 }
 
@@ -605,15 +644,16 @@ impl FakeConsolidator {
     }
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl PriceSupplier for FakeConsolidator {
-    fn get_current_price(
+    async fn get_current_price(
         &self,
         contract: Contract,
         vwap: bool,
         _generic_ticks: &[&str],
     ) -> Result<f64, String> {
-        PriceSource::get_current_price(&self.client, contract, vwap)
+        PriceSource::get_current_price(&self.client, &contract, vwap).await
     }
 
     #[cfg(not(feature = "backtest"))]
@@ -626,12 +666,14 @@ impl PriceSupplier for FakeConsolidator {
     }
 }
 
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl ContractBroker for FakeConsolidator {
-    fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
-        ContractBroker::get_validated_contract(&self.client, contract)
+    async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {
+        ContractBroker::get_validated_contract(&self.client, contract).await
     }
 
-    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails> {
-        ContractBroker::get_contract_details(&self.client, contract)
+    async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails> {
+        ContractBroker::get_contract_details(&self.client, contract).await
     }
 }

@@ -42,10 +42,15 @@ impl FromJson for ExecutionData {
                 cumulative_quantity,
                 average_price: price,
                 order_ref: opt_string(value, "reference").unwrap_or_default(),
-                side: match opt_string(value, "side").unwrap_or_default().as_str() {
-                    "BOT" => ibapi::orders::ExecutionSide::Bought,
-                    "SLD" => ibapi::orders::ExecutionSide::Sold,
-                    _ => panic!("Invalid JSON for ExecutionSide: not 'BOT' or 'SLD'"),
+                side: match opt_string(value, "side").as_deref() {
+                    Some("BOT") => ibapi::orders::ExecutionSide::Bought,
+                    Some("SLD") => ibapi::orders::ExecutionSide::Sold,
+                    // Legacy fixtures omit `side`; the wire always carries it.
+                    // They were written for a sell, so an omitted side is Sold.
+                    None | Some("") => ibapi::orders::ExecutionSide::Sold,
+                    Some(other) => {
+                        panic!("Invalid JSON for ExecutionSide: not 'BOT' or 'SLD': {other}")
+                    }
                 },
                 ..Default::default()
             },

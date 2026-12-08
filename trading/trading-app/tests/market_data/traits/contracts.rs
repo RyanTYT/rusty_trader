@@ -20,8 +20,8 @@ fn stock(symbol: &str) -> Contract {
     }
 }
 
-#[test]
-fn contract_broker_forwards_some_result_to_inner() {
+#[tokio::test]
+async fn contract_broker_forwards_some_result_to_inner() {
     let validated = Contract {
         contract_id: 265598,
         ..stock("AAPL")
@@ -29,33 +29,35 @@ fn contract_broker_forwards_some_result_to_inner() {
     let inner = Arc::new(FakeClient::new().with_contract(validated.clone()));
     let input = stock("AAPL");
 
-    let out = <FakeClient as ContractBroker>::get_validated_contract(&inner, input.clone());
+    let out = <FakeClient as ContractBroker>::get_validated_contract(&inner, &input).await;
 
     assert_eq!(out, Some(validated));
     assert_eq!(inner.validated(), vec![input]);
 }
 
-#[test]
-fn contract_broker_forwards_none_result_to_inner() {
+#[tokio::test]
+async fn contract_broker_forwards_none_result_to_inner() {
     let inner = Arc::new(FakeClient::new().without_validation());
     let input = stock("NOT_REAL");
 
-    let out = <FakeClient as ContractBroker>::get_validated_contract(&inner, input.clone());
+    let out = <FakeClient as ContractBroker>::get_validated_contract(&inner, &input).await;
 
     assert_eq!(out, None);
     assert_eq!(inner.validated(), vec![input]);
 }
 
-#[test]
-fn contract_broker_forwards_every_call() {
+#[tokio::test]
+async fn contract_broker_forwards_every_call() {
     let validated = Contract {
         contract_id: 7,
         ..stock("MSFT")
     };
     let inner = Arc::new(FakeClient::new().with_contract(validated.clone()));
 
-    let first = <FakeClient as ContractBroker>::get_validated_contract(&inner, stock("MSFT"));
-    let second = <FakeClient as ContractBroker>::get_validated_contract(&inner, stock("MSFT"));
+    let first =
+        <FakeClient as ContractBroker>::get_validated_contract(&inner, &stock("MSFT")).await;
+    let second =
+        <FakeClient as ContractBroker>::get_validated_contract(&inner, &stock("MSFT")).await;
 
     assert_eq!(first, Some(validated.clone()));
     assert_eq!(second, Some(validated));

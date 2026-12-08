@@ -49,5 +49,19 @@ pub fn sorted_rows(mut rows: Vec<Value>, keys: &[&str]) -> Value {
 pub fn assert_exact(label: &str, actual: Value, expected: &Value) {
     let actual = normalize(actual);
     let expected = normalize(expected.clone());
+    if actual != expected && std::env::var("SCENARIO_DUMP").is_ok() {
+        let safe: String = label
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let _ = std::fs::write(
+            format!("/tmp/scenario_{safe}.actual.json"),
+            serde_json::to_string_pretty(&actual).unwrap(),
+        );
+        let _ = std::fs::write(
+            format!("/tmp/scenario_{safe}.expected.json"),
+            serde_json::to_string_pretty(&expected).unwrap(),
+        );
+    }
     assert_eq!(actual, expected, "`{label}` does not match");
 }

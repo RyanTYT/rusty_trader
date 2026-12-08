@@ -70,7 +70,6 @@ async fn scenarios() {
             BarUpdateOutcome::from_json(&case["outcome"]).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         let (_dir, _guard, store) = open_store();
-        let engine = OrderEngine::new(db.pool.clone(), tokio::runtime::Handle::current());
         let router = Arc::new(FakeClient::new());
         let market = Arc::new(FakeConsolidator::new(
             FakeClient::new().with_default_price(market_price),
@@ -78,16 +77,18 @@ async fn scenarios() {
 
         let inspector = Arc::clone(&router);
         let inspected_market = Arc::clone(&market);
+        let pool = db.pool.clone();
         let parked = tokio::task::spawn_blocking(move || {
             let weak_router = Arc::downgrade(&inspector);
             let weak_market = Arc::downgrade(&inspected_market);
-            engine.handle_bar_update_outcome(
+            tokio::runtime::Handle::current().block_on(OrderEngine::handle_bar_update_outcome(
+                pool,
                 &weak_router,
                 &weak_market,
                 outcome,
                 &StrategyDetails::new(1, STRATEGY.to_string(), is_fx, false),
                 &store,
-            );
+            ));
             store.load_all_to_map().expect("load parked orders")
         })
         .await
@@ -145,14 +146,21 @@ async fn scenarios() {
 
         for key in ["targets", "positions", "open_orders"] {
             if let Some(expected) = tables.get(key) {
-                assert_exact(
-                    &format!("{name}.tables.{key}"),
-                    actual_tables
-                        .get(key)
-                        .cloned()
-                        .unwrap_or_else(|| panic!("`{name}`: no actual table `{key}`")),
-                    expected,
-                );
+                let mut actual = actual_tables
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("`{name}`: no actual table `{key}`"));
+                let mut expected = expected.clone();
+                // Generated rows are renumbered by `canonical_open_orders`, so
+                // their relative order is whatever the table returned. Sort both
+                // sides by content so the comparison is stable.
+                if key == "open_orders" {
+                    // Generated rows are renumbered from worker-thread ids, so
+                    // both sides go through the same canonical numbering.
+                    actual = canonical_open_orders(actual);
+                    expected = canonical_open_orders(expected);
+                }
+                assert_exact(&format!("{name}.tables.{key}"), actual, &expected);
             }
         }
         assert_exact(

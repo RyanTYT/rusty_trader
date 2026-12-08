@@ -439,9 +439,10 @@ impl FakePriceSupplier {
     }
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl PriceSupplier for FakePriceSupplier {
-    fn get_current_price(
+    async fn get_current_price(
         &self,
         contract: Contract,
         vwap: bool,
@@ -483,12 +484,13 @@ fn arc_price_supplier_forwards_get_current_price_to_inner() {
     let inner = Arc::new(FakePriceSupplier::ok(42.25));
     let contract = stock("AAPL", "SMART", "NASDAQ", "USD");
 
-    let out = <Arc<FakePriceSupplier> as PriceSupplier>::get_current_price(
+    let out = futures::executor::block_on(
+        <Arc<FakePriceSupplier> as PriceSupplier>::get_current_price(
         &inner,
         contract.clone(),
         true,
         &["233", "2"],
-    );
+    ));
 
     assert_eq!(out, Ok(42.25));
     assert_eq!(inner.price_calls.load(Ordering::SeqCst), 1);
@@ -506,12 +508,13 @@ fn arc_price_supplier_forwards_get_current_price_to_inner() {
 fn arc_price_supplier_forwards_zero_price_verbatim() {
     let inner = Arc::new(FakePriceSupplier::ok(0.0));
 
-    let out = <Arc<FakePriceSupplier> as PriceSupplier>::get_current_price(
+    let out = futures::executor::block_on(
+        <Arc<FakePriceSupplier> as PriceSupplier>::get_current_price(
         &inner,
         stock("AAPL", "SMART", "NASDAQ", "USD"),
         false,
         &[],
-    );
+    ));
 
     assert_eq!(out, Ok(0.0));
     assert_eq!(inner.price_calls.load(Ordering::SeqCst), 1);
@@ -525,12 +528,13 @@ fn arc_price_supplier_forwards_zero_price_verbatim() {
 fn arc_price_supplier_forwards_error_verbatim() {
     let inner = Arc::new(FakePriceSupplier::failing("IBKR unavailable"));
 
-    let out = <Arc<FakePriceSupplier> as PriceSupplier>::get_current_price(
+    let out = futures::executor::block_on(
+        <Arc<FakePriceSupplier> as PriceSupplier>::get_current_price(
         &inner,
         stock("AAPL", "SMART", "NASDAQ", "USD"),
         false,
         &["2"],
-    );
+    ));
 
     assert_eq!(out, Err("IBKR unavailable".to_string()));
     assert_eq!(inner.price_calls.load(Ordering::SeqCst), 1);

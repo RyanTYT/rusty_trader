@@ -24,8 +24,8 @@ fn assert_copy_clone_debug<T: Copy + Clone + std::fmt::Debug>() {}
 /// `Interval` is a plain `{ i64, i64 }` pair with `Debug/Clone/Copy` derives.
 ///
 /// Pins the layout the private open/close arithmetic depends on.
-#[test]
-fn interval_is_copy_clone_debug_pair_of_i64() {
+#[tokio::test]
+async fn interval_is_copy_clone_debug_pair_of_i64() {
     assert_copy_clone_debug::<Interval>();
     assert_eq!(size_of::<Interval>(), 2 * size_of::<i64>());
     assert_eq!(align_of::<Interval>(), align_of::<i64>());
@@ -82,8 +82,8 @@ fn scheduler_for(
     (client, scheduler)
 }
 
-#[test]
-fn add_schedule_registers_the_contract_and_fetches_once() {
+#[tokio::test]
+async fn add_schedule_registers_the_contract_and_fetches_once() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (client, mut scheduler) = scheduler_for(
@@ -92,15 +92,15 @@ fn add_schedule_registers_the_contract_and_fetches_once() {
     );
 
     assert!(!scheduler.contains_contract(&apple));
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
     assert!(scheduler.contains_contract(&apple));
 
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
     assert_eq!(client.contract_details_calls().len(), 1);
 }
 
-#[test]
-fn add_all_schedules_fetches_each_contract_once() {
+#[tokio::test]
+async fn add_all_schedules_fetches_each_contract_once() {
     let now = now();
     let contracts = [
         contract(1, "AAPL"),
@@ -117,16 +117,16 @@ fn add_all_schedules_fetches_each_contract_once() {
         });
     let mut scheduler = IbkrContractScheduler::new(client.clone());
 
-    scheduler.add_all_schedules(contracts.clone()).unwrap();
+    scheduler.add_all_schedules(contracts.clone()).await.unwrap();
     assert!(contracts.iter().all(|c| scheduler.contains_contract(c)));
     assert_eq!(client.contract_details_calls().len(), 3);
 
-    scheduler.add_all_schedules(contracts.clone()).unwrap();
+    scheduler.add_all_schedules(contracts.clone()).await.unwrap();
     assert_eq!(client.contract_details_calls().len(), 3);
 }
 
-#[test]
-fn add_all_schedules_reports_a_failing_contract_and_keeps_the_rest() {
+#[tokio::test]
+async fn add_all_schedules_reports_a_failing_contract_and_keeps_the_rest() {
     let now = now();
     let good = [contract(1, "AAPL"), contract(3, "NVDA")];
     let empty = contract(2, "MSFT");
@@ -142,47 +142,47 @@ fn add_all_schedules_reports_a_failing_contract_and_keeps_the_rest() {
     let mut scheduler = IbkrContractScheduler::new(client);
 
     let err = scheduler
-        .add_all_schedules(good.iter().chain([&empty]).cloned())
+        .add_all_schedules(good.iter().chain([&empty]).cloned()).await
         .unwrap_err();
 
     assert!(err.contains("Empty schedule returned!"), "{err}");
     assert!(good.iter().all(|c| scheduler.contains_contract(c)));
 }
 
-#[test]
-fn is_trading_is_true_inside_the_current_window() {
+#[tokio::test]
+async fn is_trading_is_true_inside_the_current_window() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(
         1,
         details("America/New_York", &[&window_at(now, -1, 1)], &[]),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     assert!(scheduler.is_trading(&apple).unwrap());
 }
 
-#[test]
-fn is_trading_is_false_before_the_window_opens() {
+#[tokio::test]
+async fn is_trading_is_false_before_the_window_opens() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(
         1,
         details("America/New_York", &[&window_at(now, 2, 4)], &[]),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     assert!(!scheduler.is_trading(&apple).unwrap());
 }
 
-#[test]
-fn an_expired_window_is_dropped_and_the_next_one_is_used() {
+#[tokio::test]
+async fn an_expired_window_is_dropped_and_the_next_one_is_used() {
     let now = now();
     let apple = contract(1, "AAPL");
     let hours = [window_at(now, -6, -4), window_at(now, -1, 1)];
     let (_client, mut scheduler) =
         scheduler_for(1, details("America/New_York", &[&hours[0], &hours[1]], &[]));
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     assert!(scheduler.is_trading(&apple).unwrap());
     assert_eq!(
@@ -193,8 +193,8 @@ fn an_expired_window_is_dropped_and_the_next_one_is_used() {
     );
 }
 
-#[test]
-fn closed_and_empty_entries_are_skipped() {
+#[tokio::test]
+async fn closed_and_empty_entries_are_skipped() {
     let now = now();
     let apple = contract(1, "AAPL");
     let future = window_at(now, 2, 4);
@@ -202,7 +202,7 @@ fn closed_and_empty_entries_are_skipped() {
         1,
         details("America/New_York", &["", "20240101:CLOSED", &future], &[]),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     assert_eq!(
         scheduler
@@ -212,8 +212,8 @@ fn closed_and_empty_entries_are_skipped() {
     );
 }
 
-#[test]
-fn liquid_hours_win_over_trading_hours() {
+#[tokio::test]
+async fn liquid_hours_win_over_trading_hours() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(
@@ -224,7 +224,7 @@ fn liquid_hours_win_over_trading_hours() {
             &[&window_at(now, 1, 6)],
         ),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     assert_eq!(
         scheduler
@@ -234,15 +234,15 @@ fn liquid_hours_win_over_trading_hours() {
     );
 }
 
-#[test]
-fn trading_hours_are_used_when_liquid_hours_are_empty() {
+#[tokio::test]
+async fn trading_hours_are_used_when_liquid_hours_are_empty() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(
         1,
         details("America/New_York", &[], &[&window_at(now, 2, 4)]),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     assert_eq!(
         scheduler
@@ -252,8 +252,8 @@ fn trading_hours_are_used_when_liquid_hours_are_empty() {
     );
 }
 
-#[test]
-fn hours_are_converted_from_the_contract_timezone() {
+#[tokio::test]
+async fn hours_are_converted_from_the_contract_timezone() {
     let now = now();
     let open_utc = now + Duration::days(1);
     let local = open_utc.with_timezone(&New_York).naive_local();
@@ -265,7 +265,7 @@ fn hours_are_converted_from_the_contract_timezone() {
 
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(1, details("America/New_York", &[&hours], &[]));
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     assert_eq!(
         scheduler
@@ -275,36 +275,36 @@ fn hours_are_converted_from_the_contract_timezone() {
     );
 }
 
-#[test]
-fn a_contract_without_details_is_an_error() {
+#[tokio::test]
+async fn a_contract_without_details_is_an_error() {
     let apple = contract(9, "AAPL");
     let (_client, mut scheduler) = scheduler_for(9, ContractDetails::default());
-    assert!(scheduler.add_schedule(&apple).is_err());
+    assert!(scheduler.add_schedule(&apple).await.is_err());
 }
 
-#[test]
-fn an_unknown_timezone_is_an_error() {
+#[tokio::test]
+async fn an_unknown_timezone_is_an_error() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) =
         scheduler_for(1, details("Mars/Olympus", &[&window_at(now, 1, 3)], &[]));
 
-    let err = scheduler.add_schedule(&apple).unwrap_err();
+    let err = scheduler.add_schedule(&apple).await.unwrap_err();
     assert!(err.contains("time_zone_id"), "{err}");
 }
 
-#[test]
-fn a_malformed_timestamp_is_an_error() {
+#[tokio::test]
+async fn a_malformed_timestamp_is_an_error() {
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) =
         scheduler_for(1, details("America/New_York", &["20240102:0930-bad"], &[]));
 
-    let err = scheduler.add_schedule(&apple).unwrap_err();
+    let err = scheduler.add_schedule(&apple).await.unwrap_err();
     assert!(err.contains("closing datetime"), "{err}");
 }
 
-#[test]
-fn get_next_latest_unavailable_data_returns_the_latest_close_among_open_windows() {
+#[tokio::test]
+async fn get_next_latest_unavailable_data_returns_the_latest_close_among_open_windows() {
     let now = now();
     let apple = contract(1, "AAPL");
     let msft = contract(2, "MSFT");
@@ -319,7 +319,7 @@ fn get_next_latest_unavailable_data_returns_the_latest_close_among_open_windows(
         );
     let mut scheduler = IbkrContractScheduler::new(client);
     scheduler
-        .add_all_schedules([apple.clone(), msft.clone()])
+        .add_all_schedules([apple.clone(), msft.clone()]).await
         .unwrap();
 
     assert_eq!(
@@ -330,15 +330,15 @@ fn get_next_latest_unavailable_data_returns_the_latest_close_among_open_windows(
     );
 }
 
-#[test]
-fn get_next_latest_unavailable_data_returns_now_when_nothing_is_open() {
+#[tokio::test]
+async fn get_next_latest_unavailable_data_returns_now_when_nothing_is_open() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(
         1,
         details("America/New_York", &[&window_at(now, 2, 4)], &[]),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     let before = Utc::now();
     let latest = scheduler
@@ -348,15 +348,15 @@ fn get_next_latest_unavailable_data_returns_now_when_nothing_is_open() {
     assert!(latest.timestamp() < (Utc::now() + Duration::seconds(2)).timestamp());
 }
 
-#[test]
-fn get_next_earliest_available_data_returns_now_when_a_window_is_open() {
+#[tokio::test]
+async fn get_next_earliest_available_data_returns_now_when_a_window_is_open() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(
         1,
         details("America/New_York", &[&window_at(now, -1, 1)], &[]),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     let before = Utc::now();
     let earliest = scheduler
@@ -366,8 +366,8 @@ fn get_next_earliest_available_data_returns_now_when_a_window_is_open() {
     assert!(earliest < Utc::now() + Duration::seconds(2));
 }
 
-#[test]
-fn get_next_earliest_available_data_returns_the_minimum_open_when_all_are_closed() {
+#[tokio::test]
+async fn get_next_earliest_available_data_returns_the_minimum_open_when_all_are_closed() {
     let now = now();
     let apple = contract(1, "AAPL");
     let msft = contract(2, "MSFT");
@@ -382,7 +382,7 @@ fn get_next_earliest_available_data_returns_the_minimum_open_when_all_are_closed
         );
     let mut scheduler = IbkrContractScheduler::new(client);
     scheduler
-        .add_all_schedules([apple.clone(), msft.clone()])
+        .add_all_schedules([apple.clone(), msft.clone()]).await
         .unwrap();
 
     assert_eq!(
@@ -393,41 +393,41 @@ fn get_next_earliest_available_data_returns_the_minimum_open_when_all_are_closed
     );
 }
 
-#[test]
+#[tokio::test]
 #[should_panic(expected = "Expected contract id entry to be in contract scheduler")]
-fn querying_an_unregistered_contract_panics() {
+async fn querying_an_unregistered_contract_panics() {
     let (_client, scheduler) = scheduler_for(1, ContractDetails::default());
     let _ = scheduler.is_trading(&contract(2, "MSFT"));
 }
 
-#[test]
+#[tokio::test]
 #[should_panic(expected = "called `Option::unwrap()` on a `None` value")]
-fn a_schedule_whose_windows_have_all_closed_panics() {
+async fn a_schedule_whose_windows_have_all_closed_panics() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(
         1,
         details("America/New_York", &[&window_at(now, -6, -4)], &[]),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 }
 
-#[test]
+#[tokio::test]
 #[should_panic(expected = "Expected Datetime utc to be constructible")]
-fn an_empty_contract_list_panics() {
+async fn an_empty_contract_list_panics() {
     let (_client, scheduler) = scheduler_for(1, ContractDetails::default());
     let _ = scheduler.get_next_earliest_available_data(std::iter::empty());
 }
 
-#[test]
-fn concurrent_is_trading_calls_see_a_consistent_window() {
+#[tokio::test]
+async fn concurrent_is_trading_calls_see_a_consistent_window() {
     let now = now();
     let apple = contract(1, "AAPL");
     let (_client, mut scheduler) = scheduler_for(
         1,
         details("America/New_York", &[&window_at(now, -1, 1)], &[]),
     );
-    scheduler.add_schedule(&apple).unwrap();
+    scheduler.add_schedule(&apple).await.unwrap();
 
     std::thread::scope(|scope| {
         for _ in 0..8 {
@@ -440,8 +440,8 @@ fn concurrent_is_trading_calls_see_a_consistent_window() {
     });
 }
 
-#[test]
-fn add_all_schedules_registers_every_contract() {
+#[tokio::test]
+async fn add_all_schedules_registers_every_contract() {
     let now = now();
     let contracts: Vec<Contract> = (1..=16).map(|id| contract(id, &format!("S{id}"))).collect();
     let client = contracts
@@ -454,7 +454,7 @@ fn add_all_schedules_registers_every_contract() {
         });
     let mut scheduler = IbkrContractScheduler::new(client.clone());
 
-    scheduler.add_all_schedules(contracts.clone()).unwrap();
+    scheduler.add_all_schedules(contracts.clone()).await.unwrap();
 
     assert!(contracts.iter().all(|c| scheduler.contains_contract(c)));
     assert_eq!(client.contract_details_calls().len(), 16);

@@ -26,13 +26,15 @@ fn contract() -> ibapi::contracts::Contract {
     )
 }
 
-/// 78 five-minute bars for each of the last two business days.
+/// 78 five-minute bars for each of the last two business days, the most recent
+/// one included: the freshness check measures back from `Utc::now()` by two
+/// business days, so a fixture that starts one day earlier can only ever
+/// satisfy half the window and the consolidator re-fetches.
 fn two_trading_days_of_bars() -> Vec<Bar> {
     let mut day: OffsetDateTime = OffsetDateTime::now_utc().replace_time(time::Time::MIDNIGHT);
     while day.weekday().number_days_from_monday() > 4 {
         day -= Duration::days(1);
     }
-    day -= Duration::days(1);
 
     let mut bars = Vec::new();
     for _ in 0..2 {
@@ -84,7 +86,6 @@ async fn update_at_least_n_days_data_fetches_missing_bars_once() {
 
     let client = FakeClient::new().with_historical_bars(bars);
     let consolidator = Consolidator::<FakeClient, FakeScheduler>::new(
-        tokio::runtime::Handle::current(),
         db.pool.clone(),
         client.clone(),
         MarketDataHandler::new(db.pool.clone()),

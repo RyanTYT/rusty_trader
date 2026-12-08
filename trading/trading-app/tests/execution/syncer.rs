@@ -111,24 +111,26 @@ async fn run_scenario(db: &TestDb, case: &Value) {
             let sync_market = Arc::downgrade(&market);
             let sync_store = store.clone();
             tokio::task::spawn_blocking(move || {
-                sync_engine.sync_executions(
+                futures::executor::block_on(sync_engine.sync_executions(
                     &sync_broker,
                     Arc::new(HashMap::new()),
                     &sync_market,
                     Some(SCENARIO_STRATEGY.to_string()),
                     sync_store,
-                )
+                ))
             })
             .await
             .expect("execution sync task")
             .expect("sync executions");
         }
         if run_open_orders {
-            engine.sync_open_orders(
-                broker.as_ref(),
-                &market,
-                Some(SCENARIO_STRATEGY.to_string()),
-            );
+            engine
+                .sync_open_orders(
+                    broker.as_ref(),
+                    &market,
+                    Some(SCENARIO_STRATEGY.to_string()),
+                )
+                .await;
         }
         if run_positions {
             engine
@@ -164,12 +166,7 @@ fn scenario_engine(db: &TestDb) -> SyncerEngine {
         strategy: StrategyEnum::Manual(Manual::new(db.pool.clone())),
         subscribed_contracts: Vec::new(),
     };
-    SyncerEngine::new(
-        db.pool.clone(),
-        "DU123".to_string(),
-        &vec![params],
-        tokio::runtime::Handle::current(),
-    )
+    SyncerEngine::new(db.pool.clone(), "DU123".to_string(), &vec![params])
 }
 
 async fn seed_scenario(db: &TestDb, case: &Value) -> Result<(), String> {

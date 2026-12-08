@@ -61,17 +61,23 @@ impl FakeScheduler {
     }
 }
 
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl ContractScheduler for FakeScheduler {
-    fn add_schedule(&mut self, contract: &Contract) -> Result<(), String> {
+    async fn add_schedule(&mut self, contract: &Contract) -> Result<(), String> {
         self.state.get_mut().unwrap().added.push(contract.clone());
         Ok(())
     }
 
-    fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String>
+    async fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String>
     where
-        I: IntoIterator<Item = Contract>,
+        I: IntoIterator<Item = Contract> + Send,
     {
         self.state.get_mut().unwrap().added.extend(contracts);
+        Ok(())
+    }
+
+    async fn update_schedule(&self, _contract: &Contract) -> Result<(), String> {
         Ok(())
     }
 
