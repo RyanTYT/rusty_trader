@@ -58,6 +58,8 @@ impl<E: std::error::Error + 'static> std::error::Error for TimeoutError<E> {}
 ///
 /// [`TimeoutError::Timeout`] on deadline, [`TimeoutError::Function`] with the
 /// closure's error, or [`TimeoutError::WorkerPanic`] if the thread panicked.
+// Reached through `crate::test_internals` in test builds only.
+#[allow(dead_code)]
 pub(crate) fn timeout<F, O, E>(duration: Duration, func: F) -> Result<O, TimeoutError<E>>
 where
     F: FnOnce() -> Result<O, E> + Send + 'static,
@@ -90,6 +92,8 @@ where
 /// panic state. There is no timeout variant here: the point is to keep a
 /// blocking library call off the async scheduler, not to bound it. Dropping the
 /// future drops the receiver; the worker still runs to completion detached.
+// Reached through `crate::test_internals` in test builds only.
+#[allow(dead_code)]
 pub(crate) async fn async_call<F, O, E>(func: F) -> Result<O, TimeoutError<E>>
 where
     F: FnOnce() -> Result<O, E> + Send + 'static,
@@ -123,6 +127,8 @@ where
 /// # Panics
 ///
 /// On timeout, worker panic, or a disconnected completion channel.
+// Reached through `crate::test_internals` in test builds only.
+#[allow(dead_code)]
 pub(crate) fn timeout_panic<F, O, E>(duration: Duration, func: F) -> Result<O, E>
 where
     F: FnOnce() -> Result<O, E> + Send + 'static,

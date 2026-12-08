@@ -132,3 +132,130 @@ where
             .map_err(|e| e.to_string())
     }
 }
+
+// ---------------------------------------------------------------------
+// MemoizedAsync: async twin of Memoized
+// ---------------------------------------------------------------------
+//
+// Same key derivation and TTL semantics, but the wrapped computation returns
+// a future. `moka::future::Cache::try_get_with` awaits the init future inside
+// the *caller's* task — it has no executor of its own and spawns nothing — so
+// `call` must be awaited by whoever owns the runtime.
+
+/// An async fallible function memoised in a TTL cache.
+///
+/// - `I` is the raw input type; it needs no `Hash`/`Eq` and is moved into `f`.
+/// - `K` is the derived cache key returned by `key_fn`.
+/// - `V` is the cached value; callers receive clones.
+/// - `E` is the error type; it must be `Clone + Display` because it is cloned
+///   out of the shared result and used for [`AnyMemoizedAsync`]'s string errors.
+pub struct MemoizedAsync<I, K, V, E>
+where
+    K: Hash + Eq + Send + Sync + Clone + 'static,
+    V: Clone + Send + Sync + 'static,
+    E: Clone + Send + Sync + Display + 'static,
+{
+    /// TTL cache keyed by the value produced by `key_fn`.
+    cache: moka::future::Cache<K, V>,
+    /// Derives a hashable identity from a raw input without consuming it.
+    key_fn: Box<dyn Fn(&I) -> K + Send + Sync>,
+    /// The wrapped computation; receives the original input by value.
+    f: Box<
+        dyn Fn(I) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<V, E>> + Send + 'static>,
+            > + Send
+            + Sync,
+    >,
+}
+
+impl<I, K, V, E> MemoizedAsync<I, K, V, E>
+where
+    K: Hash + Eq + Send + Sync + Clone + 'static,
+    V: Clone + Send + Sync + 'static,
+    E: Clone + Send + Sync + Display + 'static,
+{
+    /// Builds a cache whose entries live for `ttl`.
+    ///
+    /// `key_fn` must be deterministic for a given input: two inputs that should
+    /// share a cache entry must derive equal keys. `f` is the computation; it
+    /// sees the original `I`, not `K`.
+    pub fn new(
+        ttl: Duration,
+        key_fn: impl Fn(&I) -> K + Send + Sync + 'static,
+        f: impl Fn(I) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<V, E>> + Send + 'static>,
+            > + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        Self {
+            cache: moka::future::Cache::builder()
+                .time_to_live(ttl)
+                .build(),
+            key_fn: Box::new(key_fn),
+            f: Box::new(f),
+        }
+    }
+
+    /// Returns the cached value for `input`, computing it on a miss.
+    ///
+    /// Concurrent misses for the same key wait on one computation. An `Err` is
+    /// propagated as a clone and is *not* stored, so a later call retries.
+    pub async fn call(&self, input: I) -> Result<V, E> {
+        let key = (self.key_fn)(&input);
+        let compute = (self.f)(input);
+        self.cache
+            .try_get_with(key, compute)
+            .await
+            .map_err(|e: Arc<E>| (*e).clone())
+    }
+}
+
+/// Type-erased view of a [`MemoizedAsync`], for storing heterogeneous caches in
+/// one collection.
+///
+/// The raw input travels as `Box<dyn Any + Send>` and is downcast back to the
+/// concrete `I` inside [`AnyMemoizedAsync::call_any_async`]; the result is boxed
+/// again. Errors are stringified with [`Display`].
+pub trait AnyMemoizedAsync: Send + Sync {
+    /// Calls the underlying [`MemoizedAsync::call`] with a type-erased input.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the boxed input is not the concrete `I` the entry was built
+    /// for; the message names the expected type.
+    fn call_any_async(
+        &self,
+        input: Box<dyn Any + Send>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Box<dyn Any + Send>, String>> + Send + '_>,
+    >;
+}
+
+impl<I, K, V, E> AnyMemoizedAsync for MemoizedAsync<I, K, V, E>
+where
+    I: Send + 'static,
+    K: Hash + Eq + Send + Sync + Clone + 'static,
+    V: Clone + Send + Sync + 'static,
+    E: Clone + Send + Sync + Display + 'static,
+{
+    fn call_any_async(
+        &self,
+        input: Box<dyn Any + Send>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Box<dyn Any + Send>, String>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            let input = *input.downcast::<I>().unwrap_or_else(|_| {
+                panic!(
+                    "AnyMemoizedAsync: input type mismatch for {}",
+                    std::any::type_name::<I>()
+                )
+            });
+            self.call(input)
+                .await
+                .map(|v| Box::new(v) as Box<dyn Any + Send>)
+                .map_err(|e| e.to_string())
+        })
+    }
+}
