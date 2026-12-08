@@ -249,11 +249,11 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
         execution_events_consumer: SpmcRingBufferConsumer<ExecutionData, 64, 1>,
         mut strategy: StrategyEnum,
 
-        order_engine: OrderEngine,
         pool: PgPool,
         consolidator: Weak<Consolidator>,
         client: Weak<Client>,
         order_store: Weak<OrderStore>,
+        handle: tokio::runtime::Handle,
     ) {
         if self.is_alive.swap(true, Ordering::AcqRel) {
             // Already started.
@@ -290,13 +290,14 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
                                     return;
                                 }
                             };
-                    order_engine.handle_bar_update_outcome(
+                    handle.block_on(OrderEngine::handle_bar_update_outcome(
+                        pool.clone(),
                         &client,
                         &consolidator,
                         bar_update_outcome,
                         &strategy_detail,
                         &order_store_arc
-                    );
+                    ));
                 };
                 let mut next_deadline = hotpath::measure_block!("align_and_prime_schedule", {
                     align_and_prime_schedule(&contract_scheduler, &consumers)

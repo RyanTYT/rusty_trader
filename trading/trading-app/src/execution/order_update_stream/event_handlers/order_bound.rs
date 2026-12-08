@@ -6,9 +6,6 @@ use crate::database::{
     models_crud::open_orders::open_orders::OpenOrdersPrimaryKeys, tables::DbTables,
 };
 
-// pub fn on_order_bound(order_bound: &OrderBound) -> Result<(), String> {
-//     todo!()
-// }
 pub async fn on_order_bound(pool: &PgPool, bound: &OrderBound) -> Result<(), String> {
     if bound.perm_id <= 0 {
         return Ok(());

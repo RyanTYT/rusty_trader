@@ -39,6 +39,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use ibapi::{
     accounts::{AccountId, PositionUpdateMulti},
     contracts::{Currency, ExpirationDate, SecurityType},
@@ -86,8 +87,6 @@ pub struct SyncerEngine {
     /// strategy is owned by the smallest [`StrategyDetails`] (priority, then
     /// name), so attribution is deterministic.
     contract_to_strategy: Arc<HashMap<HashContract<'static>, StrategyDetails>>,
-    /// Runtime used to spawn database writes.
-    handle: tokio::runtime::Handle,
 }
 
 impl SyncerEngine {
@@ -101,7 +100,6 @@ impl SyncerEngine {
         pool: PgPool,
         account: String,
         active_strategies: &Vec<StrategyParameters>,
-        handle: tokio::runtime::Handle,
     ) -> SyncerEngine {
         let mut strategy_details = HashMap::new();
         let mut contract_to_full_strategy: HashMap<HashContract, StrategyDetails> = HashMap::new();
@@ -140,7 +138,6 @@ impl SyncerEngine {
             account,
             strategy_details: Arc::new(strategy_details),
             contract_to_strategy: Arc::new(contract_to_full_strategy),
-            handle,
         }
     }
 }
@@ -160,7 +157,7 @@ pub trait SyncOps {
     /// items are not applied. A fill with no `order_ref` uses
     /// `default_strategy`, or `"unknown"` when that is `None`. The stream ends
     /// after ten seconds of idling.
-    fn sync_executions<Broker, MarketBroker>(
+    async fn sync_executions<Broker, MarketBroker>(
         &self,
         client: &Arc<Broker>,
         execution_event_producers: Arc<
@@ -172,7 +169,7 @@ pub trait SyncOps {
     ) -> Result<(), String>
     where
         Broker: PositionsTracker + OrderRouter + Send + Sync + 'static,
-        MarketBroker: PriceSupplier + ContractBroker;
+        MarketBroker: PriceSupplier + ContractBroker + Send + Sync;
     /// Rebuilds the resting open-order book.
     ///
     /// The stream interleaves `OrderData` and `OrderStatus` by `perm_id`. Only
@@ -180,14 +177,14 @@ pub trait SyncOps {
     /// stream error returns without writing anything. Each order is upserted
     /// with the broker's filled quantity, so re-running the pass is
     /// idempotent.
-    fn sync_open_orders<Broker, MarketBroker>(
+    async fn sync_open_orders<Broker, MarketBroker>(
         &self,
         client: &Broker,
         consolidator: &Arc<MarketBroker>,
         default_strategy: Option<String>,
     ) where
-        Broker: PositionsTracker,
-        MarketBroker: ContractBroker;
+        Broker: PositionsTracker + Send + Sync + 'static,
+        MarketBroker: ContractBroker + Send + Sync + 'static;
     /// Corrects local positions to match the broker.
     ///
     /// FX cash balances are reconciled first, then stock and option positions.
@@ -210,7 +207,7 @@ impl SyncOps for SyncerEngine {
     // Call before sync_positions - tries its best to sync all missed orders since last session
     // - but may miss some position updates -> Have to reconcile manually and via sync_positions
     // - luckily for this, we can simply reuse live order event handles
-    fn sync_executions<Broker, MarketBroker>(
+    async fn sync_executions<Broker, MarketBroker>(
         &self,
         client: &Arc<Broker>,
         execution_event_producers: Arc<
@@ -222,14 +219,16 @@ impl SyncOps for SyncerEngine {
     ) -> Result<(), String>
     where
         Broker: PositionsTracker + OrderRouter + Send + Sync + 'static,
-        MarketBroker: PriceSupplier + ContractBroker,
+        MarketBroker: PriceSupplier + ContractBroker + Send + Sync,
     {
-        let subscription = client.get_executions(ibapi::orders::ExecutionFilter {
-            ..ExecutionFilter::default()
-        });
+        let mut subscription = client
+            .get_executions(ibapi::orders::ExecutionFilter {
+                ..ExecutionFilter::default()
+            })
+            .await;
         // Assumption: Will always receive execution 1st b4 associated commission
         let def_strat = default_strategy.unwrap_or("unknown".to_string());
-        for execution in subscription {
+        while let Some(execution) = subscription.next().await {
             match execution {
                 Ok(Executions::ExecutionData(execution_data)) => {
                     // let strategy = {
@@ -257,11 +256,11 @@ impl SyncOps for SyncerEngine {
                             execution_event_producers.clone(),
                             &self.strategy_details,
                             &def_strat,
-                            self.handle.clone(),
                             true,
                             &Arc::downgrade(&client),
                             backed_up_orders.clone(),
                         )
+                        .await
                     {
                         tracing::error!(
                             "Failed to run on_execution_update while syncing executions: {e:?}"
@@ -290,19 +289,20 @@ impl SyncOps for SyncerEngine {
         Ok(())
     }
 
-    fn sync_open_orders<Broker, MarketBroker>(
+    async fn sync_open_orders<Broker, MarketBroker>(
         &self,
         client: &Broker,
         consolidator: &Arc<MarketBroker>,
         default_strategy: Option<String>,
     ) where
-        Broker: PositionsTracker,
-        MarketBroker: ContractBroker,
+        Broker: PositionsTracker + Send + Sync + 'static,
+        MarketBroker: ContractBroker + Send + Sync + 'static,
     {
         // open_orders: for syncing between OrderData && OrderStatus
         let mut open_orders: HashMap<i64, (Option<Contract>, Option<Order>, Option<OrderStatus>)> =
             HashMap::new();
-        for open_order in client.get_all_open_orders() {
+        let mut open_orders_stream = client.get_all_open_orders().await;
+        while let Some(open_order) = open_orders_stream.next().await {
             match open_order {
                 Ok(ibapi::orders::Orders::OpenOrder(order_data)) => {
                     let perm_id = order_data.order.perm_id;
@@ -349,7 +349,8 @@ impl SyncOps for SyncerEngine {
                 &data.1.as_ref().unwrap(),
                 &data.2.as_ref().unwrap(),
                 &default_strategy,
-            );
+            )
+            .await;
         }
 
         if !open_orders.is_empty() {
@@ -574,7 +575,9 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
     // Compare FX broker positions
     // =====================================
     let mut broker_currency = HashMap::<String, f64>::new();
-    for account_update in client.get_account_updates(&AccountId(account)) {
+    let account_id = AccountId(account.clone());
+    let mut account_updates = client.get_account_updates(&account_id).await;
+    while let Some(account_update) = account_updates.next().await {
         match account_update {
             Ok(ibapi::prelude::AccountUpdate::AccountValue(account_value)) => {
                 // 10.4x+ tags ledger values as `$LEDGER-CashBalance`; older gateways send the bare tag.
@@ -667,6 +670,7 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
                         false,
                         &[],
                     )
+                    .await
                     .ok()
             },
             last_updated: None,
@@ -711,12 +715,15 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
 {
     let mut broker_stock_positions_received = HashMap::<HashContract, (f64, f64)>::new();
     let mut broker_option_positions_received = HashMap::<HashContract, (f64, f64)>::new();
-    for position_response in client.get_positions_multi(Some(&AccountId(account)), None) {
+    let account_id = AccountId(account.clone());
+    let mut positions = client.get_positions_multi(Some(&account_id), None).await;
+    while let Some(position_response) = positions.next().await {
         match position_response {
             Ok(PositionUpdateMulti::Position(position)) => {
                 let contract = {
-                    let validated_contract =
-                        consolidator.get_validated_contract(position.contract.clone());
+                    let validated_contract = consolidator
+                        .get_validated_contract(&position.contract)
+                        .await;
                     validated_contract.unwrap_or(position.contract)
                 };
                 let asset_type = AssetType::from_str(&contract.security_type);
@@ -886,8 +893,8 @@ async fn sync_stock_and_option_positions<PositionsBroker, MarketBroker>(
 /// the contract's configured owner, then `default_strategy`, then `"unknown"`.
 /// The contract is validated when possible, with the raw contract as a
 /// fallback. The upsert is spawned and records the broker's filled quantity.
-fn on_full_open_order_received<MarketBroker>(
-    contract_to_strategy: &HashMap<HashContract, StrategyDetails>,
+async fn on_full_open_order_received<MarketBroker>(
+    contract_to_strategy: &HashMap<HashContract<'static>, StrategyDetails>,
     pool: PgPool,
     consolidator: &MarketBroker,
     unvalidated_contract: &Contract,
@@ -916,7 +923,8 @@ fn on_full_open_order_received<MarketBroker>(
     //    call - but low on priority list since this is performed before mkt open - non-critical
     //    path
     let contract = consolidator
-        .get_validated_contract(unvalidated_contract.clone())
+        .get_validated_contract(&unvalidated_contract)
+        .await
         .unwrap_or(unvalidated_contract.clone());
 
     // 3. Begin a detached thread to update the DB accordingly

@@ -100,7 +100,7 @@ impl OrderEngine {
     /// # Panics
     /// Panics when the consolidator has been dropped or an FX conversion price is missing:
     /// this legacy path cannot size a conversion without a rate.
-    pub fn get_required_fx_attachments<MarketBroker>(
+    pub async fn get_required_fx_attachments<MarketBroker>(
         funds: HashMap<String, f64>,
         funds_from_selling: HashMap<HashContract<'static>, Vec<f64>>,
         insufficient_funds: HashMap<HashContract<'static>, ((f64, f64), f64)>,
@@ -153,6 +153,7 @@ impl OrderEngine {
                     .upgrade()
                     .expect("Expected consolidator to still be alive when in fx_organiser")
                     .get_current_price(ib_fx_contract.clone(), false, &[])
+                    .await
                     .expect("Expected to be able to get FX conversion rate from consolidator in fx_organiser");
                 let consumed = proceeds.min(remaining_shortfall / conversion_price);
                 *proceeds -= consumed;
@@ -305,17 +306,18 @@ impl OrderEngine {
     /// # }
     /// ```
     #[allow(dead_code)]
-    pub fn get_fx_attachments<MarketBroker: PriceSupplier>(
+    pub async fn get_fx_attachments<MarketBroker: PriceSupplier>(
         target_pos_diffs: &[TargetPositionsQtyDiff],
         strategy_name: &str,
         order_store: &OrderStore,
         consolidator: &Weak<MarketBroker>,
     ) -> Result<FxFundingPlan, String> {
-        let fetch_price = |contract: Contract| -> Result<f64, String> {
+        let fetch_price = async |contract: Contract| -> Result<f64, String> {
             consolidator
                 .upgrade()
                 .ok_or_else(|| "Consolidator reference dropped in get_fx_attachments".to_string())?
                 .get_current_price(contract, false, &[])
+                .await
         };
 
         let stored_orders = order_store
@@ -387,7 +389,7 @@ impl OrderEngine {
                 continue;
             }
 
-            let price = fetch_price(contract.clone()).unwrap_or_else(|e| {
+            let price = fetch_price(contract.clone()).await.unwrap_or_else(|e| {
                 tracing::warn!("Could not fetch price for {label} in get_fx_attachments: {e}");
                 avg_price
             });
@@ -398,6 +400,7 @@ impl OrderEngine {
                 let cash = qty_closed * price * multiplier;
                 let rank = if cash > 0.0 {
                     fx_conversion_rate(&fetch_price, &currency, BASE_CURRENCY)
+                        .await
                         .map(|rate| cash * rate)
                         .unwrap_or(cash)
                 } else {
@@ -452,17 +455,13 @@ impl OrderEngine {
             }
         }
 
-        // The strategy's total cash, valued in the base currency. Only a stop
-        // condition and the ordering key - each currency's balance stays the
-        // hard limit.
-        let mut base_funds: f64 = budgets
-            .iter()
-            .filter_map(|(ccy, amt)| {
-                fx_conversion_rate(&fetch_price, ccy, BASE_CURRENCY)
-                    .ok()
-                    .map(|rate| amt * rate)
-            })
-            .sum();
+        // The strategy's total cash, valued in the base currency
+        let mut base_funds: f64 = 0.0;
+        for (ccy, amt) in &budgets {
+            if let Ok(rate) = fx_conversion_rate(&fetch_price, ccy, BASE_CURRENCY).await {
+                base_funds += amt * rate;
+            }
+        }
 
         // 2. Value: rank closings by base-currency value, smallest first.
         ranked_closings.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -499,7 +498,8 @@ impl OrderEngine {
                 if let Some(budget) = budgets.get_mut(&opening.currency) {
                     *budget = (*budget - draw).max(0.0);
                 }
-                if let Ok(rate) = fx_conversion_rate(&fetch_price, &opening.currency, BASE_CURRENCY)
+                if let Ok(rate) =
+                    fx_conversion_rate(&fetch_price, &opening.currency, BASE_CURRENCY).await
                 {
                     base_funds -= draw * rate;
                 }
@@ -516,15 +516,15 @@ impl OrderEngine {
 
             // 5b. Other-currency cash: sell from the largest pools first.
             if residual > 1e-9 {
-                let mut pools: Vec<(String, f64)> = budgets
-                    .iter()
-                    .filter(|(ccy, amt)| ccy.as_str() != opening.currency && **amt > 1e-9)
-                    .filter_map(|(ccy, amt)| {
-                        fx_conversion_rate(&fetch_price, ccy, BASE_CURRENCY)
-                            .ok()
-                            .map(|rate| (ccy.clone(), amt * rate))
-                    })
-                    .collect();
+                let mut pools: Vec<(String, f64)> = Vec::new();
+                for (ccy, amt) in budgets.iter() {
+                    if ccy.as_str() == opening.currency || *amt <= 1e-9 {
+                        continue;
+                    }
+                    if let Ok(rate) = fx_conversion_rate(&fetch_price, ccy, BASE_CURRENCY).await {
+                        pools.push((ccy.clone(), amt * rate));
+                    }
+                }
                 pools.sort_by(|a, b| b.1.total_cmp(&a.1));
 
                 for (ccy, _) in pools {
@@ -532,10 +532,13 @@ impl OrderEngine {
                         break;
                     }
 
-                    let Ok(rate) = fx_conversion_rate(&fetch_price, &ccy, &opening.currency) else {
+                    let Ok(rate) =
+                        fx_conversion_rate(&fetch_price, &ccy, &opening.currency).await
+                    else {
                         continue;
                     };
-                    let Ok(base_rate) = fx_conversion_rate(&fetch_price, &ccy, BASE_CURRENCY)
+                    let Ok(base_rate) =
+                        fx_conversion_rate(&fetch_price, &ccy, BASE_CURRENCY).await
                     else {
                         continue;
                     };
@@ -593,7 +596,9 @@ impl OrderEngine {
                     continue;
                 }
                 let rate =
-                    match fx_conversion_rate(&fetch_price, &closing.currency, &opening.currency) {
+                    match fx_conversion_rate(&fetch_price, &closing.currency, &opening.currency)
+                        .await
+                    {
                         Ok(rate) if rate > 0.0 => rate,
                         Ok(_) => continue,
                         Err(e) => {
@@ -696,8 +701,8 @@ struct OpeningPosition {
 ///
 /// # Errors
 /// Propagates the supplier error when the pair cannot be priced.
-fn fx_conversion_rate(
-    fetch_price: &impl Fn(Contract) -> Result<f64, String>,
+async fn fx_conversion_rate(
+    fetch_price: &impl AsyncFn(Contract) -> Result<f64, String>,
     from: &str,
     to: &str,
 ) -> Result<f64, String> {
@@ -711,5 +716,5 @@ fn fx_conversion_rate(
         currency: Currency(to.to_string()),
         ..Default::default()
     };
-    fetch_price(contract)
+    fetch_price(contract).await
 }

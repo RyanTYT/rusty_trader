@@ -128,18 +128,14 @@ use crate::{
 /// Panics if `default_strategy` is absent from `strategy_details` and the
 /// resolved strategy name is unknown, because there is then no fallback
 /// configuration to apply the fill with.
-pub fn on_execution_update<MarketBroker, OrderBroker>(
+pub async fn on_execution_update<MarketBroker, OrderBroker>(
     consolidator: &Weak<MarketBroker>,
     pool: PgPool,
     mut execution_data: ExecutionData,
     execution_events_queue: Arc<HashMap<String, SpmcRingBufferProducer<ExecutionData, 64, 1>>>,
     strategy_details: &Arc<HashMap<String, StrategyDetails>>,
     default_strategy: &str,
-    handle: tokio::runtime::Handle,
-    // Wait for the fill's DB writes to commit before returning. The boot-time
-    // syncer passes `true` so later reads see the rows; the live stream keeps
-    // fire-and-forget semantics. Joining parks the caller until the spawned
-    // write finishes, so the call site must sit on a multi-threaded runtime.
+    // Wait for the fill's DB writes to commit before returning
     join_committed: bool,
     weak_client: &Weak<OrderBroker>,
     backed_up_orders: Arc<OrderStore>,
@@ -152,7 +148,8 @@ where
         consolidator
             .upgrade()
             .ok_or("Consolidator died when received submitted order update")?
-            .get_validated_contract(execution_data.contract.clone())
+            .get_validated_contract(&execution_data.contract)
+            .await
             .ok_or("No valid contract for contract for order update")?
     };
     execution_data.contract = contract;
@@ -203,8 +200,7 @@ where
         .clone();
 
     let weak_client = weak_client.clone();
-    let cloned_handle = handle.clone();
-    let execution_write = handle.spawn(async move {
+    let execution_write = tokio::spawn(async move {
         let mut db = match crate::database::db::DbTxn::begin(&pool).await {
             Ok(db) => db,
             Err(e) => {
@@ -233,7 +229,11 @@ where
             &execution_data.execution.order_id)
         );
         let open_order_pk = OpenOrdersPrimaryKeys::from_execution(&execution_data);
-        let open_order_opt = match db.open_orders(&asset_type).read_for_update(&open_order_pk).await {
+        let open_order_opt = match db
+            .open_orders(&asset_type)
+            .read_for_update(&open_order_pk)
+            .await
+        {
             Ok(val) => val,
             Err(e) => {
                 tracing::error!("Failed to read open orders: {e:?}");
@@ -272,14 +272,14 @@ where
 
             tokio::spawn(async move {
                 place_backed_up_orders(
-                    cloned_handle,
                     pool,
                     &weak_client,
                     asset_type,
                     placement_pk,
                     backed_up_orders,
                     strategy_name.as_str(),
-                ).await;
+                )
+                .await;
             });
             return;
         }
@@ -293,24 +293,14 @@ where
                 quantity,
                 ref strategy,
                 ..
-            }) => (
-                executions.clone(),
-                filled,
-                quantity,
-                strategy.clone(),
-            ),
+            }) => (executions.clone(), filled, quantity, strategy.clone()),
             &OpenOrdersFullKeys::Options(OpenOptionOrdersFullKeys {
                 ref executions,
                 filled,
                 quantity,
                 ref strategy,
                 ..
-            }) => (
-                executions.clone(),
-                filled,
-                quantity,
-                strategy.clone(),
-            ),
+            }) => (executions.clone(), filled, quantity, strategy.clone()),
         };
 
         let open_order_pk = OpenOrdersPrimaryKeys::from_open_order(&open_order);
@@ -417,22 +407,19 @@ where
 
         tokio::spawn(async move {
             place_backed_up_orders(
-                cloned_handle,
                 pool,
                 &weak_client,
                 asset_type,
                 placement_pk,
                 backed_up_orders,
                 strategy_name.as_str(),
-            ).await;
+            )
+            .await;
         });
     });
     if join_committed {
-        // The caller sits inside a multi-threaded runtime (init_app / the wire
-        // test), so the spawned write is polled on another worker while this
-        // thread parks on the handle. The handle is a pure waker future: no
-        // tokio reactor is needed to drive it here.
-        futures::executor::block_on(execution_write)
+        execution_write
+            .await
             .map_err(|e| format!("execution write did not commit: {e}"))?;
     }
     Ok(())
@@ -453,7 +440,6 @@ where
 /// caller passed a position key that is not a currency row.
 #[allow(clippy::too_many_arguments)]
 async fn place_backed_up_orders<OrderBroker>(
-    handle: tokio::runtime::Handle,
     pool: PgPool,
     weak_client: &Weak<OrderBroker>,
     asset_type: AssetType,
@@ -510,8 +496,7 @@ async fn place_backed_up_orders<OrderBroker>(
         // The parked copy keeps its "{strategy}:{price}" suffix so a failed placement can be
         // re-parked and re-priced; only the submitted order carries the plain strategy.
         to_place.update_strategy(strategy_name.to_string());
-        let order_id =
-            OrderEngine::place_order(handle.clone(), pool.clone(), weak_client, to_place);
+        let order_id = OrderEngine::place_order(pool.clone(), weak_client, to_place).await;
         if order_id == -1 {
             failed.push(strat_order);
         }

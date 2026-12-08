@@ -54,7 +54,7 @@ use crate::database::{
 ///
 /// Panics when the primary keys cannot address an open-order table (`CASH` or
 /// [`Unknown`](crate::strategy::unknown) asset types).
-pub fn submitted<MarketBroker>(
+pub async fn submitted<MarketBroker>(
     consolidator: &Weak<MarketBroker>,
     pool: PgPool,
     contract: &Contract,
@@ -67,7 +67,8 @@ where
         consolidator
             .upgrade()
             .ok_or("Consolidator died when received submitted order update")?
-            .get_validated_contract(contract.clone())
+            .get_validated_contract(&contract)
+            .await
             .ok_or("No valid contract for contract for order update")?
     };
     let asset_type = AssetType::from_str(&contract.security_type);
