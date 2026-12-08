@@ -52,6 +52,7 @@ use std::{
     time::Duration,
 };
 
+use futures::StreamExt;
 use ibapi::orders::{ExecutionData, OrderUpdate};
 
 use crate::broker::order_feed::OrderFeed;
@@ -137,10 +138,10 @@ impl StatusOfOrderStatus {
 pub struct OrderUpdateStreamController {
     /// Flipped to `false` to make the OS thread leave its loop.
     is_alive: Arc<AtomicBool>,
+    /// Wakes the OS thread out of a parked `next()` so it can observe the flag.
+    shutdown: tokio::sync::watch::Sender<bool>,
     /// The blocking subscription thread, joined by [`async_drop`](Self::async_drop).
     stream_handle: Option<std::thread::JoinHandle<()>>,
-    /// The Tokio task that dispatches events to the handlers.
-    async_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl OrderUpdateStreamController {
@@ -155,9 +156,10 @@ impl OrderUpdateStreamController {
         ORDER_UPDATE_STREAM_NO.store(0, std::sync::atomic::Ordering::Release);
         self.is_alive
             .store(false, std::sync::atomic::Ordering::Release);
+        // Wakes a thread parked in `next()`
+        let _ = self.shutdown.send(true);
         let stream_handle_opt = self.stream_handle.take();
-        let async_handle_opt = self.async_handle.take();
-        tokio::task::spawn_blocking(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             if let Some(stream_handle) = stream_handle_opt {
                 if let Err(e) = stream_handle.join() {
                     tracing::error!("Failed to kill stream_handle properly: {e:?}");
@@ -165,14 +167,8 @@ impl OrderUpdateStreamController {
             } else {
                 tracing::error!("Stream handle is empty");
             }
-        });
-        if let Some(async_handle) = async_handle_opt {
-            if let Err(e) = async_handle.await {
-                tracing::error!("Failed to kill async order_update_stream handle properly: {e:?}");
-            }
-        } else {
-            tracing::error!("Stream handle is empty");
-        }
+        })
+        .await;
     }
 }
 
@@ -184,6 +180,7 @@ impl Drop for OrderUpdateStreamController {
         ORDER_UPDATE_STREAM_NO.store(0, std::sync::atomic::Ordering::Release);
         self.is_alive
             .store(false, std::sync::atomic::Ordering::Release);
+        let _ = self.shutdown.send(true);
         println!("Dropping order update stream");
     }
 }
@@ -210,7 +207,7 @@ impl OrderUpdateStreamController {
     ///
     /// Panics on the subscription thread if the client id is not `0`, because
     /// only client `0` receives the account-wide order stream.
-    pub fn new<F, MarketBroker, OrderBroker>(
+    pub async fn new<F, MarketBroker, OrderBroker>(
         feed: F,
         pool: PgPool,
         consolidator: Weak<MarketBroker>,
@@ -218,7 +215,6 @@ impl OrderUpdateStreamController {
         strategy_details: Arc<HashMap<String, StrategyDetails>>,
         execution_events_queue: Arc<HashMap<String, SpmcRingBufferProducer<ExecutionData, 64, 1>>>,
         default_strategy: Option<String>,
-        handle: tokio::runtime::Handle,
         backed_up_orders: Arc<OrderStore>,
     ) -> Option<Self>
     where
@@ -244,80 +240,80 @@ impl OrderUpdateStreamController {
             return None;
         }
 
-        let (sender, mut rx) = tokio::sync::mpsc::channel::<OrderUpdate>(1024);
         let is_alive = Arc::new(AtomicBool::new(true));
         let cloned_is_alive = is_alive.clone();
+        let (shutdown, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
-        // spawn a new os blocking thread to await for updates synchronously
-        // - send updates via channel back to async runtime
-        let stream_handle = std::thread::Builder::new().name("order_update_stream".to_string()).spawn(move || {
-            let mut events = feed.order_updates();
-            info!("Subscribed for updates for orders!");
-
-            while is_alive.load(std::sync::atomic::Ordering::Acquire) {
-                match events.next() {
-                    Some(Ok(event)) => {
-                        info!("New order event received!");
-                        let cloned_sender = sender.clone();
-                        std::thread::spawn(move || {
-                            if let Err(e) = cloned_sender.blocking_send(event) {
-                                tracing::warn!(
-                                    "synchronous sender in init_order_update_stream failed to send event to async event loop: {e:?}"
-                                )
-                            };
-                        });
-                    }
-                    Some(Err(e)) => {
-                        tracing::error!("order_update_stream failed: {e:?}; retrying in 1s");
-                        std::thread::sleep(Duration::from_secs(1));
-                    }
-                    // The iterator is idle-polled: no event arrived this tick.
-                    None => std::thread::sleep(Duration::from_millis(1)),
-                }
-            }
-
-            tracing::info!("Order Update Stream killed");
-        }).expect("Expected to be able to boot order_update_stream thread properly");
-
-        // async reciever that asynchronously awaits for updates
-        let pool = pool.clone();
-        let def_strat = default_strategy.unwrap_or("unknown".to_string());
-        let cloned_handle = handle.clone();
-        let weak_client = weak_client.clone();
-        let backed_up_orders = backed_up_orders.clone();
-        let async_handle = handle.spawn(async move {
-            loop {
-                match rx.recv().await {
-                    Some(order_update) => {
-                        tracing::info!("Received order update in tokio runtime");
-                        if let Err(e) = on_order_update_received(
-                            strategy_details.clone(),
-                            execution_events_queue.clone(),
-                            pool.clone(),
-                            order_update,
-                            def_strat.as_str(),
-                            cloned_handle.clone(),
-                            &consolidator,
-                            &weak_client,
-                            backed_up_orders.clone(),
-                        )
+        // spawn a new os blocking thread to await for updates
+        let stream_handle = std::thread::Builder::new()
+            .name("order_update_stream".to_string())
+            .spawn(move || {
+                let rt_handle = tokio::runtime::Builder::new_current_thread()
+                    .thread_name("order_update_stream")
+                    .enable_all()
+                    .build()
+                    .expect("Failed to initialise order_update_stream");
+                // A sqlx connection belongs to the reactor that created it
+                rt_handle.block_on(async move {
+                    let pool = sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(2)
+                        .connect_with(pool.connect_options().as_ref().clone())
                         .await
-                        {
-                            tracing::error!("on_order_update_received error: {e:?}")
+                        .expect("Failed to initialise PgPool in order_update_stream controller");
+
+                    let def_strat = default_strategy.unwrap_or("unknown".to_string());
+                    let events = feed.order_updates().await;
+                    info!("Subscribed for updates for orders!");
+
+                    tokio::pin!(events);
+
+                    while is_alive.load(std::sync::atomic::Ordering::Acquire) {
+                        let mut pinned = events.as_mut();
+                        let mut next_event = pinned.next();
+                        let event = tokio::select! {
+                            biased;
+                            _ = shutdown_rx.changed() => break,
+                            event = &mut next_event => event,
                         };
+
+                        match event {
+                            Some(Ok(event)) => {
+                                tracing::info!("Received order update in tokio runtime");
+                                if let Err(e) = on_order_update_received(
+                                    strategy_details.clone(),
+                                    execution_events_queue.clone(),
+                                    pool.clone(),
+                                    event,
+                                    &def_strat,
+                                    &consolidator,
+                                    &weak_client,
+                                    backed_up_orders.clone(),
+                                )
+                                .await
+                                {
+                                    tracing::error!("on_order_update_received error: {e:?}")
+                                };
+                            }
+                            Some(Err(e)) => {
+                                tracing::error!(
+                                    "order_update_stream failed: {e:?}; retrying in 1s"
+                                );
+                                std::thread::sleep(Duration::from_secs(1));
+                            }
+                            // The iterator is idle-polled: no event arrived this tick.
+                            None => std::thread::sleep(Duration::from_millis(1)),
+                        }
                     }
-                    None => {
-                        tracing::info!("OrderUpdateStream tokio thread killed!");
-                        return;
-                    }
-                }
-            }
-        });
+
+                    tracing::info!("Order Update Stream killed");
+                });
+            })
+            .expect("Expected to be able to boot order_update_stream thread properly");
 
         Some(OrderUpdateStreamController {
             is_alive: cloned_is_alive,
+            shutdown,
             stream_handle: Some(stream_handle),
-            async_handle: Some(async_handle),
         })
     }
 }
@@ -342,7 +338,6 @@ async fn on_order_update_received<MarketBroker, OrderBroker>(
     pool: PgPool,
     order_update: OrderUpdate,
     default_strategy: &str,
-    handle: tokio::runtime::Handle,
     consolidator: &Weak<MarketBroker>,
     weak_client: &Weak<OrderBroker>,
     backed_up_orders: Arc<OrderStore>,
@@ -398,7 +393,9 @@ where
                         pool.clone(),
                         &open_order.contract,
                         &open_order.order,
-                    ) {
+                    )
+                    .await
+                    {
                         Ok(handle) => {
                             if let Err(e) = handle.await {
                                 tracing::error!("Error occurred on_new_order_submitted: {}", e);
@@ -433,11 +430,11 @@ where
                 execution_events_queue,
                 &strategy_details,
                 default_strategy,
-                handle,
                 false,
                 weak_client,
                 backed_up_orders,
             )
+            .await
             .map_err(|e| format!("Error while running on_execution_update: {e:?}"))?;
             Ok(())
         }

@@ -134,11 +134,8 @@ impl<T: OrderRouter> LocalOrderBroker for T {}
 /// connection.
 #[derive(Debug, Clone)]
 pub struct OrderEngine {
-    pool: PgPool,
-    tokio_handle: tokio::runtime::Handle,
-    // pub(super) strategy_map: Arc<HashMap<String, StrategyEnum>>,
-    // pub(super) account: String,
-    // order_update_stream: Arc<OrderUpdateStreamController>,
+    // pool: PgPool,
+    // tokio_handle: tokio::runtime::Handle,
 }
 
 /// A broker order plus the contract it trades.
@@ -239,17 +236,8 @@ pub struct LocalOpenOrder {
 #[hotpath::measure_all]
 impl OrderEngine {
     /// Creates the façade. Both handles are cheap to clone.
-    pub fn new(
-        pool: PgPool,
-        tokio_handle: tokio::runtime::Handle,
-        // active_strategies: &Vec<StrategyParameters>,
-    ) -> Self {
-        // create strategy map
-        // let mut strategy_map = HashMap::new();
-        // for strategy in active_strategies {
-        //     strategy_map.insert(strategy.strategy.get_name(), strategy.strategy.clone());
-        // }
-        Self { pool, tokio_handle }
+    pub fn new() -> Self {
+        Self {}
     }
 
     /// Submits one order through `weak_client`.
@@ -271,12 +259,7 @@ impl OrderEngine {
     ///
     /// Panics if the client weak reference is already dead.
     #[cfg_attr(feature = "backtest", allow(unused_variables))]
-    pub fn place_order<T>(
-        handle: tokio::runtime::Handle,
-        pool: PgPool,
-        weak_client: &Weak<T>,
-        order_ibkr: OrderIBKR,
-    ) -> i32
+    pub async fn place_order<T>(pool: PgPool, weak_client: &Weak<T>, order_ibkr: OrderIBKR) -> i32
     where
         T: OrderRouter,
     {
@@ -295,7 +278,7 @@ impl OrderEngine {
         let wire_label = StrategyEnum::metric_label(&strategy_name, "order_submit_ibkr_wire");
         hotpath::measure_block!(total_label, {
             let order_id =
-                hotpath::measure_block!(wire_label, client.place_local_order(&order_ibkr));
+                hotpath::measure_block!(wire_label, client.place_local_order(&order_ibkr).await);
             tracing::info!(
                 "Order submitted to IBKR: {:?} for {:?}",
                 order_ibkr.order.action,
@@ -305,24 +288,25 @@ impl OrderEngine {
                 return -1;
             }
 
+            // optimistic order placement
             #[cfg(not(feature = "backtest"))]
             {
                 let asset_type = AssetType::from_str(&order_ibkr.contract.security_type);
                 let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
                 let uk =
                     OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
-                handle.spawn(
-                    hotpath::future!(
-                        async move {
-                            let mut db = crate::database::db::DbDirect::connect(&pool);
-                            let mut open_orders_crud = db.open_orders(&asset_type);
-                            if let Err(e) = open_orders_crud.create_or_update(&pk, &uk).await {
-                                tracing::error!("Failed to create or update open order for place_order (Optimistic Open Order): {e:?}");
-                            };
-                        },
-                        label = "order_submit_db_write"
-                    )
-                );
+                tokio::spawn(hotpath::future!(
+                    async move {
+                        let mut db = crate::database::db::DbDirect::connect(&pool);
+                        let mut open_orders_crud = db.open_orders(&asset_type);
+                        if let Err(e) = open_orders_crud.create_or_update(&pk, &uk).await {
+                            tracing::error!(
+                                "Failed to create or update open order for place_order (Optimistic Open Order): {e:?}"
+                            );
+                        };
+                    },
+                    label = "order_submit_db_write"
+                ));
             }
 
             order_id
@@ -343,8 +327,7 @@ impl OrderEngine {
     /// Database failures after a successful submission are still only logged,
     /// because the order is live at the broker and the ack path will heal the
     /// row.
-    pub fn place_order_checked<T>(
-        handle: tokio::runtime::Handle,
+    pub async fn place_order_checked<T>(
         pool: PgPool,
         weak_client: &Weak<T>,
         order_ibkr: OrderIBKR,
@@ -364,7 +347,8 @@ impl OrderEngine {
         let strategy_name = order_ibkr.order.order_ref.clone();
         #[allow(unused_variables)]
         let wire_label = StrategyEnum::metric_label(&strategy_name, "order_submit_ibkr_wire");
-        let order_id = hotpath::measure_block!(wire_label, client.place_local_order(&order_ibkr));
+        let order_id =
+            hotpath::measure_block!(wire_label, client.place_local_order(&order_ibkr).await);
         if order_id == -1 {
             return Err("Could not place order in IBKR".to_string());
         }
@@ -381,7 +365,7 @@ impl OrderEngine {
             let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
             let uk =
                 OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
-            handle.spawn(hotpath::future!(
+            tokio::spawn(hotpath::future!(
                 async move {
                     let mut db = crate::database::db::DbDirect::connect(&pool);
                     let mut open_orders_crud = db.open_orders(&asset_type);
@@ -407,8 +391,7 @@ impl OrderEngine {
     /// A failure of the head (`idx == 0`, id `-1`) aborts the rest of the batch;
     /// failures of later legs are logged and the batch continues. The caller
     /// owns `transmit` on every order.
-    pub fn place_orders<T: OrderRouter>(
-        handle: tokio::runtime::Handle,
+    pub async fn place_orders<T: OrderRouter>(
         pool: PgPool,
         weak_client: &Weak<T>,
         orders: impl IntoIterator<Item = OrderIBKR>,
@@ -417,12 +400,11 @@ impl OrderEngine {
         let (lower_bound, _) = orders_iter.size_hint();
         let mut order_ids = vec![-1; lower_bound];
         for (idx, mut order_ibkr) in orders_iter.enumerate() {
-            // let order = order_ibkr.order;
             if order_ibkr.references_parent_order >= 0 {
                 order_ibkr.order.parent_id = order_ids[order_ibkr.references_parent_order as usize];
             }
 
-            let order_id = Self::place_order(handle.clone(), pool.clone(), weak_client, order_ibkr);
+            let order_id = Self::place_order(pool.clone(), weak_client, order_ibkr).await;
             if order_id == -1 {
                 if idx == 0 {
                     break;
@@ -441,10 +423,12 @@ impl OrderEngine {
     /// - `is_from_db` rows are deleted from the database; parked rows are
     ///   removed from [`OrderStore`] under their bare strategy name.
     ///
-    /// Broker-side cancellation runs on a fresh OS thread in live mode, so this
-    /// method does not await it.
-    fn cancel_orders<R: LocalOrderBroker>(
-        &self,
+    /// In live mode the broker-side cancellation is spawned onto the runtime and
+    /// is not awaited; in replay it is awaited because the replay router books
+    /// the cancellation synchronously.
+    async fn cancel_orders<R: LocalOrderBroker>(
+        // &self,
+        pool: PgPool,
         asset_type: &AssetType,
         weak_client: &Weak<R>,
         local_open_orders: Vec<LocalOpenOrder>,
@@ -455,30 +439,29 @@ impl OrderEngine {
         }
 
         let mut to_delete_from_order_store = HashMap::new();
-        local_open_orders.into_iter().for_each(|open_order| {
+        for open_order in local_open_orders {
             let (order_perm_id, order_id, strategy) = match &open_order.order {
                 OpenOrdersFullKeys::Stock(OpenStockOrdersFullKeys {
                     order_perm_id,
                     order_id,
                     strategy,
                     ..
-                }) => (order_perm_id, order_id, strategy.clone()),
+                }) => (*order_perm_id, *order_id, strategy.clone()),
                 OpenOrdersFullKeys::Options(OpenOptionOrdersFullKeys {
                     order_perm_id,
                     order_id,
                     strategy,
                     ..
-                }) => (order_perm_id, order_id, strategy.clone()),
+                }) => (*order_perm_id, *order_id, strategy.clone()),
             };
             // in the case that we are cancelling OrderStore items
             let strategy = strategy.split(":").next().unwrap().to_string();
 
             #[cfg(not(feature = "backtest"))]
-            if *order_perm_id != -1 {
+            if order_perm_id != -1 {
                 // Cancel on IBKR side
                 let cloned_weak_client = weak_client.clone();
-                let owned_order_id = *order_id;
-                std::thread::spawn(move || {
+                tokio::spawn(async move {
                     hotpath::measure_block!("cancel_order_on_ibkr", {
                         let client_opt = cloned_weak_client.upgrade();
                         if client_opt.is_none() {
@@ -486,15 +469,15 @@ impl OrderEngine {
                             return;
                         }
                         let client = client_opt.unwrap();
-                        client.cancel_local_order(owned_order_id);
+                        client.cancel_local_order(order_id).await;
                     });
                 });
             }
             #[cfg(feature = "backtest")]
             // Parked/deferred orders in backtest mode cancel regardless (perm_id means nth thr)
             match weak_client.upgrade() {
-                Some(client) => client.cancel_local_order(*order_id),
-                None => tracing::error!("client died while cancelling order ({:?})", *order_id),
+                Some(client) => client.cancel_local_order(order_id).await,
+                None => tracing::error!("client died while cancelling order ({:?})", order_id),
             }
 
             if open_order.is_from_db {
@@ -502,10 +485,10 @@ impl OrderEngine {
                 #[cfg(not(feature = "backtest"))]
                 {
                     let open_order_pk =
-                        OpenOrdersPrimaryKeys::new(&asset_type, *order_perm_id, *order_id);
-                    let spawn_pool = self.pool.clone();
+                        OpenOrdersPrimaryKeys::new(&asset_type, order_perm_id, order_id);
+                    let spawn_pool = pool.clone();
                     let spawn_asset_type = asset_type.clone();
-                    self.tokio_handle.spawn(hotpath::future!(
+                    tokio::spawn(hotpath::future!(
                         async move {
                             let mut db = crate::database::db::DbDirect::connect(&spawn_pool);
                             let mut open_orders_crud = db.open_orders(&spawn_asset_type);
@@ -524,7 +507,7 @@ impl OrderEngine {
                     .and_modify(|v: &mut Vec<LocalOpenOrder>| v.push(open_order.clone()))
                     .or_insert(vec![open_order]);
             }
-        });
+        }
 
         for (strategy_name, local_open_orders) in to_delete_from_order_store.iter() {
             let orders_to_remove: Vec<OrderIBKR> = local_open_orders
@@ -577,11 +560,12 @@ impl OrderEngine {
     ///
     /// # Blocking
     ///
-    /// Uses [`tokio::runtime::Handle::block_on`] for its database reads, so it
-    /// must not be called from inside an async task; the driver calls it on a
-    /// blocking thread.
-    pub fn handle_bar_update_outcome<R: LocalOrderBroker, MarketBroker: PriceSupplier>(
-        &self,
+    /// Reads, cancels and submits directly; the caller owns the boundary and
+    /// drives the future with [`tokio::runtime::Handle::block_on`] from a thread
+    /// that owns no runtime.
+    pub async fn handle_bar_update_outcome<R: LocalOrderBroker, MarketBroker: PriceSupplier>(
+        // &self,
+        pool: PgPool,
         weak_client: &Weak<R>,
         consolidator: &Weak<MarketBroker>,
         bar_update_outcome: BarUpdateOutcome,
@@ -615,67 +599,59 @@ impl OrderEngine {
                         _ => None,
                     })
                     .collect();
-                self.cancel_orders(
+                Self::cancel_orders(
+                    pool.clone(),
                     &AssetType::Stock,
                     weak_client,
                     stock_orders_to_cancel,
                     &order_store,
-                );
-                self.cancel_orders(
+                )
+                .await;
+                Self::cancel_orders(
+                    pool.clone(),
                     &AssetType::Option,
                     weak_client,
                     option_orders_to_cancel,
                     &order_store,
-                );
-                Self::place_orders(
-                    self.tokio_handle.clone(),
-                    self.pool.clone(),
-                    weak_client,
-                    orders_ibkr,
-                );
+                )
+                .await;
+                Self::place_orders(pool.clone(), weak_client, orders_ibkr).await;
             }
 
             BarUpdateOutcome::PendingDbQuery(asset_types) => {
                 // One funding pass across asset classes: the CASH: rows live in
                 // the stock table, so read both sets here and share the budget.
                 // Stock is read even when only options are requested.
-                let read_diffs = |asset_type: AssetType| -> Option<Vec<TargetPositionsQtyDiff>> {
-                    let mut db = crate::database::db::DbDirect::connect(&self.pool);
-                    let mut target_positions_crud = db.target_positions(&asset_type);
-                    let strategy_name = strategy_name_orig.clone();
-                    match hotpath::measure_block!(
-                        StrategyEnum::metric_label(
-                            &strategy_name_orig,
-                            "get_target_pos_diff_by_strat"
-                        ),
-                        {
-                            self.tokio_handle.block_on(async move {
-                                target_positions_crud
-                                    .get_target_pos_diff_by_strat(&strategy_name)
-                                    .await
-                            })
+                let read_diffs =
+                    async |asset_type: AssetType| -> Option<Vec<TargetPositionsQtyDiff>> {
+                        let mut db = crate::database::db::DbDirect::connect(&pool);
+                        let mut target_positions_crud = db.target_positions(&asset_type);
+                        let strategy_name = strategy_name_orig.clone();
+                        match hotpath::measure_block!(
+                            StrategyEnum::metric_label(
+                                &strategy_name_orig,
+                                "get_target_pos_diff_by_strat"
+                            ),
+                            target_positions_crud
+                                .get_target_pos_diff_by_strat(&strategy_name)
+                                .await
+                        ) {
+                            Ok(v) => Some(v),
+                            Err(e) => {
+                                tracing::error!("target_qty_diff error ({asset_type:?}): {e}");
+                                None
+                            }
                         }
-                    ) {
-                        Ok(v) => Some(v),
-                        Err(e) => {
-                            tracing::error!("target_qty_diff error ({asset_type:?}): {e}");
-                            None
-                        }
-                    }
-                };
+                    };
 
                 let open_orders_for =
-                    |asset_type: AssetType| -> Result<Vec<LocalOpenOrder>, String> {
-                        let mut db = crate::database::db::DbDirect::connect(&self.pool);
+                    async |asset_type: AssetType| -> Result<Vec<LocalOpenOrder>, String> {
+                        let mut db = crate::database::db::DbDirect::connect(&pool);
                         let mut open_orders_crud = db.open_orders(&asset_type);
                         let strategy_name = strategy_name_orig.clone();
-                        let orders = self
-                            .tokio_handle
-                            .block_on(async move {
-                                let res =
-                                    open_orders_crud.get_orders_for_strat(&strategy_name).await;
-                                res
-                            })
+                        let orders = open_orders_crud
+                            .get_orders_for_strat(&strategy_name)
+                            .await
                             .map_err(|e| format!("{e:?}"))?;
                         let mut open_orders: Vec<LocalOpenOrder> = orders
                             .into_iter()
@@ -703,9 +679,9 @@ impl OrderEngine {
 
                 let wants_stock = asset_types.iter().any(|a| matches!(a, &AssetType::Stock));
                 let wants_option = asset_types.iter().any(|a| matches!(a, &AssetType::Option));
-                let stock_diffs = read_diffs(AssetType::Stock).unwrap_or_default();
+                let stock_diffs = read_diffs(AssetType::Stock).await.unwrap_or_default();
                 let option_diffs = if wants_option {
-                    read_diffs(AssetType::Option).unwrap_or_default()
+                    read_diffs(AssetType::Option).await.unwrap_or_default()
                 } else {
                     Vec::new()
                 };
@@ -718,7 +694,7 @@ impl OrderEngine {
                     .cloned()
                     .collect();
                 if wants_stock {
-                    match open_orders_for(AssetType::Stock) {
+                    match open_orders_for(AssetType::Stock).await {
                         Ok(open_orders) => {
                             if requires_reconciliation(&stock_diffs, open_orders, strategy_detail) {
                                 combined.extend(
@@ -730,7 +706,7 @@ impl OrderEngine {
                     }
                 }
                 if wants_option {
-                    match open_orders_for(AssetType::Option) {
+                    match open_orders_for(AssetType::Option).await {
                         Ok(open_orders) => {
                             if requires_reconciliation(&option_diffs, open_orders, strategy_detail)
                             {
@@ -756,7 +732,9 @@ impl OrderEngine {
                                     &strategy_name_orig,
                                     order_store,
                                     consolidator,
-                                ) {
+                                )
+                                .await
+                                {
                                     Ok(plan) => plan,
                                     Err(e) => {
                                         tracing::error!(
@@ -779,16 +757,17 @@ impl OrderEngine {
                     let order_batches = fx_plan.order_batches;
 
                     for batch in order_batches {
-                        let pool = self.pool.clone();
+                        let pool = pool.clone();
                         let weak_client_cloned = weak_client.clone();
                         let orders: VecDeque<OrderIBKR> = batch.into();
 
-                        let res = self.on_new_qty_diff_for_strat(
+                        let res = Self::on_new_qty_diff_for_strat(
                             pool,
                             weak_client_cloned,
                             orders,
                             order_store,
-                        );
+                        )
+                        .await;
 
                         if let Err(e) = res {
                             tracing::error!(
@@ -813,12 +792,7 @@ impl OrderEngine {
                     // strategy head, so they cannot trigger the book-wide
                     // cancel/resize logic.
                     for order in fx_plan.root_orders {
-                        Self::place_orders(
-                            self.tokio_handle.clone(),
-                            self.pool.clone(),
-                            weak_client,
-                            std::iter::once(order),
-                        );
+                        Self::place_orders(pool.clone(), weak_client, std::iter::once(order)).await;
                     }
                 }
             }
@@ -856,10 +830,10 @@ impl OrderEngine {
     ///
     /// # Blocking
     ///
-    /// Reads through [`tokio::runtime::Handle::block_on`]; call it off the async
-    /// runtime.
-    pub fn on_new_qty_diff_for_strat<R: LocalOrderBroker>(
-        &self,
+    /// Reads and submits directly; the caller owns the boundary and drives the
+    /// future with [`tokio::runtime::Handle::block_on`] from a thread that owns
+    /// no runtime.
+    pub async fn on_new_qty_diff_for_strat<R: LocalOrderBroker>(
         pool: PgPool,
         weak_client: Weak<R>,
         mut orders: VecDeque<OrderIBKR>,
@@ -885,12 +859,9 @@ impl OrderEngine {
         let mut open_orders_crud = db.open_orders(&asset_type);
         let open_orders = {
             let mut open_orders_db = match hotpath::measure_block!("get_orders_for_strat", {
-                self.tokio_handle.block_on(async {
-                    let res = open_orders_crud
-                        .get_orders_for_strat(&order.order_ref)
-                        .await;
-                    res
-                })
+                open_orders_crud
+                    .get_orders_for_strat(&order.order_ref)
+                    .await
             }) {
                 Ok(v) => v,
                 Err(e) => {
@@ -972,7 +943,14 @@ impl OrderEngine {
         // i.e. cancel all open orders (since positions are alr correct)
         if qty_diff == 0.0 {
             // Cancel Open Orders
-            self.cancel_orders(&asset_type, &weak_client, open_orders, order_store);
+            Self::cancel_orders(
+                pool.clone(),
+                &asset_type,
+                &weak_client,
+                open_orders,
+                order_store,
+            )
+            .await;
             return Ok(());
         }
 
@@ -982,20 +960,26 @@ impl OrderEngine {
                 && current_qty_diff.abs() > qty_diff.abs())
         {
             // Cancel all open orders first
-            self.cancel_orders(&asset_type, &weak_client, open_orders, order_store);
+            Self::cancel_orders(
+                pool.clone(),
+                &asset_type,
+                &weak_client,
+                open_orders,
+                order_store,
+            )
+            .await;
 
             orders.push_front(OrderIBKR::new(contract, order, -1));
-            let handle = self.tokio_handle.clone();
-            let pool = self.pool.clone();
+            let pool = pool.clone();
             #[cfg(not(feature = "backtest"))]
             {
                 let weak_client_cloned = weak_client;
-                std::thread::spawn(move || {
-                    Self::place_orders(handle, pool, &weak_client_cloned, orders.into_iter())
+                tokio::spawn(async move {
+                    Self::place_orders(pool, &weak_client_cloned, orders.into_iter()).await
                 });
             }
             #[cfg(feature = "backtest")]
-            Self::place_orders(handle, pool, &weak_client, orders.into_iter());
+            Self::place_orders(pool, &weak_client, orders.into_iter()).await;
 
             return Ok(());
         }
@@ -1003,19 +987,18 @@ impl OrderEngine {
         // If it's here: Order is in same dirction of qty_diff
         // i.e. no need to cancel open orders
         if current_qty_diff.abs() < qty_diff.abs() {
-            let handle = self.tokio_handle.clone();
-            let pool = self.pool.clone();
+            let pool = pool.clone();
             order.total_quantity = (qty_diff - current_qty_diff).abs();
             orders.push_front(OrderIBKR::new(contract, order, -1));
             #[cfg(not(feature = "backtest"))]
             {
                 let weak_client_cloned = weak_client;
-                std::thread::spawn(move || {
-                    Self::place_orders(handle, pool, &weak_client_cloned, orders.into_iter())
+                tokio::spawn(async move {
+                    Self::place_orders(pool, &weak_client_cloned, orders.into_iter()).await
                 });
             }
             #[cfg(feature = "backtest")]
-            Self::place_orders(handle, pool, &weak_client, orders.into_iter());
+            Self::place_orders(pool, &weak_client, orders.into_iter()).await;
         }
 
         Ok(())
