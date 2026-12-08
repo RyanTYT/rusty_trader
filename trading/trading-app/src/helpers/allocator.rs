@@ -12,7 +12,7 @@
 //! `sum(delta) == 0`, and nothing is booked for a conversion that could not be
 //! planned.
 //!
-//! Needs `StrategyBroker::get_fund_value(handle) -> Result<f64, String>`
+//! Needs `StrategyBroker::get_fund_value() -> Result<f64, String>` (awaited)
 //! and `OrderEngine::place_order_checked(handle, pool, weak_client, order)
 //! -> Result<i32, String>`.
 
@@ -21,7 +21,6 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ibapi::orders::{Action, order_builder::market_order};
 use sqlx::PgPool;
-use tokio::runtime::Handle;
 
 use crate::{
     contract::build_contract_from_stock,
@@ -48,15 +47,6 @@ use crate::{
 pub const UNALLOCATED: &str = "__unallocated__";
 
 const EPS: f64 = 1e-9;
-
-/// Async→sync bridge. Funding runs on a startup thread, outside the runtime.
-macro_rules! on_rt {
-    ($handle:expr, $fut:expr) => {
-        $handle
-            .block_on($fut)
-            .map_err(|e| format!("funding: {e}"))?
-    };
-}
 
 /// What a funding pass did, for logging/telemetry.
 #[allow(dead_code)]
@@ -137,8 +127,7 @@ struct Move {
 /// weight, a non-positive fund value or available capital, a failed FX price
 /// lookup or DB write, a rejected funding order, a 60-second FX fill timeout,
 /// or (under the `backtest` feature) any conversion at all.
-pub fn fund_strategies<R, B, S>(
-    handle: &Handle,
+pub async fn fund_strategies<R, B, S>(
     client: &Arc<R>,
     consolidator: &Arc<Consolidator<B, S>>,
     strategies: &[(String, StrategyFund)],
@@ -146,44 +135,44 @@ pub fn fund_strategies<R, B, S>(
 ) -> Result<FundingSummary, String>
 where
     R: crate::execution::order_engine::LocalOrderBroker,
-    B: crate::broker::data_broker::SharedBroker,
+    B: crate::broker::data_broker::SharedBroker + 'static,
     S: ContractScheduler + Send + Sync,
 {
     // ── Snapshot ────────────────────────────────────────────────────────
-    let fund_value = consolidator.get_fund_value(handle)?;
-    let rows = on_rt!(handle, {
-        let pool = pool.clone();
-        async move {
-            let mut db = crate::database::db::DbDirect::connect(&pool);
-            db.current_positions(&AssetType::Stock)
-                .get_all_pos_grouped_by_strat()
-                .await
-        }
-    });
+    let fund_value = consolidator.get_fund_value().await?;
+    let rows = {
+        let mut db = crate::database::db::DbDirect::connect(&pool);
+        db.current_positions(&AssetType::Stock)
+            .get_all_pos_grouped_by_strat()
+            .await
+            .map_err(|e| format!("funding: {e}"))?
+    };
 
     let mut names = std::collections::HashSet::new();
     let mut has_dup = "";
-    let mut books: Vec<Book> = strategies
-        .into_iter()
-        .map(|(name, fund_strat)| {
-            if !names.insert(name.as_str()) {
-                has_dup = name.as_str();
-            }
-            let exists = rows.iter().any(
-                |r| matches!(r, CurrentPositionsFullKeys::Stock(k) if k.strategy.as_str() == name),
-            );
-            let participating = fund_strat.to_reallocate || !exists;
-            Book {
-                name: name.to_string(),
-                fund: fund_strat.clone(),
-                equity: consolidator.get_strategy_sgd_value(&name).unwrap_or(0.0),
-                cash: BTreeMap::new(),
-                exists,
-                participating,
-                target: 0.0,
-            }
-        })
-        .collect();
+    let mut books: Vec<Book> = Vec::with_capacity(strategies.len());
+    for (name, fund_strat) in strategies {
+        if !names.insert(name.as_str()) {
+            has_dup = name.as_str();
+        }
+        let exists = rows.iter().any(
+            |r| matches!(r, CurrentPositionsFullKeys::Stock(k) if k.strategy.as_str() == name),
+        );
+        let participating = fund_strat.to_reallocate || !exists;
+        let equity = consolidator
+            .get_strategy_sgd_value(&name)
+            .await
+            .unwrap_or(0.0);
+        books.push(Book {
+            name: name.to_string(),
+            fund: fund_strat.clone(),
+            equity,
+            cash: BTreeMap::new(),
+            exists,
+            participating,
+            target: 0.0,
+        });
+    }
     if has_dup != "" {
         return Err(format!("funding: duplicate strategy '{}'", has_dup));
     }
@@ -192,6 +181,7 @@ where
         fund: StrategyFund::default(),
         equity: consolidator
             .get_strategy_sgd_value(UNALLOCATED)
+            .await
             .unwrap_or(0.0),
         cash: BTreeMap::new(),
         exists: true,
@@ -308,15 +298,17 @@ where
         let rate = if ccy == "SGD" {
             1.0
         } else {
-            consolidator.get_current_price(
-                build_contract_from_stock(
-                    &format!("CASH:{ccy}"),
-                    &String::new(),
-                    &"SGD".to_string(),
-                ),
-                false,
-                &[],
-            )?
+            consolidator
+                .get_current_price(
+                    build_contract_from_stock(
+                        &format!("CASH:{ccy}"),
+                        &String::new(),
+                        &"SGD".to_string(),
+                    ),
+                    false,
+                    &[],
+                )
+                .await?
         };
         rates.insert(ccy, rate);
     }
@@ -421,14 +413,7 @@ where
     }
     // Book leg 1 first so the poll baseline is exact.
     for m in &leg1 {
-        write_cash(
-            handle,
-            consolidator,
-            &pool,
-            &m.strategy,
-            &m.currency,
-            m.quantity,
-        )?;
+        write_cash(consolidator, &pool, &m.strategy, &m.currency, m.quantity).await?;
     }
 
     // ── Conversions the projected hub balance cannot cover in kind ──────
@@ -486,7 +471,7 @@ where
     // ── Execute conversions, waiting for the hub's bought leg ───────────
     for (sell, buy, buy_qty) in &fx {
         #[cfg(not(feature = "backtest"))]
-        let before = hub_cash(handle, &pool)?.get(buy).copied().unwrap_or(0.0);
+        let before = hub_cash(&pool).await?.get(buy).copied().unwrap_or(0.0);
 
         let mut order = market_order(Action::Buy, *buy_qty);
         order.order_ref = UNALLOCATED.to_string();
@@ -496,13 +481,9 @@ where
             -1,
         );
         let normalised_buy_qty = order_ibkr.order().total_quantity;
-        OrderEngine::place_order_checked(
-            handle.clone(),
-            pool.clone(),
-            &Arc::downgrade(client),
-            order_ibkr,
-        )
-        .map_err(|e| format!("funding: FX {sell} -> {buy} rejected: {e}"))?;
+        OrderEngine::place_order_checked(pool.clone(), &Arc::downgrade(client), order_ibkr)
+            .await
+            .map_err(|e| format!("funding: FX {sell} -> {buy} rejected: {e}"))?;
 
         if buy_qty * rates.get(buy).copied().unwrap_or(1.0) < 25_000.0 {
             tracing::warn!("funding: {sell} -> {buy} below IDEALPRO minimum, routed odd-lot");
@@ -512,7 +493,7 @@ where
         #[cfg(not(feature = "backtest"))]
         {
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
-            while hub_cash(handle, &pool)?.get(buy).copied().unwrap_or(0.0) + EPS
+            while hub_cash(&pool).await?.get(buy).copied().unwrap_or(0.0) + EPS
                 < before + normalised_buy_qty
             {
                 if std::time::Instant::now() >= deadline {
@@ -520,13 +501,13 @@ where
                         "funding: FX fill for CASH:{buy} did not arrive in 60s"
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
     }
 
     // ── Leg 2: pay receivers from actual hub balances, accepted ccy only ──
-    let mut hub_balances = hub_cash(handle, &pool)?;
+    let mut hub_balances = hub_cash(&pool).await?;
     for receiver in books
         .iter()
         .filter(|b| b.participating && b.fund.weight > EPS && b.delta() > EPS)
@@ -543,8 +524,8 @@ where
                 continue;
             }
             let units = take / rates.get(ccy).copied().unwrap_or(1.0);
-            write_cash(handle, consolidator, &pool, &receiver.name, ccy, units)?;
-            write_cash(handle, consolidator, &pool, UNALLOCATED, ccy, -units)?;
+            write_cash(consolidator, &pool, &receiver.name, ccy, units).await?;
+            write_cash(consolidator, &pool, UNALLOCATED, ccy, -units).await?;
             *hub_balances.entry(ccy.clone()).or_default() -= units;
             need -= take;
         }
@@ -605,8 +586,7 @@ fn acceptable_currencies(
 
 /// One additive CASH row write. `avg_price` is the currency's SGD rate, matching
 /// what the syncer stores for cash rows.
-fn write_cash<B, S>(
-    handle: &Handle,
+async fn write_cash<B, S>(
     consolidator: &Arc<Consolidator<B, S>>,
     pool: &PgPool,
     strategy: &str,
@@ -623,48 +603,46 @@ where
     let avg_price = if currency == "SGD" {
         1.0
     } else {
-        consolidator.get_current_price(
-            build_contract_from_stock(
-                &format!("CASH:{currency}"),
-                &String::new(),
-                &"SGD".to_string(),
-            ),
-            false,
-            &[],
-        )?
+        consolidator
+            .get_current_price(
+                build_contract_from_stock(
+                    &format!("CASH:{currency}"),
+                    &String::new(),
+                    &"SGD".to_string(),
+                ),
+                false,
+                &[],
+            )
+            .await?
     };
     let (strategy, stock) = (strategy.to_string(), format!("CASH:{currency}"));
-    let pool = pool.clone();
-    on_rt!(handle, async move {
-        let mut db = crate::database::db::DbDirect::connect(&pool);
-        db.current_positions(&AssetType::Stock)
-            .update_positions_additive(
-                CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
-                    strategy,
-                    stock,
-                    primary_exchange: String::new(),
-                    currency: "SGD".to_string(),
-                }),
-                CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
-                    quantity: Some(quantity),
-                    avg_price: Some(avg_price),
-                    last_updated: None,
-                }),
-            )
-            .await
-    });
-    Ok(())
+    let mut db = crate::database::db::DbDirect::connect(pool);
+    db.current_positions(&AssetType::Stock)
+        .update_positions_additive(
+            CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
+                strategy,
+                stock,
+                primary_exchange: String::new(),
+                currency: "SGD".to_string(),
+            }),
+            CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
+                quantity: Some(quantity),
+                avg_price: Some(avg_price),
+                last_updated: None,
+            }),
+        )
+        .await
+        .map_err(|e| format!("funding: {e}"))
 }
 
 /// Every `CASH:*` balance the hub holds.
-fn hub_cash(handle: &Handle, pool: &PgPool) -> Result<BTreeMap<String, f64>, String> {
-    let pool = pool.clone();
-    let rows = on_rt!(handle, async move {
-        let mut db = crate::database::db::DbDirect::connect(&pool);
-        db.current_positions(&AssetType::Stock)
-            .get_pos_by_strat(UNALLOCATED)
-            .await
-    });
+async fn hub_cash(pool: &PgPool) -> Result<BTreeMap<String, f64>, String> {
+    let mut db = crate::database::db::DbDirect::connect(pool);
+    let rows = db
+        .current_positions(&AssetType::Stock)
+        .get_pos_by_strat(UNALLOCATED)
+        .await
+        .map_err(|e| format!("funding: {e}"))?;
     let mut cash = BTreeMap::new();
     for row in &rows {
         let CurrentPositionsFullKeys::Stock(k) = row else {

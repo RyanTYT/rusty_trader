@@ -54,6 +54,8 @@ struct IbMessageVisitor {
 
 impl FieldVisitor {
     /// Empty visitor.
+    // Unused while the DB log layer is disabled (see `src/main.rs`).
+    #[allow(dead_code)]
     fn new() -> Self {
         FieldVisitor {
             output: String::new(),

@@ -25,7 +25,6 @@ use crate::{
         models::CurrentStockPositionsFullKeys,
         models_crud::current_positions::current_positions::CurrentPositionsFullKeys,
     },
-    helpers::sync_timeout::timeout,
     init_app::ApplicationState,
     market_data::traits::{
         historical_data_supplier::PriceSupplier, strategy_value::GetStrategyValue,
@@ -40,10 +39,7 @@ use chrono::Utc;
 use ibapi::prelude::{Contract, Symbol};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use std::{
-    sync::{Arc, Weak},
-    time::Duration,
-};
+use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex, mpsc::Receiver};
 
 /// Handle to a running axum server. Owns the worker thread + a shutdown signal.
@@ -176,6 +172,7 @@ async fn get_current_price(
             false,
             &[],
         )
+        .await
         .map_or_else(
             |e| Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
             |v| Ok(Json(serde_json::json!({"price": v}))),
@@ -232,9 +229,7 @@ async fn get_possible_stock_contracts(
             ),
         }
     };
-    let contracts = match timeout(Duration::from_secs(1), move || {
-        client.contract_details(&cloned_contract).fetch()
-    }) {
+    let contracts = match client.contract_details(&cloned_contract).fetch().await {
         Ok(validated_contracts) => {
             if validated_contracts.len() == 0 {
                 Vec::new()
@@ -257,23 +252,24 @@ async fn get_possible_stock_contracts(
         }
     };
 
-    let possible_contracts = contracts
-        .iter()
-        .map(|contract| {
-            let current_price =
-                consolidator.get_current_price(contract.contract.clone(), false, &[]);
-            if let Err(e) = current_price {
+    let mut possible_contracts = Vec::with_capacity(contracts.len());
+    for contract in contracts.iter() {
+        let current_price = consolidator
+            .get_current_price(contract.contract.clone(), false, &[])
+            .await;
+        match current_price {
+            Err(e) => {
                 tracing::error!("Error trying to fetch current price in server.rs: {e:?}");
-                return None;
+                possible_contracts.push(None);
             }
-            Some(ContractWithDetails {
+            Ok(price) => possible_contracts.push(Some(ContractWithDetails {
                 stock: contract.contract.symbol.to_string(),
                 primary_exchange: contract.contract.primary_exchange.to_string(),
                 currency: contract.contract.currency.to_string(),
-                current_price: current_price.unwrap(),
-            })
-        })
-        .collect::<Vec<Option<ContractWithDetails>>>();
+                current_price: price,
+            })),
+        }
+    }
     if possible_contracts.iter().all(|v| v.is_some()) {
         Ok((
             StatusCode::OK,
@@ -335,7 +331,9 @@ async fn get_exchange_rate(
         },
         false,
         &[],
-    ) {
+    )
+    .await
+    {
         Ok(price) => Ok(Json(serde_json::json!(CurrencyVal { price }))),
         Err(e) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -375,21 +373,13 @@ async fn get_strategy_value(
             }
         }
     };
-    tokio::task::spawn_blocking(move || {
-        consolidator
-            .get_strategy_sgd_value(&payload.strategy)
-            .map_or_else(
-                |e| Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
-                |v| Ok(Json(serde_json::json!(StrategyValue { sgd_value: v }))),
-            )
-    })
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to join consolidator's get_strategy_sgd_value handle: {e:?}"),
+    consolidator
+        .get_strategy_sgd_value(&payload.strategy)
+        .await
+        .map_or_else(
+            |e| Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
+            |v| Ok(Json(serde_json::json!(StrategyValue { sgd_value: v }))),
         )
-    })?
 }
 
 /// `GET /check-health` — process/container liveness, not trading-engine health.

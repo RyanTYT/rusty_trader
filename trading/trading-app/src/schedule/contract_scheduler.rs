@@ -35,9 +35,11 @@ use crate::broker::contract_broker::ContractBroker;
 /// ```text
 /// pub trait ContractScheduler {
 ///     // Required methods
-///     fn add_schedule(&mut self, contract: &Contract) -> Result<(), String>;
+///     async fn add_schedule(&mut self, contract: &Contract) -> Result<(), String>;
 ///
-///     fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String> where I: IntoIterator<Item = Contract>;
+///     async fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String> where I: IntoIterator<Item = Contract> + Send;
+///
+///     async fn update_schedule(&self, contract: &Contract) -> Result<(), String>;
 ///
 ///     fn is_trading(&self, contract: &Contract) -> Result<bool, String>;
 ///
@@ -46,13 +48,18 @@ use crate::broker::contract_broker::ContractBroker;
 ///     fn get_next_earliest_available_data<'a>( &self, contracts: impl IntoIterator<Item = &'a Contract>, ) -> Result<DateTime<Utc>, String>;
 /// }
 /// ```
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 pub trait ContractScheduler {
     /// Register one contract and fetch its schedule up front.
-    fn add_schedule(&mut self, contract: &Contract) -> Result<(), String>;
+    async fn add_schedule(&mut self, contract: &Contract) -> Result<(), String>;
     /// Register several contracts, fetching their schedules in parallel threads.
-    fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String>
+    async fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String>
     where
-        I: IntoIterator<Item = Contract>;
+        I: IntoIterator<Item = Contract> + Send;
+    /// Top up the contract's queue when it is empty; a no-op when an interval is
+    /// still cached.
+    async fn update_schedule(&self, contract: &Contract) -> Result<(), String>;
     /// `true` when `now` is inside the current `[open, close)` interval.
     fn is_trading(&self, contract: &Contract) -> Result<bool, String>;
     /// Latest close across the given contracts that are currently trading.
@@ -69,6 +76,15 @@ pub trait ContractScheduler {
         &self,
         contracts: impl IntoIterator<Item = &'a Contract>,
     ) -> Result<DateTime<Utc>, String>;
+}
+
+/// Releases a contract's edit flag on every exit path, including panics.
+struct LockGuard<'a>(&'a AtomicBool);
+
+impl Drop for LockGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// One `[open, close)` window, as UTC epoch seconds.
@@ -123,10 +139,11 @@ impl<C: ContractBroker + Send + Sync> IbkrContractScheduler<C> {
     ///
     /// The broker returns no details, the timezone id is unknown, or a day
     /// string cannot be parsed.
-    fn fetch_schedule(&self, contract: &Contract) -> Result<VecDeque<Interval>, String> {
+    async fn fetch_schedule(&self, contract: &Contract) -> Result<VecDeque<Interval>, String> {
         let contract_details = self
             .client
-            .get_contract_details(contract.clone())
+            .get_contract_details(&contract)
+            .await
             .ok_or_else(|| format!("No contract details returned for {contract:?}"))?;
         let tz = {
             let tz_res = chrono_tz::Tz::from_str(&contract_details.time_zone_id);
@@ -198,31 +215,36 @@ impl<C: ContractBroker + Send + Sync> IbkrContractScheduler<C> {
         Ok(schedule)
     }
 
-    /// Fetch and store the schedule when it is still empty.
+    /// Current time and the first not-yet-closed interval.
     ///
-    /// Takes the contract's edit flag with a CAS spin lock (RAII-released),
-    /// double-checks emptiness, fetches, sorts by open time and drops intervals
-    /// that have already closed.
-    ///
-    /// # Errors
-    ///
-    /// The contract is unknown, the IBKR fetch fails, or the response is empty.
-    fn update_schedule(&self, contract: &Contract) -> Result<(), String> {
-        // =====================
-        // skip if alr have data
-        // =====================
+    /// Pops expired intervals under the edit flag; never fetches.
+    fn get_interval(&self, contract: &Contract) -> Result<(i64, Interval), String> {
         let schedule_cell = self
             .schedules
             .get(&contract.contract_id)
-            .ok_or_else(|| "schedules tracked does not contain contract's schedule".to_string())?;
+            .unwrap_or_else(|| {
+                panic!(
+                    "Expected contract id entry to be in contract scheduler: ({},{},{})",
+                    contract.symbol, contract.primary_exchange, contract.currency
+                )
+            });
+        let now = Utc::now().timestamp();
+        let schedule = unsafe {
+            schedule_cell
+                .get()
+                .as_ref()
+                .ok_or_else(|| format!("Schedule for {} is empty", contract.symbol))?
+        };
+        if let Some(interval) = schedule.front() {
+            if now < interval.close {
+                return Ok((now, *interval));
+            }
+        }
 
         let contract_under_edit = self
             .is_under_editing
             .get(&contract.contract_id)
-            .expect("Expected is_under_editing to also have contract");
-
-        // Atomic test-and-set instead of load-then-store — closes the TOCTOU
-        // window where two threads could both pass the check and both proceed.
+            .ok_or_else(|| format!("Edit flag for {} is missing", contract.symbol))?;
         while contract_under_edit
             .compare_exchange_weak(
                 false,
@@ -234,129 +256,33 @@ impl<C: ContractBroker + Send + Sync> IbkrContractScheduler<C> {
         {
             std::hint::spin_loop();
         }
-
-        // RAII guard: releases the lock on every exit path, including panics.
-        struct LockGuard<'a>(&'a std::sync::atomic::AtomicBool);
-        impl Drop for LockGuard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, std::sync::atomic::Ordering::Release);
-            }
-        }
         let _guard = LockGuard(contract_under_edit);
 
-        // Safe to dereference now: the lock guarantees no other thread is
-        // concurrently reading or writing this cell.
-        let orig_schedule = unsafe {
+        let schedule = unsafe {
             schedule_cell
                 .get()
                 .as_mut()
-                .expect("Expected to be able to get schedule for contract")
+                .ok_or_else(|| format!("Schedule for {} is empty", contract.symbol))?
         };
-        if !orig_schedule.is_empty() {
-            return Ok(());
-        }
-
-        // Fetch Schedule
-        let mut schedule = self.fetch_schedule(contract)?;
-        if schedule.is_empty() {
-            return Err("Empty schedule returned!".to_string());
-        }
-        schedule
-            .make_contiguous()
-            .sort_by(|interval_a, interval_b| interval_a.open.cmp(&interval_b.open));
-
-        let now = Utc::now().timestamp();
-        while schedule.front().unwrap().close < now {
-            schedule.pop_front();
-        }
-        orig_schedule.extend(schedule);
-
-        Ok(())
-    }
-
-    /// Current time and the first not-yet-closed interval.
-    ///
-    /// Lazily refetches when the queue is empty and advances past expired
-    /// intervals under the edit flag.
-    ///
-    /// # Errors
-    ///
-    /// The contract is unknown or a refetch fails.
-    ///
-    /// # Panics
-    ///
-    /// The contract has no entry in the scheduler, or a queue entry vanished
-    /// while locked.
-    fn get_interval(&self, contract: &Contract) -> Result<(i64, Interval), String> {
-        let schedule_cell = self
-            .schedules
-            .get(&contract.contract_id)
-            .expect(
-                format!(
-                    "Expected contract id entry to be in contract scheduler: ({},{},{})",
-                    contract.symbol, contract.primary_exchange, contract.currency
-                )
-                .as_str(),
-            )
-            .get();
-        unsafe {
-            let schedule = schedule_cell
-                .as_ref()
-                .expect("Expected schedule cell to not be None");
-            if schedule.is_empty() {
-                self.update_schedule(contract)?;
-                return self.get_interval(contract);
+        loop {
+            let interval = *schedule
+                .front()
+                .ok_or_else(|| format!("No live interval for {}", contract.symbol))?;
+            if now > interval.close {
+                schedule.pop_front();
+                continue;
             }
-
-            let now = Utc::now().timestamp();
-            let interval = schedule.front().unwrap();
-            if now < interval.close {
-                return Ok((now, *interval));
-            }
-
-            let contract_under_edit = self
-                .is_under_editing
-                .get(&contract.contract_id)
-                .expect("Expected is_under_editing to also have contract");
-
-            // Atomic test-and-set instead of load-then-store — closes the TOCTOU
-            // window where two threads could both pass the check and both proceed.
-            while contract_under_edit
-                .compare_exchange_weak(
-                    false,
-                    true,
-                    std::sync::atomic::Ordering::Acquire,
-                    std::sync::atomic::Ordering::Relaxed,
-                )
-                .is_err()
-            {
-                std::hint::spin_loop();
-            }
-
-            let schedule_mut = schedule_cell
-                .as_mut()
-                .expect("Expected schedule cell to not be null");
-            loop {
-                if schedule_mut.is_empty() {
-                    contract_under_edit.store(false, std::sync::atomic::Ordering::Release);
-                    return self.get_interval(contract);
-                }
-                if now > schedule_mut.front().unwrap().close {
-                    schedule_mut.pop_front();
-                    continue;
-                }
-
-                contract_under_edit.store(false, std::sync::atomic::Ordering::Release);
-                return Ok((now, *schedule_mut.front().unwrap()));
-            }
+            return Ok((now, interval));
         }
     }
 }
 
 /// must set option in global config api settings to return 1 month of trading hours
 /// option: 'Expose whole trading schedule to api ...'
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl<C: ContractBroker + Send + Sync> ContractScheduler for IbkrContractScheduler<C> {
-    fn add_schedule(&mut self, contract: &Contract) -> Result<(), String> {
+    async fn add_schedule(&mut self, contract: &Contract) -> Result<(), String> {
         if self.schedules.contains_key(&contract.contract_id) {
             return Ok(());
         }
@@ -370,14 +296,14 @@ impl<C: ContractBroker + Send + Sync> ContractScheduler for IbkrContractSchedule
                 .insert(contract.contract_id, AtomicBool::new(false));
         }
 
-        self.update_schedule(contract)?;
+        self.update_schedule(contract).await?;
 
         Ok(())
     }
 
-    fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String>
+    async fn add_all_schedules<I>(&mut self, contracts: I) -> Result<(), String>
     where
-        I: IntoIterator<Item = Contract>,
+        I: IntoIterator<Item = Contract> + Send,
     {
         let mut contracts_vec = Vec::new();
         for contract in contracts {
@@ -396,27 +322,96 @@ impl<C: ContractBroker + Send + Sync> ContractScheduler for IbkrContractSchedule
             contracts_vec.push(contract);
         }
 
-        let handle = std::thread::scope(|s| {
-            let thread_handles = contracts_vec
-                .iter()
-                .map(|contract| s.spawn(|| self.update_schedule(contract)));
-            let cum_err = thread_handles
-                .filter_map(move |handle| {
-                    let res = handle
-                        .join()
-                        .map_err(|e| format!("Thread for updating schedule panicked: {e:?}"))
-                        .and_then(|update_schedule_res| update_schedule_res);
-                    if let Err(e) = res { Some(e) } else { None }
-                })
-                .collect::<Vec<String>>();
-            cum_err.join("\n")
-        });
+        let thread_handles = contracts_vec
+            .iter()
+            .map(async |contract| self.update_schedule(contract).await);
+        let handles_res: Result<Vec<()>, String> = futures::future::join_all(thread_handles)
+            .await
+            .into_iter()
+            .collect();
+        handles_res.map_err(|e| format!("Failed to join contract schedules requests: {e:?}"))?;
+        Ok(())
+    }
 
-        if handle.is_empty() {
-            Ok(())
-        } else {
-            Err(handle)
+    /// Top up the queue when no live interval is cached; a no-op otherwise.
+    async fn update_schedule(&self, contract: &Contract) -> Result<(), String> {
+        let contract_id = contract.contract_id;
+        if !self.schedules.contains_key(&contract_id) {
+            return Err("schedules tracked does not contain contract's schedule".to_string());
         }
+
+        // Advisory: skip the lock when a live interval is already cached; the
+        // check is repeated under the flag before fetching.
+        {
+            let schedule_cell = self
+                .schedules
+                .get(&contract_id)
+                .expect("Expected schedule to be tracked");
+            if let Some(schedule) = unsafe { schedule_cell.get().as_ref() } {
+                if schedule
+                    .front()
+                    .is_some_and(|interval| Utc::now().timestamp() < interval.close)
+                {
+                    return Ok(());
+                }
+            }
+        }
+
+        let contract_under_edit = self
+            .is_under_editing
+            .get(&contract.contract_id)
+            .expect("Expected is_under_editing to also have contract");
+
+        while contract_under_edit
+            .compare_exchange_weak(
+                false,
+                true,
+                std::sync::atomic::Ordering::Acquire,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            std::hint::spin_loop();
+        }
+        let _guard = LockGuard(contract_under_edit);
+
+        let now = Utc::now().timestamp();
+        {
+            let schedule_cell = self
+                .schedules
+                .get(&contract_id)
+                .expect("Expected schedule to be tracked");
+            let cached = unsafe { schedule_cell.get().as_mut() }
+                .expect("Expected to be able to get schedule for contract");
+            while cached.front().is_some_and(|interval| now > interval.close) {
+                cached.pop_front();
+            }
+            if cached.front().is_some() {
+                return Ok(());
+            }
+        }
+
+        let mut schedule = self.fetch_schedule(contract).await?;
+        if schedule.is_empty() {
+            return Err("Empty schedule returned!".to_string());
+        }
+        schedule
+            .make_contiguous()
+            .sort_by(|interval_a, interval_b| interval_a.open.cmp(&interval_b.open));
+
+        while schedule.front().unwrap().close < now {
+            schedule.pop_front();
+        }
+
+        let schedule_cell = self
+            .schedules
+            .get(&contract_id)
+            .expect("Expected schedule to be tracked");
+        let orig_schedule = unsafe { schedule_cell.get().as_mut() }
+            .expect("Expected to be able to get schedule for contract");
+        orig_schedule.extend(schedule);
+
+        Ok(())
     }
 
     fn is_trading(&self, contract: &Contract) -> Result<bool, String> {
@@ -432,7 +427,6 @@ impl<C: ContractBroker + Send + Sync> ContractScheduler for IbkrContractSchedule
         let mut latest_time = Utc::now().timestamp();
         for contract in contracts {
             let (now, interval) = self.get_interval(contract)?;
-            // skip contracts that are currently alr unavailable
             if now < interval.open {
                 continue;
             }
@@ -450,7 +444,6 @@ impl<C: ContractBroker + Send + Sync> ContractScheduler for IbkrContractSchedule
         let mut earliest_time = i64::MAX;
         for contract in contracts {
             let (now, interval) = self.get_interval(contract)?;
-            // skip contracts that are currently alr unavailable
             if now >= interval.open {
                 return Ok(Utc::now());
             }
