@@ -21,9 +21,14 @@
 //! dropped (which cancels it), and the next poll creates a fresh one. Dropping
 //! the iterator itself also cancels the current subscription.
 
-use std::sync::Arc;
+use std::{sync::Arc, task::Poll};
 
-use ibapi::{Client, Error, orders::OrderUpdate, subscriptions::Subscription};
+use futures::{FutureExt, Stream, StreamExt, future::BoxFuture};
+use ibapi::{
+    Client, Error,
+    orders::OrderUpdate,
+    subscriptions::{Subscription, SubscriptionItem},
+};
 
 /// Source of order updates for the order-update controller.
 ///
@@ -33,60 +38,81 @@ use ibapi::{Client, Error, orders::OrderUpdate, subscriptions::Subscription};
 ///     fn order_updates(&self) -> impl Iterator<Item = Result<OrderUpdate, Error>> + Send;
 /// }
 /// ```
+#[async_trait::async_trait]
 pub trait OrderFeed: Send + Sync {
     /// Returns a pollable iterator of order events for this client.
     ///
     /// The iterator owns its subscription and must not outlive `self`'s
     /// client; the `Arc<Client>` implementation clones the handle.
-    fn order_updates(&self) -> impl Iterator<Item = Result<OrderUpdate, Error>> + Send;
+    async fn order_updates(&self) -> impl Stream<Item = Result<OrderUpdate, Error>> + Send;
 }
 
+#[async_trait::async_trait]
 impl OrderFeed for Arc<Client> {
-    fn order_updates(&self) -> impl Iterator<Item = Result<OrderUpdate, Error>> + Send {
-        // Only the master client receives the account-wide order stream.
-        assert_eq!(
-            self.client_id(),
-            0,
-            "order updates can only be subscribed with client id 0"
-        );
-
+    async fn order_updates(&self) -> impl Stream<Item = Result<OrderUpdate, Error>> + Send {
         let client = self.clone();
+        let mut pending: Option<BoxFuture<'static, Result<Subscription<OrderUpdate>, Error>>> =
+            None;
         let mut subscription: Option<Subscription<OrderUpdate>> = None;
 
-        std::iter::from_fn(move || {
-            if subscription.is_none() {
-                match client.order_update_stream() {
-                    Ok(fresh) => subscription = Some(fresh),
-                    Err(e) => {
-                        tracing::warn!("Failed to open the order-update stream: {e:?}");
-                        return Some(Err(e));
+        futures::stream::poll_fn(move |cx| {
+            loop {
+                if subscription.is_none() {
+                    let polled = {
+                        let creation = pending.get_or_insert_with(|| {
+                            let client = client.clone();
+                            async move { client.order_update_stream().await }.boxed()
+                        });
+                        creation.as_mut().poll(cx)
+                    };
+                    match polled {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(Ok(sub)) => {
+                            pending = None;
+                            subscription = Some(sub);
+                        }
+                        Poll::Ready(Err(err)) => {
+                            pending = None;
+                            tracing::warn!("Failed to subscribe to order_update_stream: {err:?}");
+                            return Poll::Ready(Some(Err(err)));
+                        }
                     }
                 }
-            }
 
-            let current = subscription.as_ref().expect("subscription set above");
-            match current.try_next() {
-                Some(event_res) => match event_res {
-                    Ok(sub_item) => match sub_item {
-                        ibapi::subscriptions::SubscriptionItem::Data(event) => Some(Ok(event)),
-                        ibapi::subscriptions::SubscriptionItem::Notice(notice) => {
-                            tracing::warn!("NOTICE FROM IBKR order update stream: {notice}");
-                            None
-                        }
-                        ibapi::subscriptions::SubscriptionItem::Gap(_) => {
-                            tracing::error!("Gap in data for order_update_stream!");
-                            None
-                        }
-                    },
-                    Err(e) => {
+                let polled = match subscription.as_mut() {
+                    Some(sub) => sub.poll_next_unpin(cx),
+                    None => continue,
+                };
+                match polled {
+                    Poll::Pending => {
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Some(Ok(SubscriptionItem::Data(order_update)))) => {
+                        return Poll::Ready(Some(Ok(order_update)));
+                    }
+                    Poll::Ready(Some(Ok(SubscriptionItem::Notice(notice)))) => {
+                        tracing::warn!("NOTICE FROM IBKR order_update_stream: {notice}");
+                        continue;
+                    }
+                    Poll::Ready(Some(Ok(SubscriptionItem::Gap(gap)))) => {
+                        tracing::error!("Gap in data for order_update_stream: {gap}");
+                        continue;
+                    }
+                    Poll::Ready(Some(Err(err))) => {
                         tracing::warn!(
-                            "Order-update subscription died; resubscribing on the next poll: {e:?}"
+                            "Order-update subscription died; resubscribing on the next poll: {err:?}"
                         );
                         subscription = None;
-                        Some(Err(e))
+                        return Poll::Ready(Some(Err(err)));
                     }
-                },
-                None => None,
+                    Poll::Ready(None) => {
+                        tracing::warn!(
+                            "order_update_stream subscription ended. Will be re-subscribing"
+                        );
+                        subscription = None;
+                        continue;
+                    }
+                }
             }
         })
     }

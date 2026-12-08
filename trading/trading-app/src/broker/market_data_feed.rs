@@ -20,8 +20,10 @@
 //! session; outside a session a stale subscription is left alone rather than
 //! being recreated for every poll.
 
-use std::{sync::Arc, time::Duration};
+use std::{sync::Arc, task::Poll, time::Duration};
 
+use chrono::Utc;
+use futures::{FutureExt, Stream, StreamExt, future::BoxFuture};
 use ibapi::{
     Client, Error,
     contracts::{Contract, SecurityType},
@@ -29,6 +31,7 @@ use ibapi::{
         TradingHours,
         realtime::{Bar, WhatToShow},
     },
+    subscriptions::{Subscription, SubscriptionItem},
 };
 
 use crate::schedule::contract_scheduler::ContractScheduler;
@@ -58,111 +61,122 @@ fn should_resubscribe(now: i64, last_seen: i64, trading: bool) -> bool {
 ///     fn realtime_bars<S: ContractScheduler + Send + Sync + 'static>( &self, contract: Contract, what_to_show: WhatToShow, schedule: Arc<S>, ) -> impl Iterator<Item = Result<Bar, Error>> + Send;
 /// }
 /// ```
+#[async_trait::async_trait]
 pub trait MarketDataFeed: Send + Sync {
     /// Subscribes to 5-second bars for `contract`.
     ///
     /// `schedule` is consulted before a lazy resubscription so the iterator
     /// does not churn between sessions. Dropping the iterator cancels the
     /// subscription.
-    fn realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
+    async fn get_realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
         &self,
         contract: Contract,
         what_to_show: WhatToShow,
         schedule: Arc<S>,
-    ) -> impl Iterator<Item = Result<Bar, Error>> + Send;
+    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin;
 }
 
+#[async_trait::async_trait]
 impl MarketDataFeed for Arc<Client> {
-    fn realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
+    async fn get_realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
         &self,
         contract: Contract,
         what_to_show: WhatToShow,
         schedule: Arc<S>,
-    ) -> impl Iterator<Item = Result<Bar, Error>> + Send {
-        let client = self.clone();
+    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin {
         let trading_hours = if contract.security_type == Some(SecurityType::ForexPair) {
             TradingHours::Regular
         } else {
             TradingHours::Extended
         };
-        let api: &Client = &client;
-        let mut subscription = match api
-            .realtime_bars(&contract)
-            .what_to_show(what_to_show)
-            .trading_hours(trading_hours)
-            .subscribe()
-        {
-            Ok(subscription) => Some(subscription),
-            Err(error) => {
-                tracing::warn!(
-                    "Failed to create realtime bar subscription for {}: {error:?}",
-                    contract.symbol
-                );
-                None
-            }
-        };
-        let mut pending_error = None;
-        let mut last_seen = chrono::Utc::now().timestamp();
+        let client = self.clone();
+        let mut subscription: Option<Subscription<Bar>> = None;
+        let mut pending: Option<BoxFuture<'static, Result<Subscription<Bar>, Error>>> = None;
+        let mut last_seen = Utc::now().timestamp();
 
-        std::iter::from_fn(move || {
-            if let Some(error) = pending_error.take() {
-                return Some(Err(error));
-            }
-
-            let now = chrono::Utc::now().timestamp();
-            let trading = schedule.is_trading(&contract).unwrap_or(true);
-            if should_resubscribe(now, last_seen, trading) {
-                // Drop first: Subscription::drop cancels the IBKR request.
-                subscription = None;
-                last_seen = now;
-            }
-
-            if subscription.is_none() {
-                let api: &Client = &client;
-                match api
-                    .realtime_bars(&contract)
-                    .what_to_show(what_to_show)
-                    .trading_hours(trading_hours)
-                    .subscribe()
+        futures::stream::poll_fn(move |cx| {
+            loop {
+                if subscription.is_some()
+                    && should_resubscribe(
+                        Utc::now().timestamp(),
+                        last_seen,
+                        schedule.is_trading(&contract).unwrap_or(true),
+                    )
                 {
-                    Ok(fresh) => subscription = Some(fresh),
-                    Err(error) => {
-                        hotpath::gauge!(format!("bar_sub_errors_{}", contract.symbol)).inc(1.0);
-                        tracing::warn!(
-                            "Failed to resubscribe realtime bars for {}: {error:?}",
-                            contract.symbol
-                        );
-                        return Some(Err(error));
+                    tracing::warn!(
+                        "Realtime bars for {} are stale; resubscribing",
+                        contract.symbol
+                    );
+                    subscription = None;
+                }
+
+                if subscription.is_none() {
+                    let polled = {
+                        let creation = pending.get_or_insert_with(|| {
+                            let client = client.clone();
+                            let contract = contract.clone();
+                            async move {
+                                client
+                                    .realtime_bars(&contract)
+                                    .what_to_show(what_to_show)
+                                    .trading_hours(trading_hours)
+                                    .subscribe()
+                                    .await
+                            }
+                            .boxed()
+                        });
+                        creation.as_mut().poll(cx)
+                    };
+                    match polled {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(Ok(sub)) => {
+                            pending = None;
+                            subscription = Some(sub);
+                        }
+                        Poll::Ready(Err(error)) => {
+                            pending = None;
+                            hotpath::gauge!(format!("bar_sub_errors_{}", contract.symbol)).inc(1.0);
+                            tracing::warn!(
+                                "Failed to subscribe realtime bars for {}: {error:?}",
+                                contract.symbol
+                            );
+                            return Poll::Ready(Some(Err(error)));
+                        }
                     }
                 }
-            }
 
-            if let Some(bar_res) = subscription.as_ref().and_then(|v| v.try_next()) {
-                match bar_res {
-                    Ok(sub_item) => match sub_item {
-                        ibapi::subscriptions::SubscriptionItem::Data(bar) => {
-                            last_seen = bar.date.unix_timestamp();
-                            return Some(Ok(bar));
-                        }
-                        ibapi::subscriptions::SubscriptionItem::Notice(notice) => {
-                            tracing::warn!("NOTICE FROM IBKR DURING MKT DATA SUB: {notice}")
-                        }
-                        ibapi::subscriptions::SubscriptionItem::Gap(_) => {
-                            tracing::error!("Gap in subscription for {}", contract.symbol)
-                        }
-                    },
-                    Err(e) => {
+                let polled = match subscription.as_mut() {
+                    Some(sub) => sub.poll_next_unpin(cx),
+                    None => continue,
+                };
+                match polled {
+                    Poll::Pending => {
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Some(Ok(SubscriptionItem::Data(bar)))) => {
+                        last_seen = bar.date.unix_timestamp();
+                        return Poll::Ready(Some(Ok(bar)));
+                    }
+                    Poll::Ready(Some(Ok(SubscriptionItem::Notice(notice)))) => {
+                        tracing::warn!("NOTICE FROM IBKR DURING MKT DATA SUB: {notice}");
+                    }
+                    Poll::Ready(Some(Ok(SubscriptionItem::Gap(gap)))) => {
+                        tracing::error!("Gap in subscription for {}: {gap:?}", contract.symbol);
+                    }
+                    Poll::Ready(Some(Err(error))) => {
                         tracing::warn!(
-                            "Realtime bar subscription for {} died: {e:?}; resubscribing",
+                            "Realtime bar subscription for {} died: {error:?}",
                             contract.symbol
                         );
                         subscription = None;
-                        return Some(Err(e));
+                        return Poll::Ready(Some(Err(error)));
+                    }
+                    Poll::Ready(None) => {
+                        tracing::warn!("Realtime bar subscription for {} ended", contract.symbol);
+                        subscription = None;
                     }
                 }
             }
-
-            None
         })
     }
 }

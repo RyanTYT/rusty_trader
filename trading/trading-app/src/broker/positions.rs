@@ -10,16 +10,18 @@
 //! the adapter is built inside each method with `std::iter::from_fn` rather
 //! than a named struct. A macro keeps the four implementations identical.
 
-use std::{sync::Arc, time::Duration};
+use std::{sync::Arc, task::Poll, time::Duration};
 
+use futures::{Stream, StreamExt};
 use ibapi::{
     Client, Error,
     accounts::{AccountId, AccountUpdate, ModelCode, PositionUpdateMulti},
     orders::{ExecutionFilter, Executions, Orders},
+    subscriptions::SubscriptionItem,
 };
 
 /// How long an idle subscription waits before it is treated as finished.
-const SYNC_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Turns a subscription into an owning, lazy iterator.
 ///
@@ -27,35 +29,34 @@ const SYNC_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// [`SYNC_IDLE_TIMEOUT`] or ends; a terminal error is yielded once as `Err`.
 macro_rules! timeout_iter {
     ($subscription:expr) => {{
-        let subscription = $subscription;
-        let mut finished = false;
-        std::iter::from_fn(move || {
-            if finished {
-                return None;
-            }
-            match subscription.next_timeout(SYNC_IDLE_TIMEOUT) {
-                Some(v) => match v {
-                    Ok(ibapi::subscriptions::SubscriptionItem::Data(item)) => Some(Ok(item)),
-                    Ok(ibapi::subscriptions::SubscriptionItem::Notice(notice)) => {
+        let mut subscription = $subscription;
+        let mut idle = Box::pin(tokio::time::sleep(IDLE_TIMEOUT));
+        Box::pin(futures::stream::poll_fn(move |cx| {
+            loop {
+                match subscription.poll_next_unpin(cx) {
+                    Poll::Pending => {
+                        if idle.as_mut().poll(cx).is_ready() {
+                            tracing::warn!("no item for {IDLE_TIMEOUT:?}; ending the sync stream");
+                            return Poll::Ready(None);
+                        }
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Some(Ok(SubscriptionItem::Data(item)))) => {
+                        idle.as_mut()
+                            .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+                        return Poll::Ready(Some(Ok(item)));
+                    }
+                    Poll::Ready(Some(Ok(SubscriptionItem::Notice(notice)))) => {
                         tracing::warn!("one of the syncer calls returned a notice: {notice}");
-                        None
                     }
-                    Ok(ibapi::subscriptions::SubscriptionItem::Gap(_)) => {
-                        tracing::error!(
-                            "Gap when fetching positions/open orders/executions from client!"
-                        );
-                        None
+                    Poll::Ready(Some(Ok(SubscriptionItem::Gap(gap)))) => {
+                        tracing::error!("Gap when fetching from the client: {gap}");
                     }
-                    Err(e) => Some(Err(e)),
-                },
-                None => {
-                    if subscription.is_terminated() {
-                        finished = true;
-                    }
-                    None
+                    Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
+                    Poll::Ready(None) => return Poll::Ready(None),
                 }
             }
-        })
+        }))
     }};
 }
 
@@ -85,108 +86,119 @@ macro_rules! timeout_iter {
 ///     fn get_positions_multi( &self, account_id: Option<&AccountId>, model_code: Option<&ModelCode>, ) -> impl Iterator<Item = Result<PositionUpdateMulti, Error>>;
 /// }
 /// ```
+#[async_trait::async_trait]
 pub trait PositionsTracker {
     /// Streams executions matching `filter`.
     ///
     /// Yields [`Executions`] values: fills, commission reports and notices,
     /// interleaved in broker order.
-    fn get_executions(
+    async fn get_executions(
         &self,
         filter: ExecutionFilter,
-    ) -> impl Iterator<Item = Result<Executions, Error>>;
+    ) -> impl Stream<Item = Result<Executions, Error>> + Send + Unpin;
 
     /// Streams the resting open-order book.
     ///
     /// `OrderData` and `OrderStatus` arrive as separate items keyed by
     /// `perm_id`; the caller is responsible for pairing them.
-    fn get_all_open_orders(&self) -> impl Iterator<Item = Result<Orders, Error>>;
+    async fn get_all_open_orders(&self)
+    -> impl Stream<Item = Result<Orders, Error>> + Send + Unpin;
 
     /// Streams account values for `account_id`.
     ///
     /// Ends with an `End` marker; cash balances arrive as `AccountValue` rows
     /// whose `key` is `"CashBalance"` (10.4x+ prefixes it: `$LEDGER-CashBalance`).
-    fn get_account_updates(
+    async fn get_account_updates(
         &self,
         account_id: &AccountId,
-    ) -> impl Iterator<Item = Result<AccountUpdate, Error>>;
+    ) -> impl Stream<Item = Result<AccountUpdate, Error>> + Send + Unpin;
 
     /// Streams positions, optionally filtered by account and model.
     ///
     /// `None` means "no filter". Each position is followed by an eventual
     /// `PositionEnd` marker for its batch.
-    fn get_positions_multi(
+    async fn get_positions_multi(
         &self,
         account_id: Option<&AccountId>,
         model_code: Option<&ModelCode>,
-    ) -> impl Iterator<Item = Result<PositionUpdateMulti, Error>>;
+    ) -> impl Stream<Item = Result<PositionUpdateMulti, Error>> + Send + Unpin;
 }
 
 /// Forwards through an `Arc`, so shared fakes and clients behave the same.
+#[async_trait::async_trait]
 impl<T> PositionsTracker for Arc<T>
 where
-    T: PositionsTracker,
+    T: PositionsTracker + Send + Sync,
 {
-    fn get_executions(
+    async fn get_executions(
         &self,
         filter: ExecutionFilter,
-    ) -> impl Iterator<Item = Result<Executions, Error>> {
-        (**self).get_executions(filter)
+    ) -> impl Stream<Item = Result<Executions, Error>> + Send + Unpin {
+        (**self).get_executions(filter).await
     }
 
-    fn get_all_open_orders(&self) -> impl Iterator<Item = Result<Orders, Error>> {
-        (**self).get_all_open_orders()
+    async fn get_all_open_orders(
+        &self,
+    ) -> impl Stream<Item = Result<Orders, Error>> + Send + Unpin {
+        (**self).get_all_open_orders().await
     }
 
-    fn get_account_updates(
+    async fn get_account_updates(
         &self,
         account_id: &AccountId,
-    ) -> impl Iterator<Item = Result<AccountUpdate, Error>> {
-        (**self).get_account_updates(account_id)
+    ) -> impl Stream<Item = Result<AccountUpdate, Error>> + Send + Unpin {
+        (**self).get_account_updates(account_id).await
     }
 
-    fn get_positions_multi(
+    async fn get_positions_multi(
         &self,
         account_id: Option<&AccountId>,
         model_code: Option<&ModelCode>,
-    ) -> impl Iterator<Item = Result<PositionUpdateMulti, Error>> {
-        (**self).get_positions_multi(account_id, model_code)
+    ) -> impl Stream<Item = Result<PositionUpdateMulti, Error>> + Send + Unpin {
+        (**self).get_positions_multi(account_id, model_code).await
     }
 }
 
 /// Live implementation over the IB subscription API.
+#[async_trait::async_trait]
 impl PositionsTracker for Client {
-    fn get_executions(
+    async fn get_executions(
         &self,
         filter: ExecutionFilter,
-    ) -> impl Iterator<Item = Result<Executions, Error>> {
+    ) -> impl Stream<Item = Result<Executions, Error>> + Send + Unpin {
         timeout_iter!(
             self.executions(filter)
+                .await
                 .expect("Error requesting executions from IBKR")
         )
     }
 
-    fn get_all_open_orders(&self) -> impl Iterator<Item = Result<Orders, Error>> {
+    async fn get_all_open_orders(
+        &self,
+    ) -> impl Stream<Item = Result<Orders, Error>> + Send + Unpin {
         timeout_iter!(
             self.all_open_orders()
+                .await
                 .expect("Error requesting open orders from IBKR")
         )
     }
 
-    fn get_account_updates(
+    async fn get_account_updates(
         &self,
         account_id: &AccountId,
-    ) -> impl Iterator<Item = Result<AccountUpdate, Error>> {
+    ) -> impl Stream<Item = Result<AccountUpdate, Error>> + Send + Unpin {
         timeout_iter!(
             self.account_updates(account_id)
+                .await
                 .expect("Error requesting account updates from IBKR")
         )
     }
 
-    fn get_positions_multi(
+    async fn get_positions_multi(
         &self,
         opt_account_id: Option<&AccountId>,
         opt_model_code: Option<&ModelCode>,
-    ) -> impl Iterator<Item = Result<PositionUpdateMulti, Error>> {
+    ) -> impl Stream<Item = Result<PositionUpdateMulti, Error>> + Send + Unpin {
         timeout_iter!({
             let mut call = self.positions_multi();
             if let Some(account_id) = opt_account_id {
@@ -196,6 +208,7 @@ impl PositionsTracker for Client {
                 call = call.model_code(model_code);
             }
             call.subscribe()
+                .await
                 .expect("Error requesting positions multi from IBKR")
         })
     }
