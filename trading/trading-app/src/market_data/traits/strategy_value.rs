@@ -27,7 +27,6 @@ use std::collections::HashMap;
 use ibapi::{contracts::Contract, prelude::SecurityType};
 use sqlx::PgPool;
 
-use crate::market_data::traits::historical_data_supplier::PriceSupplier;
 use crate::schedule::contract_scheduler::ContractScheduler;
 use crate::{
     contract::{HashContract, LocalContractTypes, get_contract_from},
@@ -43,9 +42,11 @@ use crate::{
 /// ```text
 /// pub trait GetStrategyValue {
 ///     // Required method
-///     fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
+///     async fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
 /// }
 /// ```
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 pub trait GetStrategyValue {
     /// Returns `sum(quantity * SGD price)` over the strategy's positions.
     ///
@@ -56,13 +57,15 @@ pub trait GetStrategyValue {
     /// - the position read fails;
     /// - a price or FX rate cannot be fetched (including an unknown currency);
     /// - the memoised entry returns an unexpected type.
-    fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
+    async fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String>;
 }
 
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
+impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler + Send + Sync>
     GetStrategyValue for Consolidator<B, S>
 {
-    fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String> {
+    async fn get_strategy_sgd_value(&self, strategy: &str) -> Result<f64, String> {
         #[cfg(not(feature = "backtest"))]
         {
             let entry = self
@@ -70,7 +73,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                 .get(&MemoisedConsolidatorFns::GetStrategyValue)
                 .expect("all MemoisedConsolidatorFns variants must be registered");
 
-            let result = entry.call_any(Box::new(strategy.to_string()))?;
+            let result = entry.call_any_async(Box::new(strategy.to_string())).await?;
 
             Ok(*result.downcast::<f64>().unwrap_or_else(|_| {
                 panic!("AnyMemoized: return type mismatch for GetStrategyValue")
@@ -78,9 +81,12 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
         }
         #[cfg(feature = "backtest")]
         {
-            Self::_strategy_sgd_value(&self.handle, &self.pool, strategy, |contract| {
-                self.get_current_price(contract, false, &[])
+            let broker = self.broker.clone();
+            Self::_strategy_sgd_value(&self.pool, strategy, |contract| {
+                let broker = broker.clone();
+                Box::pin(async move { broker.get_current_price(&contract, false).await })
             })
+            .await
         }
     }
 }
@@ -115,72 +121,42 @@ impl ValuationPosition {
     }
 }
 
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+/// Boxed price lookup used by the valuation helpers: one `Contract` in, one
+/// price out. Boxed rather than `AsyncFnMut` so the compiler can prove the
+/// future is `Send` when the memoised live path needs it.
+#[cfg(not(feature = "backtest"))]
+pub(crate) type PriceFut =
+    std::pin::Pin<Box<dyn Future<Output = Result<f64, String>> + Send + 'static>>;
+#[cfg(feature = "backtest")]
+pub(crate) type PriceFut = std::pin::Pin<Box<dyn Future<Output = Result<f64, String>> + 'static>>;
+
+impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler + Send + Sync>
     Consolidator<B, S>
 {
     /// Reads the strategy's positions through the intercepted CRUD, then prices
     /// them. Shared by both lanes: live reads Postgres, replay reads the
     /// session's account (or Postgres when no session is installed).
-    pub(crate) fn _strategy_sgd_value<P>(
-        handle: &tokio::runtime::Handle,
+    pub(crate) async fn _strategy_sgd_value<P>(
         pool: &PgPool,
         strategy: &str,
-        call_price: P,
+        mut call_price: P,
     ) -> Result<f64, String>
     where
-        P: FnMut(Contract) -> Result<f64, String>,
+        P: FnMut(Contract) -> PriceFut,
     {
-        let pool = pool.clone();
-        let strategy = strategy.to_string();
-        let read = move || {
-            let pool = pool.clone();
-            let strategy = strategy.clone();
-            async move {
-                let mut db = crate::database::db::DbDirect::connect(&pool);
-                let mut positions = Vec::new();
-                for asset in [AssetType::Stock, AssetType::Option] {
-                    positions.extend(
-                        db.current_positions(&asset)
-                            .get_pos_by_strat(&strategy)
-                            .await?,
-                    );
-                }
-                Ok::<_, String>(positions)
-            }
-        };
-        // Inside a runtime (the replay's warm-up) blocking on the caller's
-        // handle would panic; an installed session answers without waiting, and
-        // SQL gets its own runtime on a scratch thread.
-        #[cfg(feature = "backtest")]
-        let positions = if crate::backtester::session::current().is_some() {
-            futures::executor::block_on(read())
-        } else if tokio::runtime::Handle::try_current().is_ok() {
-            std::thread::scope(|scope| {
-                scope
-                    .spawn(|| {
-                        tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .expect("valuation runtime")
-                            .block_on(read())
-                    })
-                    .join()
-                    .expect("valuation thread panicked")
-            })
-        } else {
-            handle.block_on(read())
-        };
-        #[cfg(not(feature = "backtest"))]
-        let positions = handle.block_on(read());
-        let positions = positions.map_err(|e| format!("failed to read positions: {e:?}"))?;
-
-        Self::_get_positions_value(
-            call_price,
-            positions
-                .into_iter()
-                .map(ValuationPosition::from_current)
-                .collect(),
-        )
+        let mut db = crate::database::db::DbDirect::connect(pool);
+        let mut positions = Vec::new();
+        for asset in [AssetType::Stock, AssetType::Option] {
+            let rows = db
+                .current_positions(&asset)
+                .get_pos_by_strat(strategy)
+                .await?;
+            positions.extend(rows.into_iter().map(ValuationPosition::from_current));
+        }
+        Self::_get_positions_value(&mut call_price, positions)
+            .await
+            .map(|v| v)
+            .map_err(|e| format!("failed to read positions: {e:?}"))
     }
 
     /// Prices a list of positions and returns their signed SGD value.
@@ -194,12 +170,12 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     ///
     /// Propagates price lookup failures. A missing `CASH:<ccy>` conversion pair
     /// surfaces as an error from the price request.
-    fn _get_positions_value<P>(
+    async fn _get_positions_value<P>(
         mut call_price: P,
         positions: Vec<ValuationPosition>,
     ) -> Result<f64, String>
     where
-        P: FnMut(Contract) -> Result<f64, String>,
+        P: FnMut(Contract) -> PriceFut,
     {
         let mut sgd_value = 0.0;
         let mut exchange_rates: HashMap<HashContract<'static>, f64> = HashMap::new();
@@ -215,7 +191,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                     let rate = if position.stock == "CASH:SGD" {
                         1.0
                     } else {
-                        call_price(position.contract.clone())?
+                        call_price(position.contract.clone()).await?
                     };
                     exchange_rates.insert(hash_contract.static_clone(), rate);
                 }
@@ -235,15 +211,15 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                 let rate = if let Some(&rate) = exchange_rates.get(&hash_contract) {
                     rate
                 } else {
-                    let rate = call_price(fx_contract.clone())?;
+                    let rate = call_price(fx_contract.clone()).await?;
                     exchange_rates.insert(hash_contract.static_clone(), rate);
                     rate
                 };
 
-                let mkt_value = call_price(position.contract)? * position.quantity;
+                let mkt_value = call_price(position.contract).await? * position.quantity;
                 sgd_value += rate * mkt_value;
             } else {
-                let mkt_value = call_price(position.contract)? * position.quantity;
+                let mkt_value = call_price(position.contract).await? * position.quantity;
                 sgd_value += mkt_value;
             }
         }
@@ -252,7 +228,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     }
 }
 
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler + Send + Sync>
     Consolidator<B, S>
 {
     /// Valuates the **whole fund** (all strategies' grouped positions) in SGD.
@@ -263,27 +239,24 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     /// # Errors
     ///
     /// Fails when the grouped position read fails or a price lookup fails.
-    pub(crate) fn _get_fund_value(&self) -> Result<f64, String> {
-        let pool = self.pool.clone();
+    pub(crate) async fn _get_fund_value(&self) -> Result<f64, String> {
+        let mut db = crate::database::db::DbDirect::connect(&self.pool);
+        let mut positions = Vec::new();
+        for asset in [AssetType::Stock, AssetType::Option] {
+            positions.extend(db.current_positions(&asset).get_all_pos_grouped().await?);
+        }
 
-        let positions = self
-            .handle
-            .block_on(async move {
-                let mut db = crate::database::db::DbDirect::connect(&pool);
-                let mut positions = Vec::new();
-                for asset in [AssetType::Stock, AssetType::Option] {
-                    positions.extend(db.current_positions(&asset).get_all_pos_grouped().await?);
-                }
-                Ok::<_, String>(positions)
-            })
-            .map_err(|e| format!("failed to fetch all pos: {e:?}"))?;
-
+        let broker = self.broker.clone();
         Self::_get_positions_value(
-            |contract| self.get_current_price(contract, false, &[]),
+            |contract| {
+                let broker = broker.clone();
+                Box::pin(async move { broker.get_current_price(&contract, false).await })
+            },
             positions
                 .into_iter()
                 .map(ValuationPosition::from_current)
                 .collect(),
         )
+        .await
     }
 }

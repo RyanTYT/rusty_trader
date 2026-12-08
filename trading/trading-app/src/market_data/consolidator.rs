@@ -37,11 +37,12 @@ use moka::sync::Cache;
 use sqlx::PgPool;
 
 use crate::broker::data_broker::{DataBroker, DefaultDataBroker};
+#[cfg(not(feature = "backtest"))]
+use crate::helpers::memoise::{AnyMemoizedAsync, MemoizedAsync};
 
 use crate::{
     contract::HashContract,
     database::models::AssetType,
-    helpers::memoise::{AnyMemoized, Memoized},
     market_data::feed::MarketDataHandler,
     schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
 };
@@ -76,13 +77,23 @@ pub struct Consolidator<
     S: ContractScheduler + Send + Sync = IbkrContractScheduler,
 > {
     /// Pool used for bar reads and strategy-value computation.
+    ///
+    /// For all means and purposes - populate_historical_data is used in strategy thread (plain OS thread)
+    /// or main thread, which means PgPool should always be the main thread's PgPool and so,
+    /// storing here should be fine (though is probably a bad design choice per se)
     pub pool: PgPool,
-    /// Runtime driving synchronous reads (replay has no memoised entries to call into).
-    pub(crate) handle: tokio::runtime::Handle,
     /// Owns the live subscription threads; shut down via [`Consolidator::async_drop`].
     pub(crate) market_data_handler: MarketDataHandler,
     /// Type-erased memoised functions keyed by [`MemoisedConsolidatorFns`].
-    pub(super) memoisers: Arc<HashMap<MemoisedConsolidatorFns, Arc<Box<dyn AnyMemoized>>>>,
+    ///
+    /// Live entries are async (they await the broker inside the caller's task);
+    /// the replay constructor installs an empty map, so its value type is only a
+    /// placeholder.
+    #[cfg(not(feature = "backtest"))]
+    pub(super) memoisers: Arc<HashMap<MemoisedConsolidatorFns, Arc<Box<dyn AnyMemoizedAsync>>>>,
+    /// Empty in the replay lane; see the live field for the real store.
+    #[cfg(feature = "backtest")]
+    pub(super) memoisers: Arc<HashMap<MemoisedConsolidatorFns, ()>>,
     /// Contract details by `contract_id`; 5-day TTL, 100 entries (live).
     pub(crate) memoised_contract_details: Arc<Cache<i32, ContractDetails>>,
 
@@ -102,23 +113,11 @@ pub struct Consolidator<
 impl<S: ContractScheduler + Send + Sync> Consolidator<Arc<Client>, S> {
     /// Stops market-data threads and disconnects the IBKR client.
     ///
-    /// Prefer this over dropping: `Drop` disconnects but cannot await the
-    /// producer/consumer shutdown.
+    /// Dropping cannot await the producer/consumer shutdown, so prefer this.
     pub async fn async_drop(&mut self) {
-        #[cfg(not(feature = "backtest"))]
-        {
-            self.market_data_handler.async_drop().await;
-            tracing::info!("Client disconnected");
-            self.broker.disconnect();
-        }
-    }
-}
-
-impl<B: DataBroker, S: ContractScheduler + Send + Sync> Drop for Consolidator<B, S> {
-    /// Best-effort disconnect when the consolidator is dropped outside
-    /// `Consolidator::async_drop`. Thread shutdown is not awaited here.
-    fn drop(&mut self) {
-        self.broker.disconnect();
+        self.market_data_handler.async_drop().await;
+        tracing::info!("Client disconnected");
+        self.broker.disconnect().await;
     }
 }
 
@@ -137,7 +136,6 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     /// Contract details get their own 5-day/100-entry cache.
     #[cfg(not(feature = "backtest"))]
     pub fn new(
-        handle: tokio::runtime::Handle,
         pool: PgPool,
         broker: B,
         market_data_handler: MarketDataHandler,
@@ -145,11 +143,11 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     ) -> Self {
         let price_ttl = Duration::from_mins(15);
         let ttl = Duration::from_secs(60);
-        let mut memoisers: HashMap<MemoisedConsolidatorFns, Arc<Box<dyn AnyMemoized>>> =
+        let mut memoisers: HashMap<MemoisedConsolidatorFns, Arc<Box<dyn AnyMemoizedAsync>>> =
             HashMap::new();
-        let get_price_fn: Arc<Box<dyn AnyMemoized>> = Arc::new(Box::new(Memoized::new(
+        let get_price_fn: Arc<Box<dyn AnyMemoizedAsync>> = Arc::new(Box::new(MemoizedAsync::new(
             price_ttl,
-            // I = (Contract, bool, Vec<String>, bool) — everything owned,
+            // I = (B, Contract, bool, Vec<String>, bool) — everything owned,
             // so it's Send + 'static and can go through the type-erased map.
             |input: &(B, Contract, bool, Vec<String>, bool)| {
                 let (_, contract, vwap, generic_ticks, is_second_try) = input;
@@ -161,59 +159,61 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                 )
             },
             {
-                let handle = handle.clone();
-                move |input: &(B, Contract, bool, Vec<String>, bool)| {
-                    let (broker, contract, vwap, generic_ticks, is_second_try) = input;
-                    let broker_for_price = broker.clone();
-                    let ticks_refs: Vec<&str> = generic_ticks.iter().map(String::as_str).collect();
-                    Self::_get_current_price(
-                        broker_for_price,
-                        contract,
-                        &handle,
-                        *vwap,
-                        &ticks_refs,
-                        *is_second_try,
-                    )
+                move |input: (B, Contract, bool, Vec<String>, bool)| {
+                    Box::pin(async move {
+                        let (broker, contract, vwap, generic_ticks, is_second_try) = input;
+                        let ticks_refs: Vec<&str> =
+                            generic_ticks.iter().map(String::as_str).collect();
+                        Self::_get_current_price(
+                            broker,
+                            &contract,
+                            vwap,
+                            &ticks_refs,
+                            is_second_try,
+                        )
+                        .await
+                    })
                 }
             },
         )));
         memoisers.insert(MemoisedConsolidatorFns::GetPrice, get_price_fn.clone());
-        let (cloned_broker, cloned_handle, cloned_pool) =
-            (broker.clone(), handle.clone(), pool.clone());
+        let (cloned_broker, cloned_pool) = (broker.clone(), pool.clone());
         memoisers.insert(
             MemoisedConsolidatorFns::GetStrategyValue,
-            Arc::new(Box::new(Memoized::new(
+            Arc::new(Box::new(MemoizedAsync::new(
                 ttl,
-                // I = (Contract, bool, Vec<String>, bool) — everything owned,
-                // so it's Send + 'static and can go through the type-erased map.
                 |input: &String| input.clone(),
-                move |input: &String| {
+                move |input: String| {
                     let price_fn = get_price_fn.clone();
                     let broker = cloned_broker.clone();
-                    Self::_strategy_sgd_value(
-                        &cloned_handle,
-                        &cloned_pool,
-                        &input.clone(),
-                        |contract| {
-                            let boxed = price_fn.call_any(Box::new((
-                                broker.clone(),
-                                contract,
-                                false,
-                                Vec::<String>::new(),
-                                false,
-                            )))?;
-                            boxed.downcast::<f64>().map(|v| *v).map_err(|_| {
-                                "GetPrice memoiser: unexpected return type".to_string()
+                    let pool = cloned_pool.clone();
+                    Box::pin(async move {
+                        Self::_strategy_sgd_value(&pool, &input, |contract| {
+                            let price_fn = price_fn.clone();
+                            let broker = broker.clone();
+                            Box::pin(async move {
+                                let boxed = price_fn
+                                    .call_any_async(Box::new((
+                                        broker,
+                                        contract,
+                                        false,
+                                        Vec::<String>::new(),
+                                        false,
+                                    )))
+                                    .await?;
+                                boxed.downcast::<f64>().map(|v| *v).map_err(|_| {
+                                    "GetPrice memoiser: unexpected return type".to_string()
+                                })
                             })
-                        },
-                    )
+                        })
+                        .await
+                    })
                 },
             ))),
         );
 
         Self {
             pool: pool.clone(),
-            handle: handle.clone(),
             broker,
             market_data_handler: market_data_handler,
             // contract_coordinator: Arc::new(IbkrContractScheduler::new(client)),
@@ -243,7 +243,6 @@ impl Consolidator<Arc<crate::backtester::client::BacktestClient>> {
         market_data_handler: MarketDataHandler,
     ) -> Self {
         Self {
-            handle,
             pool,
             market_data_handler,
             memoisers: Arc::new(HashMap::new()),

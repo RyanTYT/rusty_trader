@@ -97,7 +97,8 @@ impl HistoricalDataConfig {
 ///     async fn populate_historical_data( &self, contract: &Contract, config: &HistoricalDataConfig, ) -> Result<(), String>;
 /// }
 /// ```
-#[async_trait::async_trait]
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 pub trait PriceSupplier {
     /// Returns the current price for `contract`.
     ///
@@ -109,7 +110,7 @@ pub trait PriceSupplier {
     ///
     /// Fails when no price can be obtained from any source (IBKR, delayed data,
     /// Yahoo fallback).
-    fn get_current_price(
+    async fn get_current_price(
         &self,
         contract: Contract,
         vwap: bool,
@@ -133,7 +134,8 @@ pub trait PriceSupplier {
     ) -> Result<(), String>;
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> PriceSupplier
     for Consolidator<B, S>
 {
@@ -142,7 +144,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     ///
     /// The live shortcut `try_get_price` is only used for non-VWAP reads because
     /// the cache stores trade prices, not VWAP.
-    fn get_current_price(
+    async fn get_current_price(
         &self,
         contract: Contract,
         vwap: bool,
@@ -170,7 +172,9 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
 
             // `contract` is already owned by this fn — no need to clone it,
             // just move it straight into the tuple.
-            let result = entry.call_any(Box::new((client, contract, vwap, ticks_owned, false)))?;
+            let result = entry
+                .call_any_async(Box::new((client, contract, vwap, ticks_owned, false)))
+                .await?;
 
             result
                 .downcast::<f64>()
@@ -179,7 +183,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
         }
 
         #[cfg(feature = "backtest")]
-        self.broker.get_current_price(contract, vwap)
+        self.broker.get_current_price(&contract, vwap).await
     }
 
     // If is_forex is true, what_to_show is ignored - takes both bid and ask
@@ -203,21 +207,21 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
         contract: &Contract,
         config: &HistoricalDataConfig,
     ) -> Result<(), String> {
-        use crate::helpers::sync_timeout::async_call;
-
         let pool = self.pool.clone();
-        let cloned_client = self.broker.clone();
         let request = crate::broker::price_source::HistoricalBarsRequest {
-            contract: contract.clone(),
+            contract: &contract,
             duration: config.duration.clone(),
             bar_size: config.bar_size.clone(),
             what_to_show: config.what_to_show.clone(),
         };
-        let historical_bars = async_call(move || {
-            crate::broker::price_source::PriceSource::historical_bars(&cloned_client, &request)
-        })
-        .await
-        .map_err(|e| format!("Failed to fetch historical data: {e:?}"))?;
+        // let historical_bars = async_call(move || {
+        //     crate::broker::price_source::PriceSource::historical_bars(&cloned_client, &request)
+        // })
+        let historical_bars = self
+            .broker
+            .historical_bars(&request)
+            .await
+            .map_err(|e| format!("Failed to fetch historical data: {e:?}"))?;
 
         let bar_interval = if contract.security_type == Some(SecurityType::ForexPair) {
             60
@@ -472,13 +476,10 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     /// # Errors
     ///
     /// Propagates the yfinance error or a join failure.
-    fn get_price_from_yfinance(
-        yahoo_ticker: &str,
-        handle: &tokio::runtime::Handle,
-    ) -> Result<Option<f64>, String> {
+    fn get_price_from_yfinance(yahoo_ticker: &str) -> Result<Option<f64>, String> {
         let yahoo_ticker = yahoo_ticker.to_string();
 
-        let join_handle = handle.spawn(async move {
+        let join_handle = tokio::spawn(async move {
             let client = YfClient::default();
             let ticker = Ticker::new(&client, &yahoo_ticker);
             let fast_info = ticker
@@ -539,15 +540,14 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
     /// `generic_ticks` list is then ignored). The reset to
     /// [`MarketDataType::Realtime`] happens even when the price lookup fails; a
     /// reset failure is only warned.
-    pub(crate) fn _get_current_price(
+    pub(crate) async fn _get_current_price(
         broker: B,
         contract: &Contract,
-        handle: &tokio::runtime::Handle,
         vwap: bool,
         _generic_ticks: &[&str],
         _is_second_try: bool,
     ) -> Result<f64, String> {
-        match PriceSource::get_current_price(&broker, contract.clone(), vwap) {
+        match PriceSource::get_current_price(&broker, &contract, vwap).await {
             Ok(price) => Ok(price),
             Err(err) if is_ibkr_market_data_error(&err) => {
                 match Self::yahoo_ticker_from_contract(contract) {
@@ -556,7 +556,7 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
                             "IBKR market data access denied for {} ({err}), falling back to yfinance-rs with ticker '{yt}'",
                             contract.symbol,
                         );
-                        Self::get_price_from_yfinance(&yt, handle)
+                        Self::get_price_from_yfinance(&yt)
                             .map_err(|e| format!("yfinance error for {yt}: {e}"))?
                             .ok_or_else(|| format!("yfinance returned no price data for {yt}"))
                     }
@@ -634,38 +634,30 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
 ///
 /// Lets `Arc<dyn PriceSupplier>` and `Arc<Consolidator>` be used wherever a
 /// [`PriceSupplier`](crate::market_data::traits::historical_data_supplier) is expected, including in spawned tasks.
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl<T> PriceSupplier for Arc<T>
 where
-    T: PriceSupplier,
+    T: PriceSupplier + Send + Sync,
 {
-    fn get_current_price(
+    async fn get_current_price(
         &self,
         contract: Contract,
         vwap: bool,
         generic_ticks: &[&str],
     ) -> Result<f64, String> {
-        (**self).get_current_price(contract, vwap, generic_ticks)
+        (**self)
+            .get_current_price(contract, vwap, generic_ticks)
+            .await
     }
 
     #[cfg(not(feature = "backtest"))]
-    fn populate_historical_data<'life0, 'life1, 'life2, 'async_trait>(
-        &'life0 self,
-        contract: &'life1 Contract,
-        config: &'life2 HistoricalDataConfig,
-    ) -> ::core::pin::Pin<
-        Box<
-            dyn ::core::future::Future<Output = Result<(), String>>
-                + ::core::marker::Send
-                + 'async_trait,
-        >,
-    >
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        Self: 'async_trait,
-    {
-        (**self).populate_historical_data(contract, config)
+    async fn populate_historical_data(
+        &self,
+        contract: &Contract,
+        config: &HistoricalDataConfig,
+    ) -> Result<(), String> {
+        (**self).populate_historical_data(contract, config).await
     }
 }
 
