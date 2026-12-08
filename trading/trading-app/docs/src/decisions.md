@@ -148,3 +148,43 @@ The same three implementations everywhere: `Arc<Client>` live,
 `Arc<BacktestClient>` in replay, `Arc<FakeClient>` in tests. See
 [Code architecture](code-architecture.md) for the trait table and what is built
 on it.
+
+## 6. Zero-copy by default: borrow, don't clone
+
+**Choice:**
+
+Every internal boundary takes data by reference. Trait methods that used to
+consume a `Contract` take `&Contract` (`ContractBroker::get_validated_contract`,
+`ContractBroker::get_contract_details`, `StrategyBrokerCore::validate_contract`),
+the order engine keeps borrowed `&OrderIBKR` rows and only clones the single
+copy that a database row must own, and clients/consolidators travel as `Arc` or
+`Weak` handles rather than being cloned per call. `PgPool` is passed by value
+because a pool handle is already an `Arc` inside — moving it copies a refcount,
+not a connection.
+
+The `Contract` type is the one that hurts most: it carries a `Ticker`, a
+`ContractDetails`-sized surface and combo legs, so a deep clone on the hot bar
+path is a real allocation storm. Where a clone survives it is deliberate: the
+optimistic open-order row owns its contract because the row outlives the call,
+and parked orders own theirs because redb persists them.
+
+**Benefits:**
+
+- No accidental deep copy at a call site the caller cannot see; a signature
+  that says `&Contract` cannot quietly cost an allocation.
+- The async rewiring made the compiler enforce this: borrowed futures need
+  lifetimes, so any place that "worked" only because of a clone now fails to
+  compile instead of silently copying.
+- `tokio::spawn` of fire-and-forget work receives `Arc`/`Weak` handles, which
+  is what makes `Send + 'static` cheap to satisfy.
+
+**Costs:**
+
+- Lifetimes leak into async signatures; `Send` bounds on boxed futures become
+  boilerplate (the price memo needs a boxed `PriceFut` for exactly this reason).
+- A few sites still clone where `'static` is unavoidable, and that asymmetry
+  needs a comment so it does not look like an oversight.
+
+Take a look at:
+`docs/src/code-architecture.md` (the trait table) and
+[Execution](execution.md) for the per-call `pool`/`&Weak<T>` contract.

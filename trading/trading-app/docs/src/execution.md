@@ -8,8 +8,13 @@ cannot drift.
 
 ## Orders
 
-`OrderEngine` holds only a pool and a runtime handle. The IBKR client and the
-parked-order store are passed per call, so the engine owns no broker lifecycle.
+`OrderEngine` is a namespace struct, not an owner: it carries no pool, no
+runtime handle and no broker. Every entry point is an `async fn` that takes the
+`PgPool` and a `&Weak<T>` broker per call (`place_order`, `place_order_checked`,
+`place_orders`, `cancel_orders`, `handle_bar_update_outcome`,
+`on_new_qty_diff_for_strat`), so the engine owns no lifecycle and fire-and-forget
+work is a plain `tokio::spawn` on the caller's runtime. Passing the pool by
+value is a refcount bump, not a connection copy.
 
 `OrderIBKR` pairs a `Contract` with an `Order` and a parent index. Its equality
 is deliberately suffix-insensitive: `order_ref` is truncated at the first `:` so

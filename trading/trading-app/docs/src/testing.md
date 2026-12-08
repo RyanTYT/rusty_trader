@@ -152,6 +152,34 @@ TEST_DATABASE_URL=… cargo test --test execution -- --include-ignored --skip kn
 cargo test --test backtester --features backtest
 ```
 
+### The container bed
+
+`compose/tests.yml` runs the whole matrix against a real gateway and a throwaway
+Timescale instance:
+
+```sh
+docker compose --env-file .env -f compose/tests.yml build test-trading-bot
+IBAPI_TEST_ACCOUNT=DU1234567 docker compose --env-file .env \
+  -f compose/tests.yml run --rm test-trading-bot
+```
+
+`Dockerfile.test` compiles every test target — the lib unit tests included —
+(debuginfo off, so the image stays small), flattens the executables into
+`/app/bin`, and builds the
+`backtester` suite a second time with `--features backtest` as
+`backtester_backtest` — the replay stack is feature-gated, so the default build
+of that target has no tests. `test-entrypoint.sh` boots Xvfb + IBC, waits for the
+gateway login, applies the migrations, truncates the ledger and then runs the
+binaries under `--include-ignored --test-threads=1`, with `ibapi_compat` last so
+the cheap suites fail fast. `TEST_BINARIES=all` (the default) means every binary
+in the image; name a subset to narrow it.
+
+One test is skipped by the entrypoint: the `exchange_mappings` ARC X marker, a
+documented consumer defect (`#[ignore]` carries the reason). The scenario
+goldens were realigned with the post-6.1 engine — bare strategy on submitted
+orders, `{strategy}:{price}` only for parked orders, canonical order ids — so
+they run in the bed.
+
 Two operational rules learned the hard way:
 
 - **Never run two DB test binaries at once.** Their truncations deadlock

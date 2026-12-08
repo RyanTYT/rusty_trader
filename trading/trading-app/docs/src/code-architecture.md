@@ -65,8 +65,8 @@ contract-details memo, and implements `PriceSupplier`, `ContractBroker` and
 ContractScheduler`) is the seam that fetches contract details ahead of time;
 the live one drives the IBKR request queue, the fake one answers immediately.
 
-**OrderEngine.** The write facade. `handle_bar_update_outcome<R: LocalOrderBroker, M: PriceSupplier>(&self, weak_client: &Weak<R>, consolidator: &Weak<M>, outcome, …)`
-takes the _order_ client and the _price_ source as two separate weak handles.
+**OrderEngine.** The write facade. `handle_bar_update_outcome<R: LocalOrderBroker, M: PriceSupplier>(pool: PgPool, weak_client: &Weak<R>, consolidator: &Weak<M>, outcome, …)`
+takes the pool, the _order_ client and the _price_ source as separate handles.
 It reads targets and positions through the CRUD traits, computes the diff,
 places through `R`, and writes the optimistic order row. Fills never go through
 it: they arrive as executions and settle through `apply_execution`.
