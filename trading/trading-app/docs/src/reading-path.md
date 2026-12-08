@@ -11,10 +11,12 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
    client id `0` (the master session that also owns the order-update subscription).
 2. **Parked orders** — [`OrderStore::open`](reference/trading_app/execution/fx_backed_up_order/struct.OrderStore.html)
    opens the redb file named by `ORDERS_FILE_PATH`.
-3. **Order engine** — [`OrderEngine::new`](reference/trading_app/execution/order_engine/struct.OrderEngine.html)
-   is just `(pool, handle)`; IBKR and the store are passed per call, so the engine owns no lifecycle.
-4. **Roster** — [`init_strategies`](reference/trading_app/init_app/fn.init_strategies.html) builds the
-   [`StrategyParameters`](reference/trading_app/init_app/struct.StrategyParameters.html) list and
+3. **Order engine** — [`OrderEngine`](reference/trading_app/execution/order_engine/struct.OrderEngine.html)
+   is an empty namespace struct; the pool and a `&Weak<T>` client are passed per
+   call and every entry point is `async`, so the engine owns no lifecycle.
+4. **Roster** — [`init_strategies`](reference/trading_app/init_app/fn.init_strategies.html) walks
+   [`LIVE_ROSTER`](reference/trading_app/strategy/strategy/constant.LIVE_ROSTER.html) and builds the
+   [`StrategyParameters`](reference/trading_app/strategy/struct.StrategyParameters.html) list, then
    `create_or_ignore`s every strategy row.
 5. **Trading hours** — [`IbkrContractScheduler::new`](reference/trading_app/schedule/contract_scheduler/struct.IbkrContractScheduler.html)
    plus `add_all_schedules`; IBKR contract details become UTC intervals.
