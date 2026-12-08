@@ -236,11 +236,11 @@ async fn run_scenario_execution(
         Arc::new(HashMap::new()),
         details,
         STRATEGY,
-        tokio::runtime::Handle::current(),
         false,
         weak_router,
         store.clone(),
     )
+    .await
 }
 
 /// The observable state for one `expect` table. `router` and `store` are the
@@ -449,21 +449,22 @@ async fn run_concurrent_pairs(stagger_arrival: bool) {
         let commission_first = index % 2 == 1;
         let execution_delayed = stagger_arrival && commission_first;
         let commission_delayed = stagger_arrival && !commission_first;
+        let weak_market = Arc::downgrade(&market);
+        let weak_router = Arc::downgrade(&router);
         let (execution_result, commission_result) = tokio::join!(
             async {
                 if execution_delayed {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
                 on_execution_update(
-                    &Arc::downgrade(&market),
+                    &weak_market,
                     db.pool.clone(),
                     data,
                     Arc::new(HashMap::new()),
                     &details,
                     STRATEGY,
-                    tokio::runtime::Handle::current(),
                     false,
-                    &Arc::downgrade(&router),
+                    &weak_router,
                     store.clone(),
                 )
             },
@@ -474,7 +475,7 @@ async fn run_concurrent_pairs(stagger_arrival: bool) {
                 on_commission_update(db.pool.clone(), &report)
             },
         );
-        execution_result.expect("execution handler");
+        execution_result.await.expect("execution handler");
         commission_result.expect("commission handler");
 
         wait_for_concurrent_rows(&db.pool, index + 1, COMMISSION)

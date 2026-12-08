@@ -98,7 +98,7 @@
             "primary_exchange": "NASDAQ",
             "expiry": "20261218",
             "strike": 150,
-            "multiplier": "100",
+            "multiplier": 100.0,
             "option_type": "Call",
             "qty": 10,
             "filled": 0

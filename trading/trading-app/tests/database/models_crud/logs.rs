@@ -5,7 +5,7 @@
 //! so misuse is a compile error. These tests pin the append shape and the
 //! generated-id round-trip.
 
-use chrono::Utc;
+use chrono::{Timelike, Utc};
 
 use crate::common::{TestDb, tag};
 use trading_app::database::db::DbDirect;
@@ -13,9 +13,14 @@ use trading_app::database::models::LogsFullKeys;
 use trading_app::database::tables::DbTables;
 
 fn row(tag: &str) -> LogsFullKeys {
+    // Postgres keeps microseconds; truncate so the read-back matches.
+    let now = Utc::now();
+    let time = now
+        .with_nanosecond((now.timestamp_subsec_nanos() / 1_000) * 1_000)
+        .unwrap();
     LogsFullKeys {
         id: None,
-        time: Utc::now(),
+        time,
         level: "INFO".to_string(),
         name: tag.to_string(),
         message: "test message".to_string(),

@@ -98,12 +98,7 @@ async fn wait_for_row(pool: &PgPool, asset: &AssetType, order_id: i32) -> bool {
 async fn place_order_returns_the_router_id() {
     let pool = lazy_pool();
     let router = Arc::new(FakeClient::new().failing_at(&[]));
-    let id = OrderEngine::place_order(
-        tokio::runtime::Handle::current(),
-        pool,
-        &Arc::downgrade(&router),
-        rejected_order("AAPL"),
-    );
+    let id = OrderEngine::place_order(pool, &Arc::downgrade(&router), rejected_order("AAPL")).await;
 
     assert_eq!(id, 1000);
     assert_eq!(router.placed().len(), 1);
@@ -113,12 +108,7 @@ async fn place_order_returns_the_router_id() {
 async fn place_order_returns_minus_one_when_the_router_rejects() {
     let pool = lazy_pool();
     let router = Arc::new(FakeClient::new().failing_at(&[0]));
-    let id = OrderEngine::place_order(
-        tokio::runtime::Handle::current(),
-        pool,
-        &Arc::downgrade(&router),
-        rejected_order("AAPL"),
-    );
+    let id = OrderEngine::place_order(pool, &Arc::downgrade(&router), rejected_order("AAPL")).await;
 
     assert_eq!(id, -1);
 }
@@ -127,12 +117,9 @@ async fn place_order_returns_minus_one_when_the_router_rejects() {
 async fn place_order_checked_surfaces_router_rejection() {
     let pool = lazy_pool();
     let router = Arc::new(FakeClient::new().failing_at(&[0]));
-    let result = OrderEngine::place_order_checked(
-        tokio::runtime::Handle::current(),
-        pool,
-        &Arc::downgrade(&router),
-        rejected_order("AAPL"),
-    );
+    let result =
+        OrderEngine::place_order_checked(pool, &Arc::downgrade(&router), rejected_order("AAPL"))
+            .await;
 
     assert!(result.is_err());
 }
@@ -145,12 +132,7 @@ async fn place_orders_links_a_child_to_its_parent() {
         stock_order("AAPL", 10.0, "strat", -1),
         stock_order("AAPL", 10.0, "strat", 0),
     ];
-    OrderEngine::place_orders(
-        tokio::runtime::Handle::current(),
-        pool,
-        &Arc::downgrade(&router),
-        orders,
-    );
+    OrderEngine::place_orders(pool, &Arc::downgrade(&router), orders).await;
 
     let placed = router.placed();
     assert_eq!(placed.len(), 2);
@@ -166,12 +148,7 @@ async fn place_orders_stops_after_the_head_fails() {
         stock_order("AAPL", 10.0, "strat", -1),
         stock_order("AAPL", 10.0, "strat", -1),
     ];
-    OrderEngine::place_orders(
-        tokio::runtime::Handle::current(),
-        pool,
-        &Arc::downgrade(&router),
-        orders,
-    );
+    OrderEngine::place_orders(pool, &Arc::downgrade(&router), orders).await;
 
     // A failing head aborts the sequence: a bracket with no entry must not place its legs.
     assert_eq!(router.placed().len(), 1);
@@ -185,11 +162,11 @@ async fn place_order_persists_an_optimistic_open_order() {
     let router = Arc::new(FakeClient::new().failing_at(&[]));
 
     let id = OrderEngine::place_order(
-        tokio::runtime::Handle::current(),
         db.pool.clone(),
         &Arc::downgrade(&router),
         stock_order("AAPL", 10.0, "strat", -1),
-    );
+    )
+    .await;
 
     assert_eq!(id, 1000);
     assert!(
@@ -205,11 +182,11 @@ async fn a_rejected_order_leaves_no_optimistic_row() {
     let router = Arc::new(FakeClient::new().failing_at(&[0]));
 
     let id = OrderEngine::place_order(
-        tokio::runtime::Handle::current(),
         db.pool.clone(),
         &Arc::downgrade(&router),
         stock_order("AAPL", 10.0, "strat", -1),
-    );
+    )
+    .await;
     assert_eq!(id, -1);
 
     assert!(!optimistic_row_exists(&db.pool, &AssetType::Stock, 0).await);
@@ -228,12 +205,7 @@ async fn place_orders_persists_every_accepted_order() {
         stock_order("MSFT", 20.0, "strat", -1),
         stock_order("NVDA", 30.0, "strat", -1),
     ];
-    OrderEngine::place_orders(
-        tokio::runtime::Handle::current(),
-        db.pool.clone(),
-        &Arc::downgrade(&router),
-        orders,
-    );
+    OrderEngine::place_orders(db.pool.clone(), &Arc::downgrade(&router), orders).await;
 
     for id in [1000, 1001, 1002] {
         assert!(
@@ -256,12 +228,7 @@ async fn place_orders_writes_rows_only_for_accepted_orders() {
         stock_order("MSFT", 20.0, "strat", -1),
         stock_order("NVDA", 30.0, "strat", -1),
     ];
-    OrderEngine::place_orders(
-        tokio::runtime::Handle::current(),
-        db.pool.clone(),
-        &Arc::downgrade(&router),
-        orders,
-    );
+    OrderEngine::place_orders(db.pool.clone(), &Arc::downgrade(&router), orders).await;
 
     // Only accepted orders get an id, so the rejected MSFT order must leave no row.
     assert_eq!(

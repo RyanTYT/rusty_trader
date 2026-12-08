@@ -78,9 +78,9 @@ impl Rig {
             std::sync::Arc::new(details),
             std::sync::Arc::new(HashMap::new()),
             Some(strategy.to_string()),
-            tokio::runtime::Handle::current(),
             std::sync::Arc::new(store),
         )
+        .await
         .expect("one controller per test (serialized by common::CONTROLLER)");
 
         Self {

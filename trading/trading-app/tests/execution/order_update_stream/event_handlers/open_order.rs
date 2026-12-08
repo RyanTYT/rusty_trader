@@ -82,7 +82,7 @@ async fn run_scenario(case: &Value) -> Result<(), String> {
                 } else {
                     Arc::downgrade(&market)
                 };
-                match open_order::submitted(&consolidator, db.pool.clone(), &contract, &order) {
+                match open_order::submitted(&consolidator, db.pool.clone(), &contract, &order).await {
                     Ok(handle) => handle.await.expect("submitted task"),
                     Err(e) if dead || !validates => {
                         eprintln!("`{}`: {prefix} rejected: {e}", case["name"]);

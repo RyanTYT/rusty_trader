@@ -22,6 +22,7 @@
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use futures::StreamExt;
 use ibapi::Client;
 use ibapi::accounts::{AccountId, AccountUpdate, PositionUpdateMulti};
 use ibapi::contracts::{Contract, ContractDetails, SecurityType};
@@ -113,26 +114,55 @@ impl Drop for WatchdogGuard {
     }
 }
 
+/// The runtime that owns the shared client, for the lifetime of the process.
+///
+/// `Client::connect(..).await` binds the connection's I/O and message pump to
+/// the runtime that created it: connect it inside a `#[tokio::test]` runtime
+/// and the pump dies when that test ends, so every later call fails with
+/// `Io(Custom { kind: Other, error: "A Tokio 1.x context was found, but it is
+/// being shutdown." })`. This runtime never drops, so the shared session
+/// outlives every test; each test's own runtime polls the request futures
+/// while this one drives the socket.
+fn client_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the shared-client runtime")
+    })
+}
+
 /// The suite's one long-lived client: connected once, never dropped.
 fn shared_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        let test = "shared_client";
-        let _watchdog =
-            WatchdogGuard::arm("gateway connect (shared client)", Duration::from_secs(120));
-        let addr = api_addr();
-        let id = client_id_base();
-        log_step(test, &format!("connecting client {id} to {addr}"));
-        match Client::connect(&addr, id) {
-            Ok(client) => {
-                log_step(
-                    test,
-                    &format!("connected, client_id = {}", client.client_id()),
-                );
-                client
+        // `block_on` on a *spawned* task, not on the runtime: the callers are
+        // `#[tokio::test]` bodies, and `Runtime::block_on` panics when called
+        // from inside a runtime ("Cannot start a runtime from within a
+        // runtime"). The task runs on `client_runtime()` — which owns the
+        // connection — while `futures::executor::block_on` only waits for it.
+        let handle = client_runtime().handle().clone();
+        futures::executor::block_on(handle.spawn(async move {
+            let test = "shared_client";
+            let _watchdog =
+                WatchdogGuard::arm("gateway connect (shared client)", Duration::from_secs(120));
+            let addr = api_addr();
+            let id = client_id_base();
+            log_step(test, &format!("connecting client {id} to {addr}"));
+            match Client::connect(&addr, id).await {
+                Ok(client) => {
+                    log_step(
+                        test,
+                        &format!("connected, client_id = {}", client.client_id()),
+                    );
+                    client
+                }
+                Err(e) => panic!("cannot connect to gateway at {addr}: {e}"),
             }
-            Err(e) => panic!("cannot connect to gateway at {addr}: {e}"),
-        }
+        }))
+        .expect("shared-client connect task")
     })
 }
 
@@ -144,9 +174,9 @@ fn suite_stock_contract() -> Contract {
 
 // ═══ per-call tests (alphabetical; `wire_` must run last) ═══
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn account_updates_streams_account_values() {
+async fn account_updates_streams_account_values() {
     let test = "account_updates_streams_account_values";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(300));
     let client = shared_client();
@@ -154,13 +184,14 @@ fn account_updates_streams_account_values() {
         log_step(test, "skipping: IBAPI_TEST_ACCOUNT not set");
         return;
     };
-    let updates = client
+    let mut updates = client
         .account_updates(&AccountId(account.into()))
+        .await
         .expect("account_updates request");
     let mut seen = 0;
     let mut got_end = false;
     for _ in 0..500 {
-        match updates.next_timeout(Duration::from_secs(30)) {
+        match tokio::time::timeout(Duration::from_secs(30), updates.next()).await.ok().flatten() {
             Some(update) => {
                 seen += 1;
                 match update.expect("Expected account updates to be returned") {
@@ -205,17 +236,17 @@ fn account_updates_streams_account_values() {
     );
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn all_open_orders_returns_consistent_rows() {
+async fn all_open_orders_returns_consistent_rows() {
     let test = "all_open_orders_returns_consistent_rows";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(300));
     let client = shared_client();
-    let orders = client.all_open_orders().expect("all_open_orders request");
+    let mut orders = client.all_open_orders().await.expect("all_open_orders request");
     let mut data_rows = 0;
     let mut status_rows = 0;
     for _ in 0..2000 {
-        match orders.next_timeout(Duration::from_secs(30)) {
+        match tokio::time::timeout(Duration::from_secs(30), orders.next()).await.ok().flatten() {
             Some(row) => match row.expect("Expected all_open_orders to be returned") {
                 ibapi::subscriptions::SubscriptionItem::Gap(_) => {
                     log_step(test, &format!("gap in value"));
@@ -261,14 +292,14 @@ fn all_open_orders_returns_consistent_rows() {
     );
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn connect_reports_expected_client_id() {
+async fn connect_reports_expected_client_id() {
     let test = "connect_reports_expected_client_id";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(120));
     let addr = api_addr();
     let id = client_id_base() + 1;
-    let client = Client::connect(&addr, id).expect("fresh connect");
+    let client = Client::connect(&addr, id).await.expect("fresh connect");
     assert_eq!(
         client.client_id(),
         id,
@@ -277,14 +308,14 @@ fn connect_reports_expected_client_id() {
     log_step(test, &format!("connect with id {id} echoed back correctly"));
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn contract_details_option_from_chain_fixture() {
+async fn contract_details_option_from_chain_fixture() {
     let test = "contract_details_option_from_chain_fixture";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(300));
     let client = shared_client();
     let symbol = test_symbol();
-    let chain = match client.option_chain(&symbol, SecurityType::Stock, 0).fetch() {
+    let chain = match client.option_chain(&symbol, SecurityType::Stock, 0).fetch().await {
         Ok(v) => v,
         Err(_) => {
             // The paper account may lack an options market-data subscription;
@@ -318,6 +349,7 @@ fn contract_details_option_from_chain_fixture() {
     let details = client
         .contract_details(&option)
         .fetch()
+        .await
         .expect("option contract_details request");
     assert!(!details.is_empty(), "option contract_details empty");
     let detail: &ContractDetails = &details[0];
@@ -334,9 +366,9 @@ fn contract_details_option_from_chain_fixture() {
     );
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn contract_details_stock_returns_sane_details() {
+async fn contract_details_stock_returns_sane_details() {
     let test = "contract_details_stock_returns_sane_details";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(300));
     let client = shared_client();
@@ -344,6 +376,7 @@ fn contract_details_stock_returns_sane_details() {
     let details: Vec<ContractDetails> = client
         .contract_details(&contract)
         .fetch()
+        .await
         .expect("stock contract_details request");
     assert!(!details.is_empty(), "stock contract_details empty");
     let detail = &details[0];
@@ -368,9 +401,9 @@ fn contract_details_stock_returns_sane_details() {
     );
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn executions_returns_parseable_stream() {
+async fn executions_returns_parseable_stream() {
     let test = "executions_returns_parseable_stream";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(300));
     let client = shared_client();
@@ -379,10 +412,10 @@ fn executions_returns_parseable_stream() {
         account: test_account().unwrap_or("").to_string(),
         ..ExecutionFilter::default()
     };
-    let executions = client.executions(filter).expect("executions request");
+    let mut executions = client.executions(filter).await.expect("executions request");
     let mut seen = 0;
     for _ in 0..100 {
-        match executions.next_timeout(Duration::from_secs(30)) {
+        match tokio::time::timeout(Duration::from_secs(30), executions.next()).await.ok().flatten() {
             Some(item) => {
                 seen += 1;
                 match item.expect("Expected executions to be returned") {
@@ -420,9 +453,9 @@ fn executions_returns_parseable_stream() {
     );
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway; consumes one day of history credits"]
-fn historical_bars_are_regularly_spaced() {
+async fn historical_bars_are_regularly_spaced() {
     let test = "historical_bars_are_regularly_spaced";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(300));
     let client = shared_client();
@@ -433,6 +466,7 @@ fn historical_bars_are_regularly_spaced() {
         .what_to_show(historical::WhatToShow::Trades)
         .trading_hours(TradingHours::Regular)
         .fetch()
+        .await
         .expect("historical_data request");
     assert!(!window.bars.is_empty(), "one trading day returned no bars");
     let gaps = window
@@ -466,9 +500,9 @@ fn historical_bars_are_regularly_spaced() {
     );
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn next_order_id_is_positive_and_monotonic() {
+async fn next_order_id_is_positive_and_monotonic() {
     let test = "next_order_id_is_positive_and_monotonic";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(120));
     let client = shared_client();
@@ -482,28 +516,30 @@ fn next_order_id_is_positive_and_monotonic() {
     log_step(test, &format!("ids {first} -> {second}"));
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway; parks and cancels one real order"]
-fn order_update_stream_reports_status_for_parked_order() {
+async fn order_update_stream_reports_status_for_parked_order() {
     let test = "order_update_stream_reports_status_for_parked_order";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(300));
     let addr = api_addr();
     let id = client_id_base() + 2;
-    let client = Client::connect(&addr, id).expect("order-test connect");
-    let stream = client
+    let client = Client::connect(&addr, id).await.expect("order-test connect");
+    let mut stream = client
         .order_update_stream()
+        .await
         .expect("order_update_stream request");
     let contract = suite_stock_contract();
     let order_id = client.next_order_id();
     let order = order_builder::limit_order(Action::Buy, 1.0, 0.01);
     client
         .submit_order(order_id, &contract, &order)
+        .await
         .expect("submit_order request");
     log_step(test, &format!("parked order {order_id} far from market"));
     let mut saw_status = None;
     let deadline_steps = 60;
     for _ in 0..deadline_steps {
-        match stream.next_timeout(Duration::from_secs(30)) {
+        match tokio::time::timeout(Duration::from_secs(30), stream.next()).await.ok().flatten() {
             Some(update) => match update.expect("Expected order update to be returned") {
                 ibapi::subscriptions::SubscriptionItem::Data(OrderUpdate::OrderStatus(status))
                     if status.order_id == order_id =>
@@ -535,11 +571,11 @@ fn order_update_stream_reports_status_for_parked_order() {
         saw_status.is_some(),
         "no order status streamed for the parked order"
     );
-    let cancel = client.cancel_order(order_id).expect("cancel_order request");
+    let cancel = client.cancel_order(order_id).await.expect("cancel_order request");
     drop(cancel);
     let mut cancelled = false;
     for _ in 0..deadline_steps {
-        match stream.next_timeout(Duration::from_secs(30)) {
+        match tokio::time::timeout(Duration::from_secs(30), stream.next()).await.ok().flatten() {
             Some(update) => match update.expect("Expected post-cancel update to be returned") {
                 ibapi::subscriptions::SubscriptionItem::Data(OrderUpdate::OrderStatus(status))
                     if status.order_id == order_id =>
@@ -567,24 +603,25 @@ fn order_update_stream_reports_status_for_parked_order() {
         cancelled,
         "parked order never reached a cancelled terminal status"
     );
-    stream.cancel();
+    stream.cancel().await;
     log_step(test, "order lifecycle observed end to end");
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn positions_multi_returns_position_shape() {
+async fn positions_multi_returns_position_shape() {
     let test = "positions_multi_returns_position_shape";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(300));
     let client = shared_client();
-    let positions = client
+    let mut positions = client
         .positions_multi()
         .subscribe()
+        .await
         .expect("positions_multi request");
     let mut positions_seen = 0;
     let mut saw_end = false;
     for _ in 0..200 {
-        match positions.next_timeout(Duration::from_secs(30)) {
+        match tokio::time::timeout(Duration::from_secs(30), positions.next()).await.ok().flatten() {
             Some(update) => match update.expect("Expected position update to be returned") {
                 ibapi::subscriptions::SubscriptionItem::Data(PositionUpdateMulti::Position(
                     position,
@@ -630,22 +667,23 @@ fn positions_multi_returns_position_shape() {
     );
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a live paper gateway"]
-fn realtime_bars_streams_sound_bars() {
+async fn realtime_bars_streams_sound_bars() {
     let test = "realtime_bars_streams_sound_bars";
     let _watchdog = WatchdogGuard::arm(test, Duration::from_secs(600));
     let client = shared_client();
     let contract = suite_stock_contract();
-    let bars = client
+    let mut bars = client
         .realtime_bars(&contract)
         .what_to_show(realtime::WhatToShow::Trades)
         .trading_hours(TradingHours::Extended)
         .subscribe()
+        .await
         .expect("realtime_bars request");
     let mut received = 0;
     for _ in 0..3 {
-        match bars.next_timeout(Duration::from_secs(30)) {
+        match tokio::time::timeout(Duration::from_secs(30), bars.next()).await.ok().flatten() {
             Some(bar) => match bar.expect("Expected realtime bar to be returned") {
                 ibapi::subscriptions::SubscriptionItem::Data(bar) => {
                     assert!(
@@ -679,14 +717,14 @@ fn realtime_bars_streams_sound_bars() {
     // missing subscription can still yield nothing — that is environmental,
     // not an API incompatibility. Log it and pass.
     if received == 0 {
-        bars.cancel();
+        bars.cancel().await;
         log_step(
             test,
             "no realtime bars streamed (weekend or no subscription) — environmental skip",
         );
         return;
     }
-    bars.cancel();
+    bars.cancel().await;
     log_step(test, &format!("received {received} realtime bars"));
 }
 
@@ -797,6 +835,7 @@ async fn wire_init_app_connects_runs_and_drops_cleanly() {
 
         let probe_id = 50 + iteration;
         let probe = Client::connect(&addr, probe_id)
+            .await
             .expect("gateway refused a fresh client after teardown");
         assert_eq!(probe.client_id(), probe_id);
         drop(probe);

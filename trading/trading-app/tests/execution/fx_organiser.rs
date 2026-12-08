@@ -65,7 +65,7 @@ fn seed_scenario_store(store: &OrderStore, case: &Value) {
 #[ignore = "requires a live database"]
 async fn scenarios() {
     let db = TestDb::setup().await;
-    let _engine = OrderEngine::new(db.pool.clone(), tokio::runtime::Handle::current());
+    let _engine = OrderEngine::new();
 
     for (name, case) in scenario::cases("tests/execution/fx_organiser.json") {
         if case
@@ -99,9 +99,14 @@ async fn scenarios() {
                 .with_prices(scenario_prices(&case)),
         ));
 
-        let plan =
-            OrderEngine::get_fx_attachments(&targets, "strat", &store, &Arc::downgrade(&market))
-                .unwrap_or_else(|e| panic!("`{name}`: {e}"));
+        let plan = OrderEngine::get_fx_attachments(
+            &targets,
+            "strat",
+            &store,
+            &Arc::downgrade(&market),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("`{name}`: {e}"));
 
         let expected = FxFundingPlan::from_json(&case["expected"])
             .unwrap_or_else(|e| panic!("{name}: expected: {e}"));
