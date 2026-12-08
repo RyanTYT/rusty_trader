@@ -108,7 +108,7 @@ struct OcaBook {
 pub struct BacktestClient {
     /// Postgres pool; only reached through a `DbDirect` write.
     pub(crate) pool: PgPool,
-    /// Runtime handle the settlement writes `block_on`.
+    /// Runtime handle used by the replay loop's synchronous entry points.
     pub(crate) handle: tokio::runtime::Handle,
     /// The run's knobs (slippage, commissions, fill lag).
     config: BacktestConfig,
@@ -234,7 +234,7 @@ impl BacktestClient {
     /// a bar at the current clock neither advances its lag nor fills. OCA
     /// siblings are dropped according to the parent/child rules after each
     /// settle.
-    pub fn drain_fills(&self) -> Vec<FillRecord> {
+    pub async fn drain_fills(&self) -> Vec<FillRecord> {
         let Some(now) = self.now() else {
             return Vec::new();
         };
@@ -287,18 +287,18 @@ impl BacktestClient {
             });
         }
         for order_id in expired {
-            self.cancel_order(order_id);
+            self.cancel_order(order_id).await;
         }
 
         for (order_id, contract, order, qty, price, time) in decided {
-            self.settle_fill(order_id, &contract, &order, qty, price, time);
-            self.drop_oca_siblings(order_id);
+            self.settle_fill(order_id, &contract, &order, qty, price, time).await;
+            self.drop_oca_siblings(order_id).await;
         }
         std::mem::take(&mut *self.settled.borrow_mut())
     }
 
     /// Books an order, filling it now when the slot allows, else parking it.
-    pub fn book_order(&self, order_ibkr: &OrderIBKR) -> i32 {
+    pub async fn book_order(&self, order_ibkr: &OrderIBKR) -> i32 {
         let order_id = self.next_order_id.get();
         self.next_order_id.set(order_id + 1);
 
@@ -318,7 +318,7 @@ impl BacktestClient {
         let now = self.now().unwrap_or_else(Utc::now);
         if let Some(stop) = active_time(&order.active_stop_time) {
             if now > stop {
-                self.cancel_order(order_id);
+                self.cancel_order(order_id).await;
                 return order_id;
             }
         }
@@ -341,8 +341,8 @@ impl BacktestClient {
                 Ok(rate) => {
                     let price = ForexFillModel::new(rate).fill();
                     let qty = signed_qty(&order);
-                    self.settle_fill(order_id, &contract, &order, qty, price, now);
-                    self.drop_oca_siblings(order_id);
+                    self.settle_fill(order_id, &contract, &order, qty, price, now).await;
+                    self.drop_oca_siblings(order_id).await;
                     return order_id;
                 }
                 Err(e) => tracing::warn!(
@@ -354,7 +354,7 @@ impl BacktestClient {
 
         if !active || self.config.fill_lag_bars > 0 || bar.is_none() || !self.parent_allows(&order)
         {
-            self.park(order_id, &contract, &order, model);
+            self.park(order_id, &contract, &order, model).await;
             return order_id;
         }
 
@@ -363,16 +363,16 @@ impl BacktestClient {
         match evaluate(&mut *model, &bar) {
             FillEval::Fill { price } if self.config.fill_lag_bars == 0 => {
                 let qty = signed_qty(&order);
-                self.settle_fill(order_id, &contract, &order, qty, price, bar.get_time());
-                self.drop_oca_siblings(order_id);
+                self.settle_fill(order_id, &contract, &order, qty, price, bar.get_time()).await;
+                self.drop_oca_siblings(order_id).await;
             }
-            _ => self.park(order_id, &contract, &order, model),
+            _ => self.park(order_id, &contract, &order, model).await,
         }
         order_id
     }
 
     /// Cancels a parked order; cancelling an unknown or filled id is a no-op.
-    pub fn cancel_order(&self, order_id: i32) {
+    pub async fn cancel_order(&self, order_id: i32) {
         let removed = {
             let mut pending = self.pending.borrow_mut();
             let before = pending.len();
@@ -384,7 +384,7 @@ impl BacktestClient {
         if !removed {
             return;
         }
-        self.delete_pending_row(order_id);
+        self.delete_pending_row(order_id).await;
     }
 
     /// The resolved price for `contract`: the slot close, else the FX table.
@@ -402,16 +402,16 @@ impl BacktestClient {
     }
 
     /// Records the optimistic `(-1, order_id)` row and parks `model`.
-    fn park(&self, order_id: i32, contract: &Contract, order: &Order, model: Box<dyn FillModel>) {
+    async fn park(&self, order_id: i32, contract: &Contract, order: &Order, model: Box<dyn FillModel>) {
         let asset_type = AssetType::from_str(&contract.security_type);
         let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
         let uk = OpenOrdersUpdateKeys::new(&asset_type, contract, order);
         let mut db = DbDirect::connect(&self.pool);
-        self.handle.block_on(async {
+        (async {
             if let Err(e) = db.open_orders(&asset_type).create_or_update(&pk, &uk).await {
                 tracing::error!("BacktestClient: create pending open-order row failed: {e:?}");
             }
-        });
+        }).await;
         self.pending.borrow_mut().push(PendingFill {
             order_id,
             contract: contract.clone(),
@@ -423,7 +423,7 @@ impl BacktestClient {
     }
 
     /// Settles a decided fill and returns its synthetic report.
-    fn settle_fill(
+    async fn settle_fill(
         &self,
         order_id: i32,
         contract: &Contract,
@@ -433,7 +433,7 @@ impl BacktestClient {
         time: DateTime<Utc>,
     ) -> ExecutionData {
         if contract.security_type == Some(SecurityType::ForexPair) {
-            return self.settle_fx_fill(order_id, contract, order, fill_qty, fill_price, time);
+            return self.settle_fx_fill(order_id, contract, order, fill_qty, fill_price, time).await;
         }
         let strat = strategy_name(&order.order_ref).to_string();
         let fees = self
@@ -446,7 +446,7 @@ impl BacktestClient {
         let action = order.action.clone();
         let strat_owned = strat.clone();
 
-        let execution = self.handle.block_on(async move {
+        let execution = (async move {
             let mut execution = synthetic_execution(
                 order_id,
                 &contract_owned,
@@ -493,11 +493,11 @@ impl BacktestClient {
                 }
             }
             execution
-        });
+        }).await;
 
         self.filled.borrow_mut().insert(order_id);
         self.open_orders.borrow_mut().remove(&order_id);
-        self.delete_pending_row(order_id);
+        self.delete_pending_row(order_id).await;
         tracing::info!(
             "BacktestClient FILL bt-{order_id}: {} {} {} @ {} (fees {}), strat {}",
             contract.symbol,
@@ -515,7 +515,7 @@ impl BacktestClient {
     }
 
     /// Settles a `ForexPair` fill as a currency conversion.
-    fn settle_fx_fill(
+    async fn settle_fx_fill(
         &self,
         order_id: i32,
         contract: &Contract,
@@ -544,7 +544,7 @@ impl BacktestClient {
         let base_owned = base.clone();
         let quote_owned = quote.clone();
 
-        let execution = self.handle.block_on(async move {
+        let execution = (async move {
             let mut db = DbDirect::connect(&pool);
             let tx = TransactionsFullKeys::Stock(StockTransactionsFullKeys {
                 strategy: strat_owned.clone(),
@@ -591,11 +591,11 @@ impl BacktestClient {
                 time,
                 &strat_owned,
             )
-        });
+        }).await;
 
         self.filled.borrow_mut().insert(order_id);
         self.open_orders.borrow_mut().remove(&order_id);
-        self.delete_pending_row(order_id);
+        self.delete_pending_row(order_id).await;
         tracing::info!(
             "BacktestClient FX FILL bt-{order_id}: {} {} {} @ {} (fees {}), strat {}",
             get_local_symbol(contract),
@@ -605,7 +605,7 @@ impl BacktestClient {
             fees_decimal,
             strat,
         );
-        self.release_backed_up_orders(&strat, &quote);
+        self.release_backed_up_orders(&strat, &quote).await;
         self.settled.borrow_mut().push(FillRecord {
             strategy: strat,
             execution: execution.clone(),
@@ -614,7 +614,7 @@ impl BacktestClient {
     }
 
     /// Re-submits the parked stock orders the credited `currency` can afford.
-    fn release_backed_up_orders(&self, strategy: &str, currency: &str) {
+    async fn release_backed_up_orders(&self, strategy: &str, currency: &str) {
         let Some(store) = self.order_store.as_ref() else {
             return;
         };
@@ -625,10 +625,7 @@ impl BacktestClient {
             currency: currency.to_string(),
         });
         let mut db = DbDirect::connect(&self.pool);
-        let budget = match self
-            .handle
-            .block_on(db.current_positions(&AssetType::Stock).read(&pk))
-        {
+        let budget = match db.current_positions(&AssetType::Stock).read(&pk).await {
             Ok(Some(row)) => row.get_qty(),
             Ok(None) => return,
             Err(e) => {
@@ -648,7 +645,7 @@ impl BacktestClient {
         };
         for mut order in ready {
             order.update_strategy(strategy.to_string());
-            self.book_order(&order);
+            Box::pin(self.book_order(&order)).await;
         }
     }
 
@@ -699,7 +696,7 @@ impl BacktestClient {
     }
 
     /// Drops the OCA siblings a fill cancels, keeping the group's parent.
-    fn drop_oca_siblings(&self, filled: i32) {
+    async fn drop_oca_siblings(&self, filled: i32) {
         let group = self.oca.borrow_mut().group_of.remove(&filled).unwrap_or(0);
         if group == 0 {
             return;
@@ -729,21 +726,21 @@ impl BacktestClient {
         }
         for member in members {
             if member != filled && !(parent_of_filled != 0 && member == parent_of_filled) {
-                self.cancel_order(member);
+                self.cancel_order(member).await;
             }
         }
     }
 
     /// Deletes the optimistic `(-1, order_id)` rows in both asset tables.
-    fn delete_pending_row(&self, order_id: i32) {
+    async fn delete_pending_row(&self, order_id: i32) {
         for asset_type in [AssetType::Stock, AssetType::Option] {
             let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);
             let mut db = DbDirect::connect(&self.pool);
-            self.handle.block_on(async {
+            (async {
                 if let Err(e) = db.open_orders(&asset_type).delete(&pk).await {
                     tracing::error!("BacktestClient: delete pending open-order row failed: {e:?}");
                 }
-            });
+            }).await;
         }
     }
 

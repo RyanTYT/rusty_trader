@@ -11,6 +11,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use futures::StreamExt;
 use ibapi::{
     Client,
     market_data::{
@@ -47,19 +48,21 @@ pub enum PriceExtraction {
 ///     fn historical_bars( &self, request: &HistoricalBarsRequest, ) -> Result<Vec<HistoricalBar>, String>;
 /// }
 /// ```
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 pub trait PriceSource {
     /// Returns a snapshot price for `contract`.
     ///
     /// `vwap = true` requests the VWAP tick (233). The generic-tick list is not
     /// part of this trait; callers that need specific ticks should extend it.
-    fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String>;
+    async fn get_current_price(&self, contract: &Contract, vwap: bool) -> Result<f64, String>;
 
     /// Fetches historical bars for one request window.
     ///
     /// This is the transport half only: no caching, no batching and no database
     /// writes. The supplier layer decides which legs to request and how to
     /// persist the bars.
-    fn historical_bars(
+    async fn historical_bars(
         &self,
         request: &HistoricalBarsRequest,
     ) -> Result<Vec<HistoricalBar>, String>;
@@ -67,9 +70,9 @@ pub trait PriceSource {
 
 /// One historical-bar request.
 #[derive(Debug, Clone)]
-pub struct HistoricalBarsRequest {
+pub struct HistoricalBarsRequest<'a> {
     /// Contract to fetch.
-    pub contract: Contract,
+    pub contract: &'a Contract,
     /// Requested window, counted back from now.
     pub duration: HistoricalDuration,
     /// Bar size.
@@ -78,8 +81,10 @@ pub struct HistoricalBarsRequest {
     pub what_to_show: WhatToShow,
 }
 
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl PriceSource for Client {
-    fn historical_bars(
+    async fn historical_bars(
         &self,
         request: &HistoricalBarsRequest,
     ) -> Result<Vec<HistoricalBar>, String> {
@@ -88,6 +93,7 @@ impl PriceSource for Client {
             .what_to_show(request.what_to_show)
             .trading_hours(ibapi::market_data::TradingHours::Regular)
             .fetch()
+            .await
             .map(|data| data.bars)
             .map_err(|e| {
                 format!(
@@ -97,47 +103,65 @@ impl PriceSource for Client {
             })
     }
 
-    fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String> {
-        let result = snapshot_price(self, &contract, vwap, false, false);
-
-        if let Err(e) = self.switch_market_data_type(MarketDataType::Realtime) {
-            tracing::warn!("Failed to switch market data type back to live: {e:?}");
-        }
-
-        result
+    async fn get_current_price(&self, contract: &Contract, vwap: bool) -> Result<f64, String> {
+        snapshot_price(self, &contract, vwap, false, false).await
     }
 }
 
-fn snapshot_price(
+async fn snapshot_price(
     client: &Client,
     contract: &Contract,
     vwap: bool,
     is_second_try: bool,
     is_delayed_retry: bool,
 ) -> Result<f64, String> {
+    macro_rules! switch_back_if_req {
+        () => {
+            if is_delayed_retry {
+                if let Err(e) = client
+                    .switch_market_data_type(MarketDataType::Realtime)
+                    .await
+                {
+                    tracing::error!("Failed to switch market_data type to realtime: {e:?}")
+                }
+            }
+        };
+    }
+
     let generic_ticks: &[GenericTick] = if vwap { &[GenericTick::RT_VOLUME] } else { &[] };
 
-    let subscription = client
+    let mut subscription = match client
         .market_data(contract)
         .generic_ticks(generic_ticks)
         .snapshot()
         .subscribe()
-        .map_err(|e| {
+        .await
+    {
+        Ok(sub) => sub,
+        Err(e) => {
             tracing::error!("Failed to request current price from IBKR: {e:?}");
-            format!("Failed to request current price from IBKR: {e:?}")
-        })?;
+            switch_back_if_req!();
+            return Err(format!("Failed to request current price from IBKR: {e:?}"));
+        }
+    };
 
     let mut cum_err = Vec::new();
     for attempt in 1..=10 {
-        let Some(tick) = subscription.next_timeout(Duration::from_secs(5)) else {
-            cum_err.push("Timed out!".to_string());
-            continue;
+        let tick = tokio::select! {
+            tick = subscription.next() => tick,
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                cum_err.push("Timed out!".to_string());
+                continue;
+            }
         };
 
         let err = match tick {
-            Ok(ibapi::subscriptions::SubscriptionItem::Data(tick_val)) => {
-                let err = match _extract_price(tick_val, contract, &subscription) {
-                    PriceExtraction::Price(price) => return Ok(price),
+            Some(Ok(ibapi::subscriptions::SubscriptionItem::Data(tick_val))) => {
+                let err = match _extract_price(tick_val, contract, &subscription).await {
+                    PriceExtraction::Price(price) => {
+                        switch_back_if_req!();
+                        return Ok(price);
+                    }
                     PriceExtraction::DelayedDataConfirmed => {
                         tracing::debug!(
                             "Delayed market data confirmed for {}, awaiting tick",
@@ -149,7 +173,7 @@ fn snapshot_price(
                 };
                 err
             }
-            Ok(ibapi::subscriptions::SubscriptionItem::Notice(notice)) => {
+            Some(Ok(ibapi::subscriptions::SubscriptionItem::Notice(notice))) => {
                 tracing::warn!("get current market price call returned notice: {notice}");
                 if notice.code == 10167 {
                     "Delayed market data is available".to_string()
@@ -157,12 +181,15 @@ fn snapshot_price(
                     notice.to_string()
                 }
             }
-            Ok(ibapi::subscriptions::SubscriptionItem::Gap(_)) => {
+            Some(Ok(ibapi::subscriptions::SubscriptionItem::Gap(_))) => {
                 tracing::error!("Gap when fetching market historical_data from client!");
                 continue;
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 format!("Error trying to fetch market data from ibkr: {e:?}")
+            }
+            None => {
+                format!("No tick arrived before None returned from subscription")
             }
         };
 
@@ -173,8 +200,9 @@ fn snapshot_price(
             );
             client
                 .switch_market_data_type(MarketDataType::Delayed)
+                .await
                 .map_err(|e| format!("Failed to switch to delayed market data: {e:?}"))?;
-            return snapshot_price(client, contract, vwap, is_second_try, true);
+            return Box::pin(snapshot_price(client, contract, vwap, is_second_try, true)).await;
         }
 
         if is_ibkr_market_data_error(&err)
@@ -186,8 +214,15 @@ fn snapshot_price(
                 currency: contract.symbol.to_string().into(),
                 ..contract.clone()
             };
-            return snapshot_price(client, &inverted, vwap, true, is_delayed_retry)
-                .map(|v| 1.0 / v);
+            return Box::pin(snapshot_price(
+                client,
+                &inverted,
+                vwap,
+                true,
+                is_delayed_retry,
+            ))
+            .await
+            .map(|v| 1.0 / v);
         }
 
         cum_err.push(format!(
@@ -200,6 +235,7 @@ fn snapshot_price(
         "Final try for price data for {} failed. Function has failed and is returning Error!",
         contract.symbol
     ));
+    switch_back_if_req!();
     Err(cum_err.join("\n"))
 }
 
@@ -210,7 +246,7 @@ fn snapshot_price(
 /// every other notice is an error.
 ///
 /// Public for tests.
-pub fn _extract_price(
+pub async fn _extract_price(
     tick: TickTypes,
     contract: &Contract,
     subscription: &Subscription<TickTypes>,
@@ -219,7 +255,7 @@ pub fn _extract_price(
         TickTypes::PriceSize(tick_price) => PriceExtraction::Price(tick_price.price),
         TickTypes::Price(tick_price) => PriceExtraction::Price(tick_price.price),
         TickTypes::SnapshotEnd => {
-            subscription.cancel();
+            subscription.cancel().await;
             PriceExtraction::Err(format!(
                 "Got SnapshotEnd from request for market data: {}",
                 contract.symbol
@@ -255,15 +291,17 @@ pub fn is_ibkr_market_data_error(err: &str) -> bool {
             .any(|code| matches!(code, 200 | 354 | 10090))
 }
 
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl PriceSource for Arc<Client> {
-    fn get_current_price(&self, contract: Contract, vwap: bool) -> Result<f64, String> {
-        (**self).get_current_price(contract, vwap)
+    async fn get_current_price(&self, contract: &Contract, vwap: bool) -> Result<f64, String> {
+        (**self).get_current_price(contract, vwap).await
     }
 
-    fn historical_bars(
+    async fn historical_bars(
         &self,
         request: &HistoricalBarsRequest,
     ) -> Result<Vec<HistoricalBar>, String> {
-        (**self).historical_bars(request)
+        (**self).historical_bars(request).await
     }
 }

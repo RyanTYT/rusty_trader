@@ -308,7 +308,7 @@ fn grouped(
         }
     }
 
-    let mut out: Vec<(
+    let out: Vec<(
         String,
         String,
         String,
@@ -375,7 +375,7 @@ fn grouped(
         }
     }
 
-    let mut options: Vec<(
+    let options: Vec<(
         String,
         (String, String, String, String, u64, u64, u8),
         CurrentOptionPositionsFullKeys,

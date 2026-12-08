@@ -14,8 +14,7 @@ use ibapi::{Client, contracts::Contract};
 use moka::sync::Cache;
 
 use crate::{
-    helpers::sync_timeout::timeout_panic, market_data::consolidator::Consolidator,
-    schedule::contract_scheduler::ContractScheduler,
+    market_data::consolidator::Consolidator, schedule::contract_scheduler::ContractScheduler,
 };
 
 /// Resolves a raw contract into the broker's canonical one.
@@ -32,66 +31,86 @@ use crate::{
 ///     fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails>;
 /// }
 /// ```
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 pub trait ContractBroker {
     /// Returns the validated contract, or `None` if it cannot be resolved.
-    fn get_validated_contract(&self, contract: Contract) -> Option<Contract>;
-    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails>;
+    async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract>;
+    async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails>;
 }
 
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl ContractBroker for Arc<Client> {
-    fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
-        self.get_contract_details(contract).map(|v| v.contract)
+    async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {
+        self.get_contract_details(contract)
+            .await
+            .map(|v| v.contract)
     }
 
-    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails> {
+    async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails> {
         let timeout_duration = Duration::from_secs(10);
         let symbol = contract.symbol.clone();
         let client = self.clone();
-        match timeout_panic(timeout_duration, move || {
-            client.contract_details(&contract).fetch()
-        }) {
-            Ok(validated_contracts) => {
-                if validated_contracts.len() == 0 {
-                    return None;
-                }
-                let contract = {
-                    let has_multiple_contract_matches = validated_contracts.len() > 1;
-                    let contract = validated_contracts.into_iter().take(1).next().unwrap();
-                    if has_multiple_contract_matches {
-                        tracing::warn!(
-                            "Got multiple contract definition when getting contract details for: {contract:?}"
-                        );
-                    }
-                    contract
-                };
-                return Some(contract);
+
+        tokio::select! {
+            _ = tokio::time::sleep(timeout_duration) => {
+                tracing::error!("Fetch for contract details timed out");
+                None
             }
-            Err(e) => {
-                tracing::error!(
-                    message=%format!(
-                        "Error occurred requesting contract details for {}: {}",
-                        symbol,
-                        e
-                    )
-                );
-                return None;
+            res = client.contract_details(&contract).fetch() => {
+                match res {
+                    Ok(validated_contracts) => {
+                        if validated_contracts.len() == 0 {
+                            return None;
+                        }
+                        let contract = {
+                            let has_multiple_contract_matches = validated_contracts.len() > 1;
+                            let contract = validated_contracts.into_iter().take(1).next().unwrap();
+                            if has_multiple_contract_matches {
+                                tracing::warn!(
+                                    "Got multiple contract definition when getting contract details for: {contract:?}"
+                                );
+                            }
+                            contract
+                        };
+                        Some(contract)
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            message=%format!(
+                                "Error occurred requesting contract details for {}: {}",
+                                symbol,
+                                e
+                            )
+                        );
+                        None
+                    }
+                }
             }
         }
+        // match timeout_panic(timeout_duration, move || {
+        //     client.contract_details(&contract).fetch()
+        // })
     }
 }
 
-impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sync> ContractBroker
-    for Consolidator<B, S>
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+    ContractBroker for Consolidator<B, S>
 {
     /// Same as [`Consolidator::validate_contract`] with a 10 s timeout.
-    fn get_validated_contract(&self, contract: Contract) -> Option<Contract> {
+    async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {
         #[cfg(feature = "backtest")]
         {
-            self.broker.get_validated_contract(contract)
+            self.broker.get_validated_contract(contract).await
         }
         #[cfg(not(feature = "backtest"))]
         {
-            self.get_contract_details(contract).map(|v| v.contract)
+            self.get_contract_details(contract)
+                .await
+                .map(|v| v.contract)
         }
     }
     /// Full contract details (not just the contract)
@@ -99,12 +118,13 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
     /// Panics if the IBKR request does not complete within `timeout_duration`;
     /// the helper used is `timeout_panic`, which is deliberate on this path so a
     /// hung gateway surfaces loudly rather than silently returning `None`.
-    fn get_contract_details(&self, contract: Contract) -> Option<ContractDetails> {
+    async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails> {
         Self::_get_contract_details(
             self.broker.clone(),
             Some(self.memoised_contract_details.clone()),
             contract,
         )
+        .await
     }
 }
 
@@ -120,20 +140,27 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
     ///
     /// Same as [`Consolidator::get_contract_details`].
     #[cfg(not(feature = "backtest"))]
-    pub fn validate_contract(&self, contract: Contract) -> Option<Contract> {
+    pub async fn validate_contract(&self, contract: &Contract) -> Option<Contract> {
         Self::_get_contract_details(
             self.broker.clone(),
             Some(self.memoised_contract_details.clone()),
             contract,
         )
+        .await
         .map(|v| v.contract)
     }
 
     /// Replay contracts are trusted as configured: the replay table already
     /// holds the canonical contract.
     #[cfg(feature = "backtest")]
-    pub fn validate_contract(&self, contract: Contract) -> Option<Contract> {
-        ContractBroker::get_validated_contract(self, contract)
+    pub async fn validate_contract(&self, contract: &Contract) -> Option<Contract> {
+        Self::_get_contract_details(
+            self.broker.clone(),
+            Some(self.memoised_contract_details.clone()),
+            contract,
+        )
+        .await
+        .map(|v| v.contract)
     }
 
     /// Shared contract-details resolution, memoised by `contract_id`.
@@ -141,10 +168,10 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
     /// Returns cached details for a non-zero `contract_id`; otherwise asks
     /// `client`, caches the first returned detail and returns it. `None` on an
     /// empty response or a logged broker error.
-    pub(crate) fn _get_contract_details<BK: ContractBroker>(
+    pub(crate) async fn _get_contract_details<BK: ContractBroker>(
         client: BK,
         memoised_contracts: Option<Arc<Cache<i32, ContractDetails>>>,
-        contract: Contract,
+        contract: &Contract,
     ) -> Option<ContractDetails> {
         if contract.contract_id != 0
             && memoised_contracts
@@ -157,7 +184,7 @@ impl<B: crate::broker::data_broker::DataBroker, S: ContractScheduler + Send + Sy
                 .map(|v| v.clone());
         }
 
-        match client.get_contract_details(contract) {
+        match client.get_contract_details(contract).await {
             Some(contract) => {
                 if let Some(contracts_mapper) = memoised_contracts {
                     contracts_mapper.insert(contract.contract.contract_id, contract.clone());

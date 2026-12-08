@@ -26,17 +26,19 @@ use crate::broker::{contract_broker::ContractBroker, price_source::PriceSource};
 ///     fn disconnect(&self) {}
 /// }
 /// ```
+#[async_trait::async_trait]
 pub trait DataBroker: PriceSource + ContractBroker + Clone {
     /// Releases broker resources when the consolidator is dropped.
     ///
     /// The default is a no-op, which is what fakes and replay brokers want.
-    fn disconnect(&self) {}
+    async fn disconnect(&self) {}
 }
 
+#[async_trait::async_trait]
 impl DataBroker for Arc<Client> {
-    fn disconnect(&self) {
+    async fn disconnect(&self) {
         if self.is_connected() {
-            (**self).disconnect();
+            (**self).disconnect().await;
         }
     }
 }

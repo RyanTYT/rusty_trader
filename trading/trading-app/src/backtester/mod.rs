@@ -188,7 +188,6 @@ pub fn run(
         client.clone(),
         MarketDataHandler::new(pool.clone()),
     ));
-    let engine = OrderEngine::new(pool.clone(), handle.clone());
     let details: Vec<StrategyDetails> = strategies
         .iter()
         .map(StrategyExecutor::get_strategy_details)
@@ -200,7 +199,13 @@ pub fn run(
         .iter_mut()
         .map(|strategy| (strategy.get_name(), strategy.fund_strategy()))
         .collect();
-    fund_strategies(handle, &client, &consolidator, &funds, pool.clone())
+    handle
+        .block_on(fund_strategies(
+            &client,
+            &consolidator,
+            &funds,
+            pool.clone(),
+        ))
         .map_err(|e| format!("funding: {e}"))?;
     let _ = client.drain_fills();
 
@@ -321,7 +326,7 @@ pub fn run(
     };
 
     while let Some(slot) = client.get_next_bars() {
-        for fill in client.drain_fills() {
+        for fill in handle.block_on(client.drain_fills()) {
             let Some(index) = details
                 .iter()
                 .position(|detail| detail.name == fill.strategy)
@@ -342,13 +347,14 @@ pub fn run(
             };
             for (strategy, detail) in strategies.iter_mut().zip(details.iter()) {
                 let outcome = strategy.on_bar_update(contract, bar, &consolidator, &pool)?;
-                engine.handle_bar_update_outcome(
+                handle.block_on(OrderEngine::handle_bar_update_outcome(
+                    pool.clone(),
                     &weak_client,
                     &weak_consolidator,
                     outcome,
                     detail,
                     &store,
-                );
+                ));
             }
         }
 
@@ -359,16 +365,17 @@ pub fn run(
                 &consolidator,
                 &pool,
             )?;
-            engine.handle_bar_update_outcome(
+            handle.block_on(OrderEngine::handle_bar_update_outcome(
+                pool.clone(),
                 &weak_client,
                 &weak_consolidator,
                 outcome,
                 detail,
                 &store,
-            );
+            ));
         }
 
-        for fill in client.drain_fills() {
+        for fill in handle.block_on(client.drain_fills()) {
             let Some(index) = details
                 .iter()
                 .position(|detail| detail.name == fill.strategy)
