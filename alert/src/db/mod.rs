@@ -50,6 +50,21 @@ pub async fn open(path: &str) -> Result<SqlitePool> {
     Ok(pool)
 }
 
+#[cfg(test)]
+pub(crate) async fn memory() -> SqlitePool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    for stmt in SCHEMA.split(';') {
+        if !stmt.trim().is_empty() {
+            sqlx::query(stmt).execute(&pool).await.unwrap();
+        }
+    }
+    pool
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

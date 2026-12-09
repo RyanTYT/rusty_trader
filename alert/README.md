@@ -24,7 +24,9 @@ One process, two sources of alerts and a handful of commands:
 | `TG_API_BASE` | Bot API root, for smoke tests against a mock | `https://api.telegram.org` |
 | `TRADING_API_URL` | trading app base URL for `/account` | `http://trading-bot:8000` |
 | `TRADING_CONTAINER` | container `/restart` recycles | `autotrader-trading-trading-bot-1` |
-| `DOCKER_SOCKET` | Docker API socket used by `/restart` | `/var/run/docker.sock` |
+| `DOCKER_SOCKET` | Docker API socket used by `/restart` and the container-epoch check | `/var/run/docker.sock` |
+| `ALERT_LOG_REPEAT_SECS` | an identical ERROR log older than this posts a new message instead of editing | `3600` |
+| `ALERT_EPOCH_CHECK_SECS` | how often the trading container identity is polled | `30` |
 | `RUST_LOG` | log filter | `info,alert=debug` |
 
 State lives in sqlite: `messages` (one row per fingerprint, editable Telegram

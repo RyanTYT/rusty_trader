@@ -46,6 +46,24 @@ async fn handle(state: &Shared, alert: Alert) -> Result<()> {
         return Ok(());
     }
 
+    // An identical ERROR log posts a new message when the previous one is old
+    // enough; the container-epoch wipe handles the recreate case.
+    if alert.firing && matches!(alert.source, Source::System) && alert.key.starts_with("sys:log:")
+    {
+        let stale = db::messages::retire_if_stale(
+            &state.db,
+            &alert.key,
+            now,
+            state.cfg.log_repeat_secs,
+        )
+        .await?;
+        if let Some(old) = stale {
+            if old != 0 {
+                let _ = state.tg.unpin(chat, old).await;
+            }
+        }
+    }
+
     match db::messages::bump(
         &state.db,
         &alert.key,

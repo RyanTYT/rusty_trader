@@ -77,6 +77,55 @@ pub async fn bump(
     }))
 }
 
+/// Forget a fingerprint whose last occurrence is older than `max_gap` seconds,
+/// so the next occurrence posts a new message instead of editing a stale one.
+///
+/// Returns the old message id (0 if none was attached), for the caller to
+/// unpin; the old message itself is left in the chat as history.
+pub async fn retire_if_stale(
+    pool: &SqlitePool,
+    fingerprint: &str,
+    now: i64,
+    max_gap: i64,
+) -> Result<Option<i64>> {
+    let existing: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT message_id, last_seen FROM messages
+          WHERE fingerprint = ? AND state = 'firing'",
+    )
+    .bind(fingerprint)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((message_id, last_seen)) = existing else {
+        return Ok(None);
+    };
+    if now - last_seen < max_gap {
+        return Ok(None);
+    }
+
+    sqlx::query("DELETE FROM messages WHERE fingerprint = ?")
+        .bind(fingerprint)
+        .execute(pool)
+        .await?;
+    Ok(Some(message_id))
+}
+
+/// Drop every log-alert fingerprint, returning the attached message ids so the
+/// caller can unpin them. Used when the trading container is recreated: what it
+/// logged before the recreate is no longer the same incident.
+pub async fn forget_logs(pool: &SqlitePool) -> Result<Vec<i64>> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT message_id FROM messages
+          WHERE fingerprint LIKE 'sys:log:%' AND message_id <> 0",
+    )
+    .fetch_all(pool)
+    .await?;
+    sqlx::query("DELETE FROM messages WHERE fingerprint LIKE 'sys:log:%'")
+        .execute(pool)
+        .await?;
+    Ok(ids)
+}
+
 pub async fn attach_message_id(
     pool: &SqlitePool,
     fingerprint: &str,
@@ -135,4 +184,47 @@ pub async fn firing_counts(pool: &SqlitePool) -> Result<(i64, i64)> {
         }
     }
     Ok((system, metric))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_long_gap_retires_the_fingerprint() {
+        let pool = crate::db::memory().await;
+        let key = "sys:log:svc:0123456789abcdef";
+        assert!(matches!(
+            bump(&pool, key, Source::System, "t", "b", 1_000).await.unwrap(),
+            Bump::New(_)
+        ));
+        attach_message_id(&pool, key, 7).await.unwrap();
+
+        assert!(retire_if_stale(&pool, key, 1_010, 3_600).await.unwrap().is_none());
+        assert_eq!(
+            retire_if_stale(&pool, key, 5_000, 3_600).await.unwrap(),
+            Some(7)
+        );
+        assert!(matches!(
+            bump(&pool, key, Source::System, "t", "b", 5_001).await.unwrap(),
+            Bump::New(row) if row.count == 1 && row.message_id == 0
+        ));
+    }
+
+    #[tokio::test]
+    async fn forgetting_logs_spares_metric_alerts() {
+        let pool = crate::db::memory().await;
+        bump(&pool, "sys:log:a:1", Source::System, "t", "b", 1).await.unwrap();
+        bump(&pool, "sys:log:b:2", Source::System, "t", "b", 1).await.unwrap();
+        bump(&pool, "metric:x:3", Source::Metric, "t", "b", 1).await.unwrap();
+        attach_message_id(&pool, "sys:log:a:1", 11).await.unwrap();
+
+        assert_eq!(forget_logs(&pool).await.unwrap(), vec![11]);
+
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 1);
+    }
 }
