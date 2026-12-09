@@ -31,6 +31,7 @@ use ibapi::orders::{Action, order_builder::market_order};
 use sqlx::PgPool;
 
 use crate::{
+    broker::contract_broker::ContractBroker,
     contract::build_contract_from_stock,
     database::{
         models::{AssetType, CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys},
@@ -144,7 +145,7 @@ pub async fn fund_strategies<R, B, S>(
     pool: PgPool,
 ) -> Result<FundingSummary, String>
 where
-    R: crate::execution::order_engine::LocalOrderBroker,
+    R: crate::execution::order_engine::LocalOrderBroker + ContractBroker,
     B: crate::broker::data_broker::SharedBroker + 'static,
     S: ContractScheduler + Send + Sync,
 {
@@ -270,7 +271,7 @@ where
     }
 
     // ── Deliver the hub's negative cash, then plan against what landed ──
-    let mut projected = flush_hub_debit(&pool, client, &rates).await?;
+    let mut projected = flush_hub_debit(&pool, client, &rates, consolidator.as_ref()).await?;
     let mut pending = 0usize;
 
     if available < -EPS {
@@ -494,9 +495,14 @@ where
             -1,
         );
         let normalised_buy_qty = order_ibkr.order().total_quantity;
-        OrderEngine::place_order_checked(pool.clone(), &Arc::downgrade(client), order_ibkr)
-            .await
-            .map_err(|e| format!("funding: FX {sell} -> {buy} rejected: {e}"))?;
+        OrderEngine::place_fx_order(
+            pool.clone(),
+            &Arc::downgrade(client),
+            order_ibkr,
+            consolidator.as_ref(),
+        )
+        .await
+        .map_err(|e| format!("funding: FX {sell} -> {buy} rejected: {e}"))?;
 
         if buy_qty * rates.get(buy).copied().unwrap_or(1.0) < 25_000.0 {
             tracing::warn!("funding: {sell} -> {buy} below IDEALPRO minimum, routed odd-lot");
@@ -505,8 +511,9 @@ where
         // The replay fills the conversion on submit, so there is nothing to wait for.
         #[cfg(not(feature = "backtest"))]
         {
+            let tolerance = (normalised_buy_qty * 0.005).max(1.0);
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
-            while hub_cash(&pool).await?.get(buy).copied().unwrap_or(0.0) + EPS
+            while hub_cash(&pool).await?.get(buy).copied().unwrap_or(0.0) + tolerance
                 < before + normalised_buy_qty
             {
                 if std::time::Instant::now() >= deadline {
@@ -660,13 +667,15 @@ where
 ///
 /// Returns the hub's balances as the DB has them now, for the allocation to
 /// plan against.
-async fn flush_hub_debit<R>(
+async fn flush_hub_debit<R, P>(
     pool: &PgPool,
     client: &Arc<R>,
     rates: &BTreeMap<String, f64>,
+    price_supplier: &P,
 ) -> Result<BTreeMap<String, f64>, String>
 where
-    R: crate::execution::order_engine::LocalOrderBroker,
+    R: crate::execution::order_engine::LocalOrderBroker + ContractBroker,
+    P: PriceSupplier,
 {
     let mut hub = hub_cash(pool).await?;
     'hub: loop {
@@ -712,12 +721,19 @@ where
         );
         let filled = order_ibkr.order().total_quantity;
         if filled <= EPS {
-            tracing::warn!("funding: skipping {debt} debt of {owed:.2}: order quantity floors to zero");
+            tracing::warn!(
+                "funding: skipping {debt} debt of {owed:.2}: order quantity floors to zero"
+            );
             break 'hub;
         }
-        OrderEngine::place_order_checked(pool.clone(), &Arc::downgrade(client), order_ibkr)
-            .await
-            .map_err(|e| format!("funding: hub {source} -> {debt} rejected: {e}"))?;
+        OrderEngine::place_fx_order(
+            pool.clone(),
+            &Arc::downgrade(client),
+            order_ibkr,
+            price_supplier,
+        )
+        .await
+        .map_err(|e| format!("funding: hub {source} -> {debt} rejected: {e}"))?;
 
         // Await the row, not a projection.
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
