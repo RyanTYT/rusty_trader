@@ -220,17 +220,35 @@ fn expected_tables(case: &Value) -> Vec<(&'static str, Value)> {
     let expect = &case["expect"];
     TABLES
         .iter()
-        .filter_map(|table| expect.get(table).map(|want| (*table, want.clone())))
+        .filter_map(|table| {
+            expect
+                .get(table)
+                .map(|want| (*table, sort_table(table, want.clone())))
+        })
         .collect()
 }
 
+/// The tables are read without an `ORDER BY`, so compare them in a fixed row
+/// order instead of the database's.
+fn sort_table(table: &str, rows: Value) -> Value {
+    let keys: &[&str] = match table {
+        "positions" => &["strategy", "stock", "currency"],
+        "open_orders" => &["strategy", "stock", "time"],
+        "transactions" => &["strategy", "stock", "time", "execution_id"],
+        other => panic!("unknown dump table `{other}`"),
+    };
+    let rows = rows.as_array().cloned().unwrap_or_default();
+    scenario::assert::sorted_rows(rows, keys)
+}
+
 async fn dump_table(pool: &PgPool, table: &str) -> Value {
-    match table {
+    let rows = match table {
         "positions" => read::current_positions(pool).await,
         "open_orders" => read::open_orders(pool).await,
         "transactions" => read::transactions(pool).await,
         other => panic!("unknown dump table `{other}`"),
-    }
+    };
+    sort_table(table, rows)
 }
 
 /// Waits (bounded) until every expected table matches exactly, so the
