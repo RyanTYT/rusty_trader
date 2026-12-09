@@ -13,7 +13,7 @@ use anyhow::Result;
 use crate::format::humanise::money;
 use crate::state::Shared;
 use crate::tg::rich::{table, Align};
-use crate::trading::{Cash, PositionRow, RowStatus, Snapshot};
+use crate::trading::{Cash, RowStatus, Snapshot};
 
 const TOP: usize = 5;
 
@@ -214,6 +214,7 @@ fn trim(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trading::PositionRow;
 
     const SNAPSHOT: &str = r#"{
         "broker": {

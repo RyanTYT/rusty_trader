@@ -34,6 +34,13 @@ async fn main() -> Result<()> {
 
     let cfg = config::Config::from_env()?;
 
+    if cfg.alert_token.is_none() {
+        tracing::warn!(
+            "ALERT_TOKEN is not set: the Alertmanager webhook accepts any caller. \
+             Set it here and use the same value in alertmanager.yml"
+        );
+    }
+
     if let Some(dir) = std::path::Path::new(&cfg.db_path).parent() {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("creating {}", dir.display()))?;

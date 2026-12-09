@@ -16,7 +16,7 @@ One process, two sources of alerts and a handful of commands:
 | --- | --- | --- |
 | `TG_BOT_TOKEN` | BotFather token (required) | — |
 | `TG_CHAT_ID` | the only chat the bot listens to (required) | — |
-| `ALERT_TOKEN` | shared secret in the webhook URL | none (no check) |
+| `ALERT_TOKEN` | shared secret in the webhook URL; compose also substitutes it into the Alertmanager template | none (no check, startup warning) |
 | `ALERT_BIND` | HTTP bind address | `0.0.0.0:8080` |
 | `ALERT_DB` | sqlite path | `data/alert.db` |
 | `PROM_URL` | Prometheus base URL | `http://prometheus:9090` |
