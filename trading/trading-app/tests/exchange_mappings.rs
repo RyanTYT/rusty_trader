@@ -3,9 +3,8 @@
 //! That directory contains exactly one file — `src/exchange_mappings/ISO10383_MIC.csv`,
 //! the ISO 10383 market-identifier reference table — and **no Rust module**: there is
 //! no `src/exchange_mappings.rs` and `src/lib.rs` does not declare one. The only
-//! consumer is `src/strategy/fractional_momentum old.rs:575` (note the space in the
-//! filename), which is not declared in `src/strategy/mod.rs` and therefore is not
-//! compiled. It does:
+//! consumer is a retired strategy source file that `src/strategy/mod.rs` does not
+//! declare and which is therefore not compiled. It does:
 //!
 //! ```text
 //! let data = include_str!("../exchange_mappings/ISO10383_MIC.csv");
@@ -340,14 +339,14 @@ fn shenzhen_mic_maps_to_an_empty_acronym() {
     assert_eq!(map.get("XSHE").map(String::as_str), Some(""));
 }
 
-/// KNOWN BUG (in the consumer's assumption, not in the ISO data): the dead
-/// `fractional_momentum old.rs` code names this map `mic_to_ib_pri` and feeds
-/// `record[7]` straight into `Contract::primary_exchange`. `ACRONYM` is the
-/// exchange's own acronym, not IBKR's primary-exchange code:
+/// KNOWN BUG (in the consumer's assumption, not in the ISO data): the retired
+/// strategy code names this map `mic_to_ib_pri` and feeds `record[7]` straight
+/// into `Contract::primary_exchange`. `ACRONYM` is the exchange's own acronym,
+/// not IBKR's primary-exchange code:
 ///
 ///   * `ARCX` is NYSE Arca → observed `"NYSE"`, IBKR primary exchange `"ARCA"`
-///     (cf. `src/strategy/blended5_fund/fund.rs:246` `ibkr_primary_exchange`
-///     returning `"ARCA"` for SPY, and `US_EXCHANGES` in
+///     (cf. the fund layer's `ibkr_primary_exchange` map returning `"ARCA"`
+///     for an NYSE Arca listing, and `US_EXCHANGES` in
 ///     `src/market_data/traits/current_price.rs:307`).
 ///
 /// The CSV is authoritative ISO 10383 reference data and must not be edited, so

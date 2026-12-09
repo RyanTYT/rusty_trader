@@ -99,7 +99,7 @@
 //! 4. [`database`] — schema types, the typed CRUD macros, and the
 //!    [`DbTxn`](crate::database::db::DbTxn) / [`DbDirect`](crate::database::db::DbDirect)
 //!    sessions everything writes through.
-//! 5. [`strategy`] — strategy definitions, intents/outcomes, the `blended5` fund.
+//! 5. [`strategy`] — strategy definitions, intents/outcomes, and the fund layer.
 //! 6. [`strategy_wrappers`] — gate/chain composition around a strategy.
 //! 7. `backtester` (feature `backtest`), `init_app` (live), `server` (reads) —
 //!    the three compositions of the same graph.
@@ -140,7 +140,7 @@
 //! - **Parked / backed-up orders** — orders stored in the redb-backed
 //!   [`OrderStore`](crate::execution::fx_backed_up_order::OrderStore) until
 //!   cash/FX conditions allow placement.
-//! - **Fund and sleeves** — the `blended5` fund runs four sleeves against one
+//! - **Fund and sleeves** — the fund layer runs several sleeves against one
 //!   capital pool. Its [`PoolState`](crate::strategy_wrappers::gates::impls::fund_gate::PoolState)
 //!   is **per run** (construction-time TLS + captured `Arc`), not process
 //!   global; the ledger lives in the run.
@@ -210,7 +210,7 @@ pub mod market_data;
 pub mod schedule;
 /// Read-only axum HTTP API (prices, FX, strategy values, health).
 pub mod server;
-/// Strategy definitions, intents/outcomes, and the `blended5` fund.
+/// Strategy definitions, intents/outcomes, and the fund layer.
 pub mod strategy;
 /// Gate/chain composition around strategies.
 pub mod strategy_wrappers;

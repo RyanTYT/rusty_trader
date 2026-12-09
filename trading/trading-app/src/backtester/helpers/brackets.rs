@@ -28,7 +28,7 @@ use crate::backtester::helpers::fill_model::{
 use crate::execution::order_engine::OrderIBKR;
 
 /// Globally-unique bracket id source. `parse_brackets`'s positional index is
-/// only unique WITHIN one `EmitOrders` batch (every vp_touch entry is a single
+/// only unique WITHIN one `EmitOrders` batch (every entry is a single
 /// bracket, so the index is always 0); entry↔exit coordination and OCA sibling
 /// cancellation key on `bracket_id`, so it must be unique across the WHOLE book
 /// or one symbol's entry fill arms another symbol's exits.
@@ -233,7 +233,7 @@ pub fn build_resting_orders(
                 OrderType::Stop => {
                     let stop = child.order().aux_price.unwrap_or(0.0);
                     let model: Box<dyn FillModel> = match child.order().limit_price {
-                        // STP with a limit = stop-limit (vp_touch).
+                        // STP with a limit = stop-limit.
                         Some(limit) if limit > 0.0 => Box::new(StopLimitFillModel {
                             stop,
                             limit,

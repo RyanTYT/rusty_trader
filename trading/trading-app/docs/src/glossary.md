@@ -7,7 +7,7 @@ comment mentions a domain term, prefer the meaning here.
 
 - **Strategy** — code that consumes bars and produces a `BarUpdateOutcome`.
   A strategy owns one or more *sleeves* of capital.
-- **Sleeve** — one independently gated sub-strategy of the `blended5` fund.
+- **Sleeve** — one independently gated sub-strategy of the fund.
   Four sleeves share one `PoolState` and one ledger.
 - **Intent / outcome** — the strategy's decision for a bar:
   `EmitOrders { place_orders, cancel_orders }`, `PendingDbQuery(asset_types)`,
@@ -32,7 +32,7 @@ comment mentions a domain term, prefer the meaning here.
   (negative quantity) by the current sign rule.
 - **Asset type** — `Stock`, `Option`, `ForexPair`, `CASH` or `Unknown`.
   `CASH` is a position pseudo-type, not an IBKR security type.
-- **Fund / pool** — the `blended5` capital pool. Its per-run state is
+- **Fund / pool** — the shared capital pool. Its per-run state is
   `PoolState`; its per-sleeve share is `e_i`.
 - **Ledger** — the fund's book of sleeve equity and subscription cash; armed at
   warm-up and reconciled on each slot/day.

@@ -66,8 +66,8 @@ macro_rules! strategy_gate_enum {
             /// yield None; concrete gate structs downcast iff `T` is their
             /// type. First match wins: callers assume at most one instance
             /// per type per chain (true by construction — FundGate /
-            /// OrderGate / Shares are each inserted exactly once in
-            /// blended5 `build()`).
+            /// OrderGate / Shares are each inserted exactly once when
+            /// a sleeve's chain is built).
             pub fn find_gate_mut<T: std::any::Any>(&mut self) -> Option<&mut T> {
                 match self {
                     GateEnum::Chain(h, t) => match h.find_gate_mut::<T>() {

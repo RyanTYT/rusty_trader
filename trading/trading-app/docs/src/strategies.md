@@ -100,7 +100,7 @@ contract. A slow strategy delays only its own bars.
 - `FundGate` participates in the shared fund pool and applies per-sleeve scaling.
 
 The wrapper layer performs no I/O, which is why it can be tested without a
-database. The private `blended5` fund is four `SleeveExecutor`s sharing one fund
+database. A private fund is several `SleeveExecutor`s sharing one fund
 ledger; see [Funding and FX](funding.md).
 
 ## Drawbacks

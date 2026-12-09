@@ -2,8 +2,8 @@
 //!
 //! There is NO separate `NaiveSource` adapter: a concrete strategy implements
 //! this trait directly and it is used AS the chain head (the [`GateEnum`](crate::strategy_wrappers::gate) head
-//! variant holds `dyn BasicStrategy`). `blended5_fund/strategies/*` implement
-//! it; `blended5_fund/enhancements/*` wrap them in gate chains.
+//! variant holds `dyn BasicStrategy`). Concrete strategies implement
+//! it; their enhancements wrap them in gate chains.
 //!
 //! Push-model context: the chain does not pull from the strategy — the fund
 //! builds one [`ClockCtx`] per flush (date, decision mso, scale computed

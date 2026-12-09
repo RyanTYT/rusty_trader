@@ -497,7 +497,7 @@ pub fn fill_model_for_order(order: &Order, slippage_bps: f64) -> Box<dyn FillMod
         ibapi::orders::OrderType::Stop => {
             let stop = order.aux_price.unwrap_or(0.0);
             match order.limit_price.filter(|&p| p > 0.0) {
-                // STP with a limit price = stop-limit (vp_touch).
+                // STP with a limit price = stop-limit.
                 Some(limit) => Box::new(StopLimitFillModel {
                     stop,
                     limit,
