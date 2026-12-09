@@ -16,6 +16,9 @@ services:
   db:
     image: timescale/timescaledb:latest-pg17
     restart: always
+    # CPU reservation (six-vCPU prod VM): db on 0, trading-bot on 1-4 and the
+    # monitoring stack on 5. Keep this in step with the VM size.
+    cpuset: "0"
     volumes:
       - pgdata:/var/lib/postgresql/data
     environment:
@@ -34,6 +37,10 @@ services:
     image: rusty_trader/trading-bot:${IMAGE_TAG:-latest}
     restart: always
     platform: linux/amd64
+    # Four cores: main+order-update-stream on 1, producer and the grouped db
+    # consumer on 2 (they collapse first), every strategy thread on 3, HTTP
+    # server on 4. The boot log warns about the sharing.
+    cpuset: "1-4"
     volumes:
       - ${IBC_CONFIG_PATH:-../infra/ib-gateway/IBCMacos-3.20.0/config.ini}:/IBCLinux-3.21.2/config.ini:ro
       - orders-data:/data/orders
@@ -74,6 +81,8 @@ services:
   hotpath-console:
     image: rusty_trader/hotpath-console:${IMAGE_TAG:-latest}
     profiles: ["console"]
+    # It is a monitoring view; keep it off the trading cores.
+    cpuset: "5"
     network_mode: "service:trading-bot"
     stdin_open: true
     tty: true

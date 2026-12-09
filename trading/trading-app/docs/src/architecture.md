@@ -191,6 +191,12 @@ Details, including warm-up, fill models, funding and output, are in
   strategy does; `log_plan` warns with the exact shares, and `pin_strategy`
   warns when two strategies land on one core. Non-Linux builds leave every
   thread unpinned.
+
+  The compose stacks hand the process a cpuset rather than the whole VM, so
+  the table's logical slots map onto those ids: `db` is pinned to core 0,
+  `trading-bot` to `1-4` and the monitoring stack to 5, which makes
+  main=1, producer=db consumer=2, strategies=3 and HTTP=4. Host-level
+  pinning is the outer layer; this mapping is the inner one.
 - The database pool is the only shared mutable resource across tasks; DB
   sessions are short-lived and never held across IBKR calls.
 - `PoolState` is shared by the four sleeves of one run (single-thread class);

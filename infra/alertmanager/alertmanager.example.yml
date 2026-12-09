@@ -15,11 +15,14 @@ route:
 receivers:
   - name: 'bot'
     webhook_configs:
-      # The token must match ALERT_TOKEN in .env (defaults to "dev").
-      - url: 'http://alert:8080/alert?token=dev'
+      # __ALERT_TOKEN__ is substituted at container start with $ALERT_TOKEN
+      # (defaults to "dev") — see the entrypoint in compose/monitoring.yml.
+      # Alertmanager itself cannot read environment variables.
+      - url: 'http://alert:8080/alert?token=__ALERT_TOKEN__'
         send_resolved: true
 
 # To customise, copy this file to infra/alertmanager/alertmanager.yml
 # (gitignored) and set ALERTMANAGER_CONFIG in .env or pass --alertmanager to
-# deploy.sh. Alertmanager does not expand environment variables, so put the
-# real token in the copied file.
+# deploy.sh. Keep __ALERT_TOKEN__ wherever the real token belongs; it is
+# rendered when the container starts. Use a hex token so the substitution
+# needs no URL escaping.
