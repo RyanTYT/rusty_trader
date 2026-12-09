@@ -41,7 +41,7 @@ pub trait ContractBroker {
 
 #[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
 #[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
-impl ContractBroker for Arc<Client> {
+impl ContractBroker for Client {
     async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {
         self.get_contract_details(contract)
             .await
@@ -51,14 +51,13 @@ impl ContractBroker for Arc<Client> {
     async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails> {
         let timeout_duration = Duration::from_secs(10);
         let symbol = contract.symbol.clone();
-        let client = self.clone();
 
         tokio::select! {
             _ = tokio::time::sleep(timeout_duration) => {
                 tracing::error!("Fetch for contract details timed out");
                 None
             }
-            res = client.contract_details(&contract).fetch() => {
+            res = self.contract_details(&contract).fetch() => {
                 match res {
                     Ok(validated_contracts) => {
                         if validated_contracts.len() == 0 {
@@ -97,8 +96,19 @@ impl ContractBroker for Arc<Client> {
 
 #[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
 #[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
-    ContractBroker for Consolidator<B, S>
+impl ContractBroker for Arc<Client> {
+    async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {
+        (*self).get_validated_contract(contract).await
+    }
+    async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails> {
+        (*self).get_contract_details(contract).await
+    }
+}
+
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
+impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync> ContractBroker
+    for Consolidator<B, S>
 {
     /// Same as [`Consolidator::validate_contract`] with a 10 s timeout.
     async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {

@@ -57,6 +57,7 @@
 //! );
 //! ```
 
+use crate::broker::contract_broker::ContractBroker;
 // Issues: Line 619
 // - NEED to update place_order to function properly and efficiently
 // await for order updates
@@ -117,14 +118,14 @@ use crate::{
 /// }
 /// ```
 #[cfg(not(feature = "backtest"))]
-pub trait LocalOrderBroker: OrderRouter + Send + Sync + 'static {}
+pub trait LocalOrderBroker: OrderRouter + ContractBroker + Send + Sync + 'static {}
 #[cfg(not(feature = "backtest"))]
-impl<T: OrderRouter + Send + Sync + 'static> LocalOrderBroker for T {}
+impl<T: OrderRouter + ContractBroker + Send + Sync + 'static> LocalOrderBroker for T {}
 
 #[cfg(feature = "backtest")]
-pub trait LocalOrderBroker: OrderRouter {}
+pub trait LocalOrderBroker: OrderRouter + ContractBroker {}
 #[cfg(feature = "backtest")]
-impl<T: OrderRouter> LocalOrderBroker for T {}
+impl<T: OrderRouter + ContractBroker> LocalOrderBroker for T {}
 
 /// Execution-layer façade for order placement and reconciliation.
 ///
@@ -259,9 +260,13 @@ impl OrderEngine {
     ///
     /// Panics if the client weak reference is already dead.
     #[cfg_attr(feature = "backtest", allow(unused_variables))]
-    pub async fn place_order<T>(pool: PgPool, weak_client: &Weak<T>, order_ibkr: OrderIBKR) -> i32
+    pub async fn place_order<T>(
+        pool: PgPool,
+        weak_client: &Weak<T>,
+        mut order_ibkr: OrderIBKR,
+    ) -> i32
     where
-        T: OrderRouter,
+        T: OrderRouter + ContractBroker,
     {
         let client = {
             let client_opt = weak_client.upgrade();
@@ -271,6 +276,41 @@ impl OrderEngine {
             }
             client_opt.unwrap()
         };
+        if order_ibkr.contract.security_type == Some(ibapi::contracts::SecurityType::ForexPair) {
+            match client.get_validated_contract(&order_ibkr.contract).await {
+                Some(contract) => order_ibkr.contract = contract,
+                None => {
+                    let currency = order_ibkr.contract.symbol;
+                    order_ibkr.contract.symbol = order_ibkr.contract.currency.to_string().into();
+                    order_ibkr.contract.currency = currency.to_string().into();
+                    order_ibkr.order.action = match order_ibkr.order.action {
+                        Action::Buy => Action::Sell,
+                        Action::Sell => Action::Buy,
+                        _ => {
+                            tracing::error!(
+                                "Failed to convert instituional account-level order types"
+                            );
+                            return -1;
+                        }
+                    };
+                    if order_ibkr.order.order_type == Some(ibapi::orders::OrderType::Limit) {
+                        tracing::error!("Limit order on order_ibkr and wrong FX contract!");
+                        return -1;
+                    }
+                    match client.get_validated_contract(&order_ibkr.contract).await {
+                        Some(contract) => order_ibkr.contract = contract,
+                        None => {
+                            tracing::error!(
+                                "Failed to get a valid ForexPair contract for: FX:{}/{}",
+                                order_ibkr.contract.symbol,
+                                order_ibkr.contract.currency
+                            );
+                            return -1;
+                        }
+                    }
+                }
+            }
+        }
         let strategy_name = order_ibkr.order.order_ref.clone();
         #[allow(unused_variables)]
         let total_label = StrategyEnum::metric_label(&strategy_name, "order_submit_total");
@@ -330,10 +370,10 @@ impl OrderEngine {
     pub async fn place_order_checked<T>(
         pool: PgPool,
         weak_client: &Weak<T>,
-        order_ibkr: OrderIBKR,
+        mut order_ibkr: OrderIBKR,
     ) -> Result<i32, String>
     where
-        T: OrderRouter,
+        T: OrderRouter + ContractBroker,
     {
         let client = {
             let client_opt = weak_client.upgrade();
@@ -343,6 +383,44 @@ impl OrderEngine {
             }
             client_opt.unwrap()
         };
+        if order_ibkr.contract.security_type == Some(ibapi::contracts::SecurityType::ForexPair) {
+            match client.get_validated_contract(&order_ibkr.contract).await {
+                Some(contract) => order_ibkr.contract = contract,
+                None => {
+                    let currency = order_ibkr.contract.symbol;
+                    order_ibkr.contract.symbol = order_ibkr.contract.currency.to_string().into();
+                    order_ibkr.contract.currency = currency.to_string().into();
+                    order_ibkr.order.action = match order_ibkr.order.action {
+                        Action::Buy => Action::Sell,
+                        Action::Sell => Action::Buy,
+                        _ => {
+                            tracing::error!(
+                                "Failed to convert instituional account-level order types"
+                            );
+                            return Err("Failed to convert instituional account-level order types");
+                        }
+                    };
+                    if order_ibkr.order.order_type == Some(ibapi::orders::OrderType::Limit) {
+                        tracing::error!("Limit order on order_ibkr and wrong FX contract!");
+                        return Err("Limit order on order_ibkr and wrong FX contract!");
+                    }
+                    match client.get_validated_contract(&order_ibkr.contract).await {
+                        Some(contract) => order_ibkr.contract = contract,
+                        None => {
+                            tracing::error!(
+                                "Failed to get a valid ForexPair contract for: FX:{}/{}",
+                                order_ibkr.contract.symbol,
+                                order_ibkr.contract.currency
+                            );
+                            return Err(format!(
+                                "Failed to get a valid ForexPair contract for: FX:{}/{}",
+                                order_ibkr.contract.symbol, order_ibkr.contract.currency
+                            ));
+                        }
+                    }
+                }
+            }
+        }
 
         let strategy_name = order_ibkr.order.order_ref.clone();
         #[allow(unused_variables)]
@@ -391,7 +469,7 @@ impl OrderEngine {
     /// A failure of the head (`idx == 0`, id `-1`) aborts the rest of the batch;
     /// failures of later legs are logged and the batch continues. The caller
     /// owns `transmit` on every order.
-    pub async fn place_orders<T: OrderRouter>(
+    pub async fn place_orders<T: OrderRouter + ContractBroker>(
         pool: PgPool,
         weak_client: &Weak<T>,
         orders: impl IntoIterator<Item = OrderIBKR>,

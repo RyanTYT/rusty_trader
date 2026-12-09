@@ -18,3 +18,15 @@ impl ContractBroker for Arc<BacktestClient> {
         None
     }
 }
+
+#[async_trait::async_trait(?Send)]
+impl ContractBroker for BacktestClient {
+    async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {
+        Some(contract.clone())
+    }
+
+    async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails> {
+        let _ = contract;
+        None
+    }
+}
