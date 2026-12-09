@@ -525,7 +525,6 @@ impl SyncOps for SyncerEngine {
             self.account.to_string(),
             &fx_map,
             &mut errors,
-            &default_strategy.clone().unwrap_or("unknown".to_string()),
             &self.pool,
         )
         .await;
@@ -566,7 +565,6 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
     account: String,
     fx_map: &HashMap<String, f64>,
     errors: &mut Vec<String>,
-    default_strategy: &str,
     pool: &PgPool,
 ) where
     MarketBroker: PriceSupplier,
@@ -665,7 +663,7 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
             "FX sync: forcing CASH row to the broker balance"
         );
         let pk = CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
-            strategy: default_strategy.to_string(),
+            strategy: crate::helpers::allocator::UNALLOCATED.to_string(),
             stock: format!("CASH:{currency}"),
             primary_exchange: "".to_string(),
             currency: "SGD".to_string(),
