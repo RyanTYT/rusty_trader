@@ -28,17 +28,6 @@ groups:
           summary: "A strategy or producer spin loop has stopped firing — the thread is dead/stalled"
           description: "Spin loops fire every BAR_INTERVAL while alive. Zero calls over 2m = thread not running. Check for a panic in the logs or an OS-thread crash."
 
-      # TIER 5c — bars being dropped = blind trading.
-      - alert: BarsMissedBlindTrading
-        expr: max(hotpath_gauge{key=~"bar_missed_.*"}) > 0
-        for: 1m
-        labels:
-          severity: page
-          tier: "5"
-        annotations:
-          summary: "At least one contract missed bars from IBKR — trading blind to that contract"
-          description: "Check bar_sub_errors_* for subscription failures and the IBKR connection health."
-
       # TIER 5a — spmc-ring full (consumer can't keep up). Sustained push
       # retries = the leading overload indicator.
       - alert: BarPushRetriesSustained

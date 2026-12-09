@@ -1,0 +1,10 @@
+# Dev build overlay for the monitoring stack: builds the alert bot.
+#
+#   docker compose --env-file .env -f compose/monitoring.yml -f compose/monitoring.build.yml build
+name: autotrader-monitoring
+
+services:
+  alert:
+    build:
+      context: ../alert
+      dockerfile: Dockerfile
