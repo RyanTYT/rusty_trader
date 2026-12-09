@@ -353,7 +353,11 @@ impl CurrentPositionsPrimaryKeys {
                 Self::Stock(CurrentStockPositionsPrimaryKeys {
                     stock: stock,
                     primary_exchange: contract.primary_exchange.to_string(),
-                    currency: contract.currency.to_string(),
+                    currency: if strategy_details.is_fx_strategy {
+                        contract.currency.to_string()
+                    } else { 
+                        "SGD".to_string()
+                    },
                     strategy: strategy_details.name.clone(),
                 })
             }
