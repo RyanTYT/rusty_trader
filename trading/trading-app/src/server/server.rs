@@ -42,7 +42,7 @@ use axum::{
 use chrono::Utc;
 use futures::StreamExt;
 use ibapi::accounts::{AccountId, PositionUpdateMulti};
-use ibapi::prelude::{AccountUpdate, Contract, Symbol};
+use ibapi::prelude::{AccountUpdate, Contract, SecurityType, Symbol};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
@@ -413,6 +413,9 @@ struct AccountSnapshot {
     total_sgd: f64,
     reconcile: Reconciliation,
     open_orders: i64,
+    /// Newest `last_updated` among the rows the book half of the snapshot was
+    /// read from. The sync only runs at boot, so the age is part of the answer.
+    book_updated_at: Option<String>,
     updated_at: String,
 }
 
@@ -465,7 +468,11 @@ struct BookRow {
     quantity: f64,
 }
 
-fn reconcile(broker: Option<&BrokerSnapshot>, book: &[BookRow]) -> Reconciliation {
+fn reconcile(
+    broker: Option<&BrokerSnapshot>,
+    book: &[BookRow],
+    book_cash: Vec<CashRow>,
+) -> Reconciliation {
     use std::collections::BTreeMap;
 
     let mut rows: BTreeMap<(String, String), PositionRow> = BTreeMap::new();
@@ -549,17 +556,7 @@ fn reconcile(broker: Option<&BrokerSnapshot>, book: &[BookRow]) -> Reconciliatio
             .then_with(|| a.symbol.cmp(&b.symbol))
     });
 
-    let mut book_cash: Vec<CashRow> = book
-        .iter()
-        .filter_map(|row| {
-            row.symbol
-                .strip_prefix("CASH:")
-                .map(|currency| CashRow {
-                    currency: currency.to_string(),
-                    quantity: row.quantity,
-                })
-        })
-        .collect();
+    let mut book_cash = book_cash;
     book_cash.sort_by(|a, b| a.currency.cmp(&b.currency));
 
     Reconciliation {
@@ -577,6 +574,15 @@ struct BrokerSnapshot {
     account: String,
     net_liquidation: Option<f64>,
     total_cash: Option<f64>,
+    /// The account's base currency (SGD for this deployment).
+    base_currency: String,
+    /// Cash held *in* the base currency. The broker reports summaries (and
+    /// occasionally the base balance itself) under the `BASE` pseudo-currency,
+    /// which is a converted total, not a balance; this is the real one.
+    base_cash: Option<f64>,
+    /// True when no per-currency row for `base_currency` arrived and
+    /// `base_cash` was backed out of `total_cash` instead.
+    base_cash_derived: bool,
     cash: Vec<CashRow>,
     positions: Vec<BrokerPosition>,
     fetched_at: String,
@@ -598,12 +604,68 @@ struct BrokerPosition {
 struct CashRow {
     currency: String,
     quantity: f64,
+    /// `quantity × rate(CCY→SGD)` at the same contract the FX syncer prices
+    /// `CASH:*` rows with. `None` when IBKR has no direct pair.
+    sgd: Option<f64>,
 }
+
+/// The account's base currency. Summaries arrive under `BASE`; balances arrive
+/// per currency.
+const BASE_CURRENCY: &str = "SGD";
 
 #[derive(Serialize)]
 struct StrategyEquity {
     name: String,
     sgd: Option<f64>,
+}
+
+/// Prices one unit of `currency` in SGD.
+///
+/// This is deliberately the same contract the FX syncer uses to value
+/// `CASH:*` rows, so the broker's cash list and the book cannot disagree about
+/// what a currency is worth.
+async fn rate_to_sgd(consolidator: &Arc<Consolidator>, currency: &str) -> Option<f64> {
+    if currency.eq_ignore_ascii_case(BASE_CURRENCY) {
+        return Some(1.0);
+    }
+    consolidator
+        .get_current_price(
+            Contract {
+                symbol: currency.into(),
+                security_type: Some(SecurityType::ForexPair),
+                exchange: "IDEALPRO".into(),
+                currency: BASE_CURRENCY.into(),
+                ..Default::default()
+            },
+            false,
+            &[],
+        )
+        .await
+        .ok()
+}
+
+/// The book's cash rows, before valuation.
+fn cash_rows_from_book(book: &[BookRow]) -> Vec<CashRow> {
+    book.iter()
+        .filter_map(|row| {
+            row.symbol
+                .strip_prefix("CASH:")
+                .map(|currency| CashRow {
+                    currency: currency.to_string(),
+                    quantity: row.quantity,
+                    sgd: None,
+                })
+        })
+        .collect()
+}
+
+/// Fills `sgd` on cash rows using the same FX contract as the broker snapshot.
+async fn value_cash(consolidator: &Arc<Consolidator>, rows: &mut [CashRow]) {
+    for row in rows {
+        row.sgd = rate_to_sgd(consolidator, &row.currency)
+            .await
+            .map(|rate| row.quantity * rate);
+    }
 }
 
 /// Reads the broker's own view: ledger values plus the working-position book.
@@ -633,17 +695,23 @@ async fn broker_snapshot(
                 Ok(AccountUpdate::AccountValue(value)) => {
                     // 10.4x+ tags ledger values as `$LEDGER-…`; older gateways do not.
                     let key = value.key.strip_prefix("$LEDGER-").unwrap_or(&value.key);
-                    let currency = if value.currency == "BASE" {
-                        "SGD".to_string()
-                    } else {
-                        value.currency.clone()
-                    };
+                    // `BASE` is the account's summary pseudo-currency: its
+                    // `CashBalance` is the total converted into the base
+                    // currency, not a balance in it. Mapping it to SGD would
+                    // invent a balance the account does not hold.
+                    if value.currency == "BASE" {
+                        continue;
+                    }
                     match key {
                         "NetLiquidation" => net_liquidation = value.value.parse().ok(),
                         "TotalCashValue" => total_cash = value.value.parse().ok(),
                         "CashBalance" => {
                             if let Ok(quantity) = value.value.parse::<f64>() {
-                                cash.push(CashRow { currency, quantity });
+                                cash.push(CashRow {
+                                    currency: value.currency.clone(),
+                                    quantity,
+                                    sgd: None,
+                                });
                             }
                         }
                         _ => {}
@@ -659,6 +727,34 @@ async fn broker_snapshot(
     tokio::time::timeout(Duration::from_secs(5), values)
         .await
         .map_err(|_| "account updates: timed out".to_string())??;
+
+    for row in &mut cash {
+        row.sgd = rate_to_sgd(consolidator, &row.currency)
+            .await
+            .map(|rate| row.quantity * rate);
+    }
+
+    // The broker does not always send a `CashBalance` row for the base
+    // currency; when it does not, back it out of the totals (`total` is in
+    // base currency, so only the other balances need converting). If a rate is
+    // missing the number stays unknown rather than wrong.
+    let base_cash = match cash
+        .iter()
+        .find(|row| row.currency.eq_ignore_ascii_case(BASE_CURRENCY))
+    {
+        Some(row) => Some(row.quantity),
+        None => total_cash.and_then(|total| {
+            let others: Option<f64> = cash
+                .iter()
+                .filter(|row| !row.currency.eq_ignore_ascii_case(BASE_CURRENCY))
+                .map(|row| row.sgd)
+                .sum();
+            others.map(|others| total - others)
+        }),
+    };
+    let base_cash_derived = !cash
+        .iter()
+        .any(|row| row.currency.eq_ignore_ascii_case(BASE_CURRENCY));
 
     let mut positions = Vec::new();
     let book = async {
@@ -712,6 +808,9 @@ async fn broker_snapshot(
         account: account.to_string(),
         net_liquidation,
         total_cash,
+        base_currency: BASE_CURRENCY.to_string(),
+        base_cash,
+        base_cash_derived,
         cash,
         positions,
         fetched_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -789,7 +888,17 @@ async fn get_account(
         quantity,
     })
     .collect();
-    let reconcile = reconcile(broker.as_ref(), &book);
+    let mut book_cash = cash_rows_from_book(&book);
+    value_cash(&consolidator, &mut book_cash).await;
+    let reconcile = reconcile(broker.as_ref(), &book, book_cash);
+
+    let book_updated_at: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT max(last_updated) FROM trading.current_stock_positions",
+    )
+    .fetch_one(&pool)
+    .await
+    .ok()
+    .flatten();
 
     let open_orders: i64 = sqlx::query_scalar("SELECT count(*) FROM trading.open_stock_orders")
         .fetch_one(&pool)
@@ -804,6 +913,8 @@ async fn get_account(
         total_sgd,
         reconcile,
         open_orders,
+        book_updated_at: book_updated_at
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
         updated_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     }))
 }
@@ -961,6 +1072,9 @@ mod reconcile_tests {
             account: "TEST".into(),
             net_liquidation: Some(1000.0),
             total_cash: Some(500.0),
+            base_currency: BASE_CURRENCY.to_string(),
+            base_cash: Some(500.0),
+            base_cash_derived: false,
             cash: Vec::new(),
             positions,
             fetched_at: "now".into(),
@@ -990,7 +1104,7 @@ mod reconcile_tests {
     fn matching_rows_are_ok() {
         let b = broker(vec![position("AAPL", "USD", 10.0, Some(1300.0))]);
         let book = vec![book_row("AAPL", "USD", 10.0)];
-        let r = reconcile(Some(&b), &book);
+        let r = reconcile(Some(&b), &book, Vec::new());
         assert_eq!(r.rows.len(), 1);
         assert_eq!(r.rows[0].status, RowStatus::Ok);
         assert_eq!(r.mismatches, 0);
@@ -1001,7 +1115,7 @@ mod reconcile_tests {
     fn quantity_difference_is_a_mismatch_with_sgd_delta() {
         let b = broker(vec![position("AAPL", "USD", 10.0, Some(1300.0))]);
         let book = vec![book_row("AAPL", "USD", 7.0)];
-        let r = reconcile(Some(&b), &book);
+        let r = reconcile(Some(&b), &book, Vec::new());
         assert_eq!(r.rows[0].status, RowStatus::Mismatch);
         assert_eq!(r.rows[0].delta, 3.0);
         assert_eq!(r.mismatches, 1);
@@ -1013,7 +1127,7 @@ mod reconcile_tests {
     fn one_sided_rows_are_flagged() {
         let b = broker(vec![position("MSFT", "USD", 5.0, Some(200.0))]);
         let book = vec![book_row("TSLA", "USD", 2.0)];
-        let r = reconcile(Some(&b), &book);
+        let r = reconcile(Some(&b), &book, Vec::new());
         assert_eq!(r.broker_only, 1);
         assert_eq!(r.book_only, 1);
         assert_eq!(r.mismatches, 0);
@@ -1023,7 +1137,7 @@ mod reconcile_tests {
     fn currency_is_part_of_the_key() {
         let b = broker(vec![position("AAPL", "USD", 1.0, Some(1.0))]);
         let book = vec![book_row("AAPL", "SGD", 1.0)];
-        let r = reconcile(Some(&b), &book);
+        let r = reconcile(Some(&b), &book, Vec::new());
         assert_eq!(r.broker_only, 1);
         assert_eq!(r.book_only, 1);
     }
@@ -1032,7 +1146,7 @@ mod reconcile_tests {
     fn cash_rows_are_split_from_positions() {
         let b = broker(vec![position("AAPL", "USD", 1.0, Some(1.0))]);
         let book = vec![book_row("CASH:SGD", "SGD", 250.0), book_row("AAPL", "USD", 1.0)];
-        let r = reconcile(Some(&b), &book);
+        let r = reconcile(Some(&b), &book, cash_rows_from_book(&book));
         assert_eq!(r.rows.len(), 1);
         assert_eq!(r.book_cash.len(), 1);
         assert_eq!(r.book_cash[0].currency, "SGD");
