@@ -265,7 +265,7 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
         let contract_scheduler = self.contract_scheduler.clone();
         #[cfg(not(feature = "backtest"))]
         let thread_handle = std::thread::Builder::new()
-            .name(format!("{}_strat", strategy.get_name()))
+            .name(crate::helpers::thread_name::strategy_thread(&strategy.get_name()))
             .spawn(move || {
                 use chrono::TimeDelta;
 
