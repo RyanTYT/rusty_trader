@@ -2,10 +2,10 @@
 //!
 //! The kernel stores a thread's `comm` in 16 bytes including the NUL, so
 //! `pthread_setname_np` — and therefore every `/proc/self/task/<tid>/comm`
-//! reader, hotpath included — sees at most **15 bytes**. `blended5_connors_strat`
-//! therefore arrives as `blended5_connor`: the suffix is gone and the four
-//! blended5 sleeves all collapse to the same 15 bytes, so a name-derived
-//! liveness check cannot strip a suffix or match a `*_strat` pattern.
+//! reader, hotpath included — sees at most **15 bytes**. A 24-byte strategy
+//! name therefore arrives truncated at 15: the `_strat` suffix is gone, and
+//! two strategies sharing a 15-byte prefix collapse onto one name, so a
+//! name-derived liveness check cannot strip a suffix or match `*_strat`.
 //!
 //! Strategy threads are named through [`strategy_thread`] instead: short names
 //! keep the readable `_strat` suffix; longer ones become
@@ -47,6 +47,7 @@ pub fn strategy_thread(strategy: &str) -> String {
     format!("{prefix}~{:05x}", fnv1a(strategy.as_bytes()) & 0x000f_ffff)
 }
 
+// sync:private:start name-vectors
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,3 +78,4 @@ mod tests {
         assert_eq!(strategy_thread("blended5_connors"), "blended5~da8e3");
     }
 }
+// sync:private:end name-vectors
