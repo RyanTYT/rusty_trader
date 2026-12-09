@@ -40,12 +40,16 @@ flowchart LR
 - `server` is a read-only axum API over prices, FX, strategy values and health:
   `GET /contracts/stock`, `/strategy/capital`, `/exchange_rate`,
   `/contract/price`, `/account` (the Telegram bot's view: a live broker half —
-  account id, net liquidation, total cash, cash per currency, IBKR positions
+  account id, net liquidation, total cash, the base-currency `base_cash`
+  balance (`base_cash_derived` when backed out of the totals, because IBKR's
+  `BASE` pseudo-currency `CashBalance` is a converted total and is never
+  treated as a balance), cash per currency valued in SGD, IBKR positions
   valued in SGD — then our own per-strategy SGD equity and hub cash, a
   `reconcile` block that merges both position books row by row on symbol +
   currency (`ok` / `mismatch` / `broker_only` / `book_only`, Σ|Δ| in SGD, IBKR
-  `avg_cost` kept raw), and the working-order count; a failed broker read
-  returns `broker: null` with `broker_error` instead of failing the request)
+  `avg_cost` kept raw), the working-order count and `book_updated_at` (the sync
+  runs once at boot); a failed broker read returns `broker: null` with
+  `broker_error` instead of failing the request)
   and `/check-health`.
 
 ## Layers
