@@ -109,7 +109,8 @@
       "name": "positions_cash_and_stock_together",
       "db": {
         "strategies": [
-          "manual"
+          "manual",
+          "__unallocated__"
         ],
         "positions": [
           {
@@ -153,7 +154,7 @@
             "stock": "CASH:USD",
             "primary_exchange": "",
             "currency": "SGD",
-            "strategy": "manual",
+            "strategy": "__unallocated__",
             "quantity": 5000,
             "avg_price": 1
           }
@@ -164,7 +165,8 @@
       "name": "positions_multiple_stocks_options_and_currencies",
       "db": {
         "strategies": [
-          "manual"
+          "manual",
+          "__unallocated__"
         ],
         "positions": [
           {
@@ -263,7 +265,7 @@
             "stock": "CASH:EUR",
             "primary_exchange": "",
             "currency": "SGD",
-            "strategy": "manual",
+            "strategy": "__unallocated__",
             "quantity": 2500,
             "avg_price": 1
           },
@@ -272,7 +274,7 @@
             "stock": "CASH:USD",
             "primary_exchange": "",
             "currency": "SGD",
-            "strategy": "manual",
+            "strategy": "__unallocated__",
             "quantity": 3000,
             "avg_price": 1
           },
@@ -572,7 +574,8 @@
       "name": "positions_cash_repeat_does_not_duplicate",
       "db": {
         "strategies": [
-          "manual"
+          "manual",
+          "__unallocated__"
         ]
       },
       "repeat": 2,
@@ -591,7 +594,7 @@
             "stock": "CASH:USD",
             "primary_exchange": "",
             "currency": "SGD",
-            "strategy": "manual",
+            "strategy": "__unallocated__",
             "quantity": 5000,
             "avg_price": 1
           }
