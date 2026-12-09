@@ -47,7 +47,6 @@ pub fn strategy_thread(strategy: &str) -> String {
     format!("{prefix}~{:05x}", fnv1a(strategy.as_bytes()) & 0x000f_ffff)
 }
 
-// sync:private:start name-vectors
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,22 +59,27 @@ mod tests {
 
     #[test]
     fn long_names_are_bounded_unique_and_stable() {
+        // All three share the first 9 bytes, so only the hash separates them.
         let names = [
-            "blended5_connors",
-            "blended5_macd",
-            "blended5_rsi",
-            "blended5_tc1",
-            "two_regime_hurst",
+            "example_strategy_one",
+            "example_strategy_two",
+            "example_strategy_three",
         ];
         let mut seen = std::collections::HashSet::new();
         for name in names {
             let thread = strategy_thread(name);
             assert!(thread.len() <= MAX_COMM, "{thread}");
-            assert!(thread.contains('~'), "{thread}");
+            assert!(thread.starts_with("example_s~"), "{thread}");
             assert!(seen.insert(thread.clone()), "collision on {thread}");
+            assert_eq!(strategy_thread(name), thread, "unstable for {name}");
         }
-        // Pinned so `APP/alert`'s mirrored copy can assert the same bytes.
-        assert_eq!(strategy_thread("blended5_connors"), "blended5~da8e3");
+    }
+
+    #[test]
+    fn differences_beyond_the_prefix_do_not_collide() {
+        assert_ne!(
+            strategy_thread("example_strategy_one"),
+            strategy_thread("example_strategy_1"),
+        );
     }
 }
-// sync:private:end name-vectors
