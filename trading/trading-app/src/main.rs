@@ -91,8 +91,16 @@ impl FormatTime for NewYorkTime {
 fn main() {
     #[cfg(not(feature = "backtest"))]
     {
-        let rt =
-            tokio::runtime::Runtime::new().expect("Expected to be able to make main tokio thread");
+        // Pin first, then log the plan
+        crate::helpers::cpu_affinity::pin_current(crate::helpers::cpu_affinity::Role::Main);
+        crate::helpers::cpu_affinity::log_plan();
+
+        // Single-threaded
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .thread_name("main")
+            .enable_all()
+            .build()
+            .expect("Expected to be able to make main tokio thread");
         rt.block_on(async { tokio_main().await });
     }
 }

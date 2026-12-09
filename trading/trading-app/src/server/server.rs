@@ -893,7 +893,10 @@ pub fn init_server(
     let thread_handle = std::thread::Builder::new()
         .name("Trading Bot Server".to_string())
         .spawn(move || {
-            let axum_runtime = tokio::runtime::Builder::new_multi_thread()
+            // The farthest core from main: the HTTP surface must not compete
+            // with the order-update stream.
+            crate::helpers::cpu_affinity::pin_current(crate::helpers::cpu_affinity::Role::Http);
+            let axum_runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build() // propagates as a panic in the worker thread if it fails
                 .unwrap();

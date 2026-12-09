@@ -151,6 +151,9 @@ where
     let thread_handle = std::thread::Builder::new()
         .name("grp_prod".to_string())
         .spawn(move || {
+            crate::helpers::cpu_affinity::pin_current(
+                crate::helpers::cpu_affinity::Role::Producer,
+            );
             let tokio_rt = tokio::runtime::Builder::new_current_thread()
                 .thread_name("grp_prod")
                 .enable_all()

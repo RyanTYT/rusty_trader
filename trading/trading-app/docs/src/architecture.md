@@ -168,11 +168,29 @@ Details, including warm-up, fill models, funding and output, are in
 
 ## Concurrency and blocking
 
-- One Tokio runtime drives async DB and network work. Strategy flushes are
+- The main runtime is **`current_thread`**: bootstrap, the supervisor loop and
+  every `tokio::spawn` from it run on the main OS thread. Strategy flushes are
   synchronous and may bridge with `block_on`; `handle_bar_update_outcome` must
   run off the async worker (the tests use `spawn_blocking`).
-- The order-update controller owns a dedicated OS thread for the IBKR
-  subscription and dispatches events onto Tokio.
+- The order-update controller and the HTTP server each own a dedicated OS
+  thread with their own `current_thread` runtime; the producer, the grouped db
+  consumer and one thread per strategy are dedicated OS threads too.
+- `helpers::cpu_affinity` pins those threads once at boot, from the process
+  affinity mask (the container cpuset). The layout keeps the two control-plane
+  threads together and the HTTP surface far away:
+
+  | role | core (n = usable CPUs) |
+  |------|------------------------|
+  | main + `order_update_stream` | 0 |
+  | `grp_prod` | 1 |
+  | grouped db consumer | 2 |
+  | strategy threads | `3 ..= n-2`, round-robin by name |
+  | HTTP server | `n-1` |
+
+  Below five CPUs the producer and the db consumer share a core before any
+  strategy does; `log_plan` warns with the exact shares, and `pin_strategy`
+  warns when two strategies land on one core. Non-Linux builds leave every
+  thread unpinned.
 - The database pool is the only shared mutable resource across tasks; DB
   sessions are short-lived and never held across IBKR calls.
 - `PoolState` is shared by the four sleeves of one run (single-thread class);

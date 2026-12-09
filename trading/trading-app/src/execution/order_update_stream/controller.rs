@@ -248,6 +248,11 @@ impl OrderUpdateStreamController {
         let stream_handle = std::thread::Builder::new()
             .name("order_update_stream".to_string())
             .spawn(move || {
+                // Shares the main thread's core by design: this stream is the
+                // other half of the live control plane.
+                crate::helpers::cpu_affinity::pin_current(
+                    crate::helpers::cpu_affinity::Role::Main,
+                );
                 let rt_handle = tokio::runtime::Builder::new_current_thread()
                     .thread_name("order_update_stream")
                     .enable_all()

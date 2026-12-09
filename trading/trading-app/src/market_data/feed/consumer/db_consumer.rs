@@ -296,6 +296,9 @@ pub fn begin_db_consumer_thread_grouped<
                 .map_or("unkown_sec_type", |v| v.as_str())
         ))
         .spawn(move || {
+            crate::helpers::cpu_affinity::pin_current(
+                crate::helpers::cpu_affinity::Role::DbConsumer,
+            );
             let mut next_deadline = hotpath::measure_block!("align_and_prime_schedule_grouped", {
                 align_and_prime_schedule(&contract_scheduler, &consumers)
             });
