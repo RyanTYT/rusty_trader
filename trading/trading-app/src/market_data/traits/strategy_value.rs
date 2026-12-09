@@ -231,6 +231,35 @@ impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler
 impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler + Send + Sync>
     Consolidator<B, S>
 {
+    /// SGD value of one position that came from the broker rather than from our
+    /// own tables (`GET /account`).
+    ///
+    /// Prices through the memoised `PriceSource` (15-minute TTL), so a broker
+    /// snapshot values its positions with the same rates the allocator uses.
+    /// A `ForexPair` position is priced as its own rate, mirroring
+    /// `_get_positions_value`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the price/FX lookup failure for the contract.
+    pub async fn sgd_value_of(&self, contract: &Contract, quantity: f64) -> Result<f64, String> {
+        let position = ValuationPosition {
+            stock: contract.symbol.to_string(),
+            currency: contract.currency.to_string(),
+            quantity,
+            contract: contract.clone(),
+        };
+        let broker = self.broker.clone();
+        Self::_get_positions_value(
+            move |contract| {
+                let broker = broker.clone();
+                Box::pin(async move { broker.get_current_price(&contract, false).await })
+            },
+            vec![position],
+        )
+        .await
+    }
+
     /// Valuates the **whole fund** (all strategies' grouped positions) in SGD.
     ///
     /// Uses `get_all_pos_grouped` through the intercepted CRUD — Postgres live,

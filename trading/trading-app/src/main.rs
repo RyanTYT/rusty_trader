@@ -154,11 +154,20 @@ async fn tokio_main() {
         .with_filter(LevelFilter::INFO); // show function/module name
     let ib_layer = IbConnectionLayer::new(state.clone(), "America/New_York".parse().unwrap())
         .with_filter(LevelFilter::WARN);
-    // let db_tx = init_db_logger(pool.clone());
-    // let db_layer = ChannelLayer { sender: db_tx }.with_filter(LevelFilter::WARN);
+    // WARN+ goes to logs.logs, which pg_notifies the alert bot. LOG_DB=false
+    // disables the write path without a rebuild.
+    let db_layer = if std::env::var("LOG_DB")
+        .map(|v| v != "false" && v != "0")
+        .unwrap_or(true)
+    {
+        let db_tx = init_db_logger(pool.clone());
+        Some(ChannelLayer { sender: db_tx }.with_filter(LevelFilter::WARN))
+    } else {
+        None
+    };
     tracing_subscriber::registry()
         .with(stdout_layer)
-        // .with(db_layer)
+        .with(db_layer)
         .with(ib_layer)
         .try_init()
         .ok();

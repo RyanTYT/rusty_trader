@@ -19,7 +19,11 @@
 //! runtime, and dropping [`ServerHandle`] shuts the server down and joins the
 //! thread so the port is released.
 
+use crate::broker::contract_broker::ContractBroker;
+use crate::broker::positions::PositionsTracker;
 use crate::contract::{LocalContractTypes, get_contract_from};
+use crate::database::models::AssetType;
+use crate::market_data::consolidator::Consolidator;
 use crate::{
     database::{
         models::CurrentStockPositionsFullKeys,
@@ -36,10 +40,13 @@ use axum::{
     response::IntoResponse,
 };
 use chrono::Utc;
-use ibapi::prelude::{Contract, Symbol};
+use futures::StreamExt;
+use ibapi::accounts::{AccountId, PositionUpdateMulti};
+use ibapi::prelude::{AccountUpdate, Contract, Symbol};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 use tokio::sync::{Mutex, mpsc::Receiver};
 
 /// Handle to a running axum server. Owns the worker thread + a shutdown signal.
@@ -382,6 +389,425 @@ async fn get_strategy_value(
         )
 }
 
+/// One `/account` snapshot for the Telegram bot.
+///
+/// Two views that are computed independently and compared, never derived from
+/// each other:
+///
+/// - `broker` — what IBKR reports right now, read through the same
+///   [`PositionsTracker`](crate::broker::positions::PositionsTracker) the syncer
+///   uses (`get_account_updates`, `get_positions_multi`). A failure here nulls
+///   the block and fills `broker_error`; the strategy view still answers.
+/// - `strategies` — our books: hub cash rows and memoised per-strategy SGD
+///   equity (`GetStrategyValue`), the numbers the allocator trades against.
+///
+/// `reconcile` compares the two position books row by row (symbol + currency,
+/// quantity within [`QTY_EPS`]) and flags each row `ok`, `mismatch`,
+/// `broker_only` or `book_only`, with Σ|Δ| in SGD as the summary number.
+#[derive(Serialize)]
+struct AccountSnapshot {
+    broker: Option<BrokerSnapshot>,
+    broker_error: Option<String>,
+    strategies: Vec<StrategyEquity>,
+    hub_sgd: f64,
+    total_sgd: f64,
+    reconcile: Reconciliation,
+    open_orders: i64,
+    updated_at: String,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum RowStatus {
+    Ok,
+    Mismatch,
+    BrokerOnly,
+    BookOnly,
+}
+
+#[derive(Serialize)]
+struct PositionRow {
+    symbol: String,
+    asset: String,
+    currency: String,
+    broker_qty: f64,
+    book_qty: f64,
+    delta: f64,
+    /// IBKR's own average cost, raw (never our valuation).
+    avg_cost: Option<f64>,
+    /// Our valuation of the broker quantity (same rules as `BrokerPosition.sgd`).
+    price: Option<f64>,
+    sgd: Option<f64>,
+    status: RowStatus,
+}
+
+#[derive(Serialize)]
+struct Reconciliation {
+    rows: Vec<PositionRow>,
+    mismatches: usize,
+    broker_only: usize,
+    book_only: usize,
+    /// Σ|Δ| in SGD where a valuation exists — the one number that says how far
+    /// apart the two books are.
+    abs_delta_sgd: f64,
+    /// Cash as our books see it (`CASH:<CCY>` rows of the hub), for comparison
+    /// with the broker's `cash` list.
+    book_cash: Vec<CashRow>,
+}
+
+/// Quantities are floats from two different parsers; anything below this is
+/// the same position.
+const QTY_EPS: f64 = 1e-6;
+
+struct BookRow {
+    symbol: String,
+    currency: String,
+    quantity: f64,
+}
+
+fn reconcile(broker: Option<&BrokerSnapshot>, book: &[BookRow]) -> Reconciliation {
+    use std::collections::BTreeMap;
+
+    let mut rows: BTreeMap<(String, String), PositionRow> = BTreeMap::new();
+    for position in broker.map(|b| b.positions.as_slice()).unwrap_or_default() {
+        rows.insert(
+            (position.symbol.to_uppercase(), position.currency.to_uppercase()),
+            PositionRow {
+                symbol: position.symbol.clone(),
+                asset: position.asset.clone(),
+                currency: position.currency.clone(),
+                broker_qty: position.quantity,
+                book_qty: 0.0,
+                delta: -position.quantity,
+                avg_cost: Some(position.avg_cost),
+                price: position
+                    .sgd
+                    .filter(|_| position.quantity.abs() > QTY_EPS)
+                    .map(|sgd| (sgd / position.quantity).abs()),
+                sgd: position.sgd,
+                status: RowStatus::BrokerOnly,
+            },
+        );
+    }
+    for row in book {
+        if row.symbol.starts_with("CASH:") {
+            continue;
+        }
+        let key = (row.symbol.to_uppercase(), row.currency.to_uppercase());
+        let entry = rows.entry(key).or_insert_with(|| PositionRow {
+            symbol: row.symbol.clone(),
+            asset: "?".to_string(),
+            currency: row.currency.clone(),
+            broker_qty: 0.0,
+            book_qty: 0.0,
+            delta: 0.0,
+            avg_cost: None,
+            price: None,
+            sgd: None,
+            status: RowStatus::BookOnly,
+        });
+        entry.book_qty += row.quantity;
+    }
+
+    let mut rows: Vec<PositionRow> = rows
+        .into_values()
+        .map(|mut row| {
+            row.delta = row.broker_qty - row.book_qty;
+            row.status = match (row.broker_qty.abs() > QTY_EPS, row.book_qty.abs() > QTY_EPS) {
+                (true, true) if row.delta.abs() <= QTY_EPS => RowStatus::Ok,
+                (true, true) => RowStatus::Mismatch,
+                (true, false) => RowStatus::BrokerOnly,
+                (false, true) => RowStatus::BookOnly,
+                (false, false) => RowStatus::Ok,
+            };
+            row
+        })
+        .collect();
+
+    let mut mismatches = 0;
+    let mut broker_only = 0;
+    let mut book_only = 0;
+    let mut abs_delta_sgd = 0.0;
+    for row in &rows {
+        match row.status {
+            RowStatus::Mismatch => {
+                mismatches += 1;
+                if let Some(price) = row.price {
+                    abs_delta_sgd += (row.delta * price).abs();
+                }
+            }
+            RowStatus::BrokerOnly => broker_only += 1,
+            RowStatus::BookOnly => book_only += 1,
+            RowStatus::Ok => {}
+        }
+    }
+
+    rows.sort_by(|a, b| {
+        b.sgd
+            .unwrap_or(f64::MIN)
+            .total_cmp(&a.sgd.unwrap_or(f64::MIN))
+            .then_with(|| a.symbol.cmp(&b.symbol))
+    });
+
+    let mut book_cash: Vec<CashRow> = book
+        .iter()
+        .filter_map(|row| {
+            row.symbol
+                .strip_prefix("CASH:")
+                .map(|currency| CashRow {
+                    currency: currency.to_string(),
+                    quantity: row.quantity,
+                })
+        })
+        .collect();
+    book_cash.sort_by(|a, b| a.currency.cmp(&b.currency));
+
+    Reconciliation {
+        rows,
+        mismatches,
+        broker_only,
+        book_only,
+        abs_delta_sgd,
+        book_cash,
+    }
+}
+
+#[derive(Serialize)]
+struct BrokerSnapshot {
+    account: String,
+    net_liquidation: Option<f64>,
+    total_cash: Option<f64>,
+    cash: Vec<CashRow>,
+    positions: Vec<BrokerPosition>,
+    fetched_at: String,
+}
+
+#[derive(Serialize)]
+struct BrokerPosition {
+    symbol: String,
+    asset: String,
+    currency: String,
+    quantity: f64,
+    avg_cost: f64,
+    /// Our valuation (quantity × memoised price × FX); `None` when the price is
+    /// unavailable. Never presented as IBKR's own market value.
+    sgd: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct CashRow {
+    currency: String,
+    quantity: f64,
+}
+
+#[derive(Serialize)]
+struct StrategyEquity {
+    name: String,
+    sgd: Option<f64>,
+}
+
+/// Reads the broker's own view: ledger values plus the working-position book.
+///
+/// Both subscriptions are bounded — a hard timeout and an item cap — because a
+/// gateway can accept the request and then stall.
+async fn broker_snapshot(
+    consolidator: &Arc<Consolidator>,
+    client: &Arc<ibapi::Client>,
+    account: &str,
+) -> Result<BrokerSnapshot, String> {
+    const MAX_ITEMS: usize = 400;
+    let account_id = AccountId(account.to_string());
+
+    let mut net_liquidation = None;
+    let mut total_cash = None;
+    let mut cash = Vec::new();
+    let values = async {
+        let mut stream = client.get_account_updates(&account_id).await;
+        let mut seen = 0usize;
+        while let Some(update) = stream.next().await {
+            seen += 1;
+            if seen > MAX_ITEMS {
+                break;
+            }
+            match update {
+                Ok(AccountUpdate::AccountValue(value)) => {
+                    // 10.4x+ tags ledger values as `$LEDGER-…`; older gateways do not.
+                    let key = value.key.strip_prefix("$LEDGER-").unwrap_or(&value.key);
+                    let currency = if value.currency == "BASE" {
+                        "SGD".to_string()
+                    } else {
+                        value.currency.clone()
+                    };
+                    match key {
+                        "NetLiquidation" => net_liquidation = value.value.parse().ok(),
+                        "TotalCashValue" => total_cash = value.value.parse().ok(),
+                        "CashBalance" => {
+                            if let Ok(quantity) = value.value.parse::<f64>() {
+                                cash.push(CashRow { currency, quantity });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(AccountUpdate::End) => break,
+                Ok(_) => {}
+                Err(error) => return Err(format!("account updates: {error}")),
+            }
+        }
+        Ok::<(), String>(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), values)
+        .await
+        .map_err(|_| "account updates: timed out".to_string())??;
+
+    let mut positions = Vec::new();
+    let book = async {
+        let mut stream = client
+            .get_positions_multi(Some(&account_id), None)
+            .await;
+        let mut seen = 0usize;
+        while let Some(item) = stream.next().await {
+            seen += 1;
+            if seen > MAX_ITEMS {
+                break;
+            }
+            match item {
+                Ok(PositionUpdateMulti::Position(position)) => {
+                    let contract = consolidator
+                        .get_validated_contract(&position.contract)
+                        .await
+                        .unwrap_or(position.contract);
+                    let sgd = consolidator
+                        .sgd_value_of(&contract, position.position)
+                        .await
+                        .ok();
+                    positions.push(BrokerPosition {
+                        symbol: contract.symbol.to_string(),
+                        asset: format!("{:?}", AssetType::from_str(&contract.security_type))
+                            .to_lowercase(),
+                        currency: contract.currency.to_string(),
+                        quantity: position.position,
+                        avg_cost: position.average_cost,
+                        sgd,
+                    });
+                }
+                Ok(PositionUpdateMulti::End) => break,
+                Err(error) => return Err(format!("positions: {error}")),
+            }
+        }
+        Ok::<(), String>(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), book)
+        .await
+        .map_err(|_| "positions: timed out".to_string())??;
+
+    positions.sort_by(|a, b| {
+        b.sgd
+            .unwrap_or(f64::MIN)
+            .total_cmp(&a.sgd.unwrap_or(f64::MIN))
+    });
+    cash.sort_by(|a, b| a.currency.cmp(&b.currency));
+
+    Ok(BrokerSnapshot {
+        account: account.to_string(),
+        net_liquidation,
+        total_cash,
+        cash,
+        positions,
+        fetched_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    })
+}
+
+async fn get_account(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let (consolidator, pool, client, account) = {
+        let general_application_state = extract_application_state(state).await?;
+        match general_application_state.as_ref() {
+            ApplicationState::IbkrState(application_state) => (
+                application_state.consolidator.clone(),
+                application_state.pool.clone(),
+                application_state.client.clone(),
+                application_state.account.clone(),
+            ),
+        }
+    };
+    let internal = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+
+    let roster: Vec<String> = sqlx::query_scalar(
+        "SELECT strategy FROM trading.strategy
+          WHERE strategy <> '__unallocated__' ORDER BY strategy",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(internal)?;
+
+    let hub_sgd = consolidator
+        .get_strategy_sgd_value("__unallocated__")
+        .await
+        .unwrap_or(0.0);
+    let mut total_sgd = hub_sgd;
+    let mut strategies = Vec::with_capacity(roster.len());
+    for name in roster {
+        match consolidator.get_strategy_sgd_value(&name).await {
+            Ok(sgd) => {
+                total_sgd += sgd;
+                strategies.push(StrategyEquity {
+                    name,
+                    sgd: Some(sgd),
+                });
+            }
+            Err(error) => {
+                tracing::warn!(%name, %error, "account: strategy valuation failed");
+                strategies.push(StrategyEquity { name, sgd: None });
+            }
+        }
+    }
+
+    let (broker, broker_error) = match broker_snapshot(&consolidator, &client, &account).await {
+        Ok(snapshot) => (Some(snapshot), None),
+        Err(error) => {
+            tracing::warn!(%error, "account: broker snapshot failed");
+            (None, Some(error))
+        }
+    };
+
+    // Our side of the reconciliation: the hub's rows carry the cash (`CASH:<CCY>`)
+    // and every strategy's open quantities, so one grouped read is the whole book.
+    let book: Vec<BookRow> = sqlx::query_as::<_, (String, String, f64)>(
+        "SELECT stock, currency, COALESCE(SUM(quantity), 0)::float8
+           FROM trading.current_stock_positions
+          GROUP BY stock, currency",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(internal)?
+    .into_iter()
+    .map(|(symbol, currency, quantity)| BookRow {
+        symbol,
+        currency,
+        quantity,
+    })
+    .collect();
+    let reconcile = reconcile(broker.as_ref(), &book);
+
+    let open_orders: i64 = sqlx::query_scalar("SELECT count(*) FROM trading.open_stock_orders")
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(0);
+
+    Ok(Json(AccountSnapshot {
+        broker,
+        broker_error,
+        strategies,
+        hub_sgd,
+        total_sgd,
+        reconcile,
+        open_orders,
+        updated_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    }))
+}
+
 /// `GET /check-health` — process/container liveness, not trading-engine health.
 ///
 /// This endpoint exists so an external supervisor (systemd, Docker, a load
@@ -501,6 +927,7 @@ pub fn init_server(
                     .route("/strategy/capital", axum::routing::get(get_strategy_value))
                     .route("/exchange_rate", axum::routing::get(get_exchange_rate))
                     .route("/contract/price", axum::routing::get(get_current_price))
+                    .route("/account", axum::routing::get(get_account))
                     .route("/check-health", axum::routing::get(check_health))
                     .with_state(app_state);
 
@@ -520,4 +947,92 @@ pub fn init_server(
         thread_handle: Some(thread_handle),
         local_addr,
     })
+}
+
+#[cfg(test)]
+mod reconcile_tests {
+    use super::*;
+
+    fn broker(positions: Vec<BrokerPosition>) -> BrokerSnapshot {
+        BrokerSnapshot {
+            account: "TEST".into(),
+            net_liquidation: Some(1000.0),
+            total_cash: Some(500.0),
+            cash: Vec::new(),
+            positions,
+            fetched_at: "now".into(),
+        }
+    }
+
+    fn position(symbol: &str, currency: &str, quantity: f64, sgd: Option<f64>) -> BrokerPosition {
+        BrokerPosition {
+            symbol: symbol.into(),
+            asset: "stock".into(),
+            currency: currency.into(),
+            quantity,
+            avg_cost: 100.0,
+            sgd,
+        }
+    }
+
+    fn book_row(symbol: &str, currency: &str, quantity: f64) -> BookRow {
+        BookRow {
+            symbol: symbol.into(),
+            currency: currency.into(),
+            quantity,
+        }
+    }
+
+    #[test]
+    fn matching_rows_are_ok() {
+        let b = broker(vec![position("AAPL", "USD", 10.0, Some(1300.0))]);
+        let book = vec![book_row("AAPL", "USD", 10.0)];
+        let r = reconcile(Some(&b), &book);
+        assert_eq!(r.rows.len(), 1);
+        assert_eq!(r.rows[0].status, RowStatus::Ok);
+        assert_eq!(r.mismatches, 0);
+        assert_eq!(r.abs_delta_sgd, 0.0);
+    }
+
+    #[test]
+    fn quantity_difference_is_a_mismatch_with_sgd_delta() {
+        let b = broker(vec![position("AAPL", "USD", 10.0, Some(1300.0))]);
+        let book = vec![book_row("AAPL", "USD", 7.0)];
+        let r = reconcile(Some(&b), &book);
+        assert_eq!(r.rows[0].status, RowStatus::Mismatch);
+        assert_eq!(r.rows[0].delta, 3.0);
+        assert_eq!(r.mismatches, 1);
+        // price = 1300 / 10 = 130 per share; 3 shares × 130 = 390
+        assert!((r.abs_delta_sgd - 390.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn one_sided_rows_are_flagged() {
+        let b = broker(vec![position("MSFT", "USD", 5.0, Some(200.0))]);
+        let book = vec![book_row("TSLA", "USD", 2.0)];
+        let r = reconcile(Some(&b), &book);
+        assert_eq!(r.broker_only, 1);
+        assert_eq!(r.book_only, 1);
+        assert_eq!(r.mismatches, 0);
+    }
+
+    #[test]
+    fn currency_is_part_of_the_key() {
+        let b = broker(vec![position("AAPL", "USD", 1.0, Some(1.0))]);
+        let book = vec![book_row("AAPL", "SGD", 1.0)];
+        let r = reconcile(Some(&b), &book);
+        assert_eq!(r.broker_only, 1);
+        assert_eq!(r.book_only, 1);
+    }
+
+    #[test]
+    fn cash_rows_are_split_from_positions() {
+        let b = broker(vec![position("AAPL", "USD", 1.0, Some(1.0))]);
+        let book = vec![book_row("CASH:SGD", "SGD", 250.0), book_row("AAPL", "USD", 1.0)];
+        let r = reconcile(Some(&b), &book);
+        assert_eq!(r.rows.len(), 1);
+        assert_eq!(r.book_cash.len(), 1);
+        assert_eq!(r.book_cash[0].currency, "SGD");
+        assert_eq!(r.book_cash[0].quantity, 250.0);
+    }
 }
