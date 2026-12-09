@@ -19,7 +19,7 @@
 use crate::database::tables::DbTables;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use ibapi::{Client, contracts::Contract, orders::ExecutionData, prelude::RealtimeWhatToShow};
+use ibapi::{Client, contracts::Contract, orders::ExecutionData};
 use spmc_ring::ring_buffer::spmc_ring_buffer::{SpmcRingBuffer, SpmcRingBufferProducer};
 use sqlx::PgPool;
 use tokio::time::sleep;
@@ -28,23 +28,18 @@ use crate::{
     database::{crud::CRUDTrait, models::StrategyFullKeys},
     execution::{
         fx_backed_up_order::OrderStore,
-        order_engine::OrderEngine,
         order_update_stream::controller::OrderUpdateStreamController,
         syncer::{SyncOps, SyncerEngine},
     },
     helpers::allocator,
-    strategy::strategy::StrategyDetails,
     market_data::{
         consolidator::Consolidator,
         feed::consumer::strategy_consumer::{IbkrBarConsumer, StrategyDataBundler},
-        feed::{DataSubscription, DbSubscriptionMethod, MarketDataHandler},
+        feed::{DbSubscriptionMethod, MarketDataHandler},
     },
     schedule::contract_scheduler::{ContractScheduler, IbkrContractScheduler},
-    strategy::{
-        manual::Manual,
-        noise::Noise,
-        strategy::{StrategyEnum, StrategyExecutor, StrategyFund},
-        unknown::Unknown,
+    strategy::strategy::{
+        LIVE_ROSTER, StrategyClient, StrategyDetails, StrategyExecutor, StrategyFund,
     },
 };
 
@@ -79,6 +74,12 @@ pub struct IbkrState {
     order_update_stream_controller: OrderUpdateStreamController,
     /// Shared market-data facade; also cloned into strategy/order-engine code.
     pub consolidator: Arc<Consolidator>,
+    /// Cheap to clone; the read-only HTTP endpoints (`/account`) query it.
+    pub pool: PgPool,
+    /// Master connection; `/account` opens broker subscriptions through it.
+    pub client: Arc<Client>,
+    /// IBKR account id for those subscriptions (`DU3156861` today).
+    pub account: String,
 }
 
 impl IbkrState {
@@ -139,35 +140,23 @@ impl ApplicationState {
     }
 }
 
-/// One roster entry: the strategy and the subscriptions it needs.
-pub struct StrategyParameters {
-    /// The strategy instance itself.
-    ///
-    /// Public (rather than `pub(crate)`) so integration tests can build rosters.
-    pub strategy: StrategyEnum,
-    /// Contracts to subscribe for the strategy, with their realtime stream.
-    ///
-    /// Public for tests. Warm-up is sized from these, so keep the list
-    /// conservative — every subscription costs a ring slot.
-    pub subscribed_contracts: Vec<DataSubscription>,
-}
+pub use crate::strategy::StrategyParameters;
 
 /// Build the live strategy roster.
 ///
 /// Ensures the allocator's `UNALLOCATED` strategy row exists (cash/equity writes
 /// are keyed by strategy name, though it is never a roster participant), then
-/// constructs:
+/// builds every entry in [`LIVE_ROSTER`] concurrently. Each strategy resolves
+/// its own contracts inside `init`; this function only names the roster and
+/// collects the results.
 ///
-/// - `manual` and `unknown` with bid + ask subscriptions on their single
-///   contract;
-///
-/// Every roster strategy then gets a `create_or_ignore` row (`Status::Active`);
-/// DB failures are logged, not returned.
+/// Every roster strategy gets a `create_or_ignore` row (`Status::Active`); DB
+/// failures are logged, not returned.
 ///
 /// # Panics
 ///
-/// `manual`/`unknown` resolve no contract, or sleeve construction exhausts the
-/// ring producer/consumer slots.
+/// A roster strategy fails to resolve its contract, or sleeve construction
+/// exhausts the ring producer/consumer slots.
 pub async fn init_strategies(
     pool: PgPool,
     client: Arc<Client>,
@@ -190,44 +179,13 @@ pub async fn init_strategies(
         )
     }
 
-    let mut manual = StrategyEnum::Manual(Manual::new(pool.clone()));
-    let mut unknown = StrategyEnum::Unknown(Unknown::new(pool.clone()));
-
-
-
-    let manual_contract = manual
-        .get_contracts(client.clone())
-        .first()
-        .expect("Expected Manual contract")
-        .clone();
-    let manual_params = StrategyParameters {
-        strategy: manual,
-        subscribed_contracts: vec![
-            DataSubscription::new(manual_contract.clone(), RealtimeWhatToShow::Bid),
-            DataSubscription::new(manual_contract.clone(), RealtimeWhatToShow::Ask),
-        ],
-    };
-
-    let unknown_contract = unknown
-        .get_contracts(client.clone())
-        .first()
-        .expect("Expected Unknown contract")
-        .clone();
-    let unknown_params = StrategyParameters {
-        strategy: unknown,
-        subscribed_contracts: vec![
-            DataSubscription::new(unknown_contract.clone(), RealtimeWhatToShow::Bid),
-            DataSubscription::new(unknown_contract.clone(), RealtimeWhatToShow::Ask),
-        ],
-    };
-
-
-    // };
-
-    let mut res = vec![
-        manual_params,
-        unknown_params,
-    ];
+    let client: &dyn StrategyClient = &client;
+    let res: Vec<StrategyParameters> = futures::future::join_all(
+        LIVE_ROSTER
+            .iter()
+            .map(|tag| tag.init(&pool, client, &handle)),
+    )
+    .await;
 
     let mut db = crate::database::db::DbDirect::connect(&pool);
     for strat_param in res.iter() {
@@ -239,7 +197,7 @@ pub async fn init_strategies(
             })
             .await
         {
-            tracing::error!("Error occurred trying to create new Noise strategy: {e:?}")
+            tracing::error!("Error occurred trying to create new strategy: {e:?}")
         }
     }
 
@@ -261,7 +219,7 @@ async fn connect_to_client_with_retry(
 ) -> Result<Client, String> {
     let mut retry_time = 0;
     let client_opt = loop {
-        let try_client = match Client::connect(api_port_addr, client_id) {
+        let try_client = match Client::connect(api_port_addr, client_id).await {
             Ok(connected_client) => Some(connected_client),
             Err(e) => {
                 tracing::error!(
@@ -334,7 +292,7 @@ pub async fn init_app(
     // ===================================
     let backed_up_orders =
         Arc::new(OrderStore::open().expect("Expected opening order store to work"));
-    let order_engine = OrderEngine::new(pool.clone(), tokio::runtime::Handle::current());
+    // let order_engine = OrderEngine::new();
     let mut strat_params = init_strategies(
         pool.clone(),
         master_client.clone(),
@@ -357,17 +315,20 @@ pub async fn init_app(
         Arc::new(raw_strategy_map)
     };
     let mut raw_contract_scheduler = IbkrContractScheduler::new(master_client.clone());
-    if let Err(e) = raw_contract_scheduler.add_all_schedules(
-        strat_params
-            .iter()
-            .flat_map(|strat_param| {
-                strat_param
-                    .subscribed_contracts
-                    .iter()
-                    .map(|subscription| subscription.contract.clone())
-            })
-            .collect::<Vec<Contract>>(),
-    ) {
+    if let Err(e) = raw_contract_scheduler
+        .add_all_schedules(
+            strat_params
+                .iter()
+                .flat_map(|strat_param| {
+                    strat_param
+                        .subscribed_contracts
+                        .iter()
+                        .map(|subscription| subscription.contract.clone())
+                })
+                .collect::<Vec<Contract>>(),
+        )
+        .await
+    {
         tracing::error!("Failed to add all schedules of contracts: {e:?}");
     };
     let contract_scheduler = Arc::new(raw_contract_scheduler);
@@ -384,7 +345,6 @@ pub async fn init_app(
         tokio::runtime::Handle::current(),
     );
     let consolidator = Arc::new(Consolidator::new(
-        tokio::runtime::Handle::current(),
         pool.clone(),
         master_client.clone(),
         mkt_data_handler,
@@ -424,17 +384,14 @@ pub async fn init_app(
     // ===================================
     // Sync
     // ===================================
-    let syncer = SyncerEngine::new(
-        pool.clone(),
-        account.to_string(),
-        &strat_params,
-        tokio::runtime::Handle::current(),
-    );
-    syncer.sync_open_orders(
-        &master_client,
-        &consolidator,
-        Some(default_strategy.clone()),
-    );
+    let syncer = SyncerEngine::new(pool.clone(), account.to_string(), &strat_params);
+    syncer
+        .sync_open_orders(
+            &master_client,
+            &consolidator,
+            Some(default_strategy.clone()),
+        )
+        .await;
     // The replay joins each fill write, which parks the thread until the runtime
     // commits it. Run it off the runtime so that the write task can be polled.
     let sync_engine = syncer.clone();
@@ -443,18 +400,16 @@ pub async fn init_app(
     let sync_consolidator = Arc::downgrade(&consolidator);
     let sync_default = Some(default_strategy.clone());
     let sync_store = backed_up_orders.clone();
-    if let Err(e) = tokio::task::spawn_blocking(move || {
-        sync_engine.sync_executions(
+    if let Err(e) = sync_engine
+        .sync_executions(
             &sync_client,
             sync_producers,
             &sync_consolidator,
             sync_default,
             sync_store,
         )
-    })
-    .await
-    .map_err(|e| format!("execution sync task panicked: {e}"))
-    .and_then(|r| r)
+        .await
+        .map_err(|e| format!("execution sync task panicked: {e}"))
     {
         tracing::error!("Failed to sync executions before beginning: {e:?}");
     };
@@ -494,28 +449,20 @@ pub async fn init_app(
         strategy_details,
         execution_events_producers,
         Some(default_strategy.clone()),
-        tokio::runtime::Handle::current(),
+        // tokio::runtime::Handle::current(),
         backed_up_orders.clone(),
     )
+    .await
     .expect("Expected OrderUpdateStreamController initialisation to be ok");
 
-    tokio::task::spawn_blocking(move || {
-        allocator::fund_strategies(
-            &handle,
-            &client_cloned,
-            &consolidator_cloned,
-            &fundings,
-            pool_cloned,
-        )
-    })
-    .await
-    .map_err(|e| format!("Failed to allocate funds for strategies: {e:?}"))??;
+    allocator::fund_strategies(&client_cloned, &consolidator_cloned, &fundings, pool_cloned)
+        .await
+        .map_err(|e| format!("Failed to allocate funds for strategies: {e:?}"))?;
 
     // let handle = tokio::runtime::Handle::current();
     let strategy_threads = strat_params.into_iter().map(|strat_param| {
         let mut strategy_data_bundler = StrategyDataBundler::new(contract_scheduler.clone());
         let cloned_consolidator = consolidator.clone();
-        let cloned_order_engine = order_engine.clone();
         // let cloned_client_1 = client_1.clone();
         let cloned_master_client = master_client.clone();
         let cloned_pool = pool.clone();
@@ -529,6 +476,7 @@ pub async fn init_app(
             .get_new_consumer()
             .expect("Expected to be able to get consumer from execution_events_queue");
         // let handle = handle.clone();
+        let strategy_handle = handle.clone();
         async move {
             let mut strategy = strat_param.strategy;
             // let strat_name = strategy.get_name();
@@ -570,11 +518,11 @@ pub async fn init_app(
                 consumers,
                 execution_events_consumer,
                 strategy,
-                cloned_order_engine.clone(),
                 cloned_pool.clone(),
                 Arc::downgrade(&cloned_consolidator),
                 Arc::downgrade(&cloned_master_client),
                 Arc::downgrade(&cloned_backed_up_orders),
+                strategy_handle.clone(),
             );
 
             strategy_data_bundler
@@ -585,6 +533,9 @@ pub async fn init_app(
 
     Ok(ApplicationState::IbkrState(IbkrState {
         consolidator,
+        pool,
+        client: master_client,
+        account: account.to_string(),
         strategy_handlers,
         order_update_stream_controller,
     }))

@@ -23,12 +23,13 @@
 use std::{hash::Hash, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use ibapi::{Client, orders::ExecutionData, prelude::Contract};
+use ibapi::{orders::ExecutionData, prelude::Contract};
 use sqlx::PgPool;
 
 use crate::broker::contract_broker::ContractBroker;
-use crate::market_data::consolidator::Consolidator;
+use crate::broker::price_source::PriceSource;
 use crate::market_data::traits::historical_data_supplier::PriceSupplier;
+use crate::market_data::consolidator::Consolidator;
 use crate::market_data::traits::strategy_value::GetStrategyValue;
 use crate::schedule::contract_scheduler::ContractScheduler;
 
@@ -47,6 +48,8 @@ use crate::{
         unknown::Unknown,
     },
 };
+
+use crate::strategy::StrategyParameters;
 
 /// What a strategy wants the engine to do after seeing one bar.
 ///
@@ -169,9 +172,9 @@ impl<T: StrategyBrokerCore> StrategyBroker for T {}
 /// ```text
 /// pub trait StrategyBrokerCore: PriceSupplier + ContractBroker + GetStrategyValue {
 ///     // Required methods
-///     fn validate_contract(&self, contract: Contract) -> Option<Contract>;
+///     async fn validate_contract(&self, contract: Contract) -> Option<Contract>;
 ///
-///     fn get_fund_value(&self, handle: &tokio::runtime::Handle) -> Result<f64, String>;
+///     async fn get_fund_value(&self) -> Result<f64, String>;
 ///
 ///     async fn update_at_least_n_days_data( &self, contract: &Contract, days: u32, use_batching: bool, ) -> Result<(), String>;
 /// }
@@ -180,12 +183,12 @@ impl<T: StrategyBrokerCore> StrategyBroker for T {}
 #[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 pub trait StrategyBrokerCore: PriceSupplier + ContractBroker + GetStrategyValue {
     /// Resolves `contract` to the broker's canonical form.
-    fn validate_contract(&self, contract: Contract) -> Option<Contract>;
+    async fn validate_contract(&self, contract: &Contract) -> Option<Contract>;
 
     /// Total SGD value of every book the run holds, the funding hub included.
     ///
     /// Live reads the grouped position table; a replay sums its accounts.
-    fn get_fund_value(&self, handle: &tokio::runtime::Handle) -> Result<f64, String>;
+    async fn get_fund_value(&self) -> Result<f64, String>;
 
     /// Tops up stored history so `contract` has at least `days` of bars.
     ///
@@ -199,16 +202,17 @@ pub trait StrategyBrokerCore: PriceSupplier + ContractBroker + GetStrategyValue 
     ) -> Result<(), String>;
 }
 
-#[async_trait::async_trait]
-impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + Sync>
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
+impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler + Send + Sync>
     StrategyBrokerCore for Consolidator<B, S>
 {
-    fn validate_contract(&self, contract: Contract) -> Option<Contract> {
-        Consolidator::<B, S>::validate_contract(self, contract)
+    async fn validate_contract(&self, contract: &Contract) -> Option<Contract> {
+        Consolidator::<B, S>::validate_contract(self, contract).await
     }
 
-    fn get_fund_value(&self, _handle: &tokio::runtime::Handle) -> Result<f64, String> {
-        Consolidator::<B, S>::_get_fund_value(self)
+    async fn get_fund_value(&self) -> Result<f64, String> {
+        Consolidator::<B, S>::_get_fund_value(self).await
     }
 
     #[cfg(not(feature = "backtest"))]
@@ -232,6 +236,13 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
 ///   metric-label prefix; it must be unique and stable.
 /// - `warm_up_data` runs once before live trading / replay and returns the
 ///   timestamp the strategy is warm through.
+/// Everything a strategy's [`StrategyExecutor::init`] is allowed to use.
+///
+/// `dyn A + B` over two non-auto traits is not a legal trait object, so the
+/// pair is bundled here; callers pass `&dyn StrategyClient`.
+pub trait StrategyClient: ContractBroker + PriceSource + Send + Sync {}
+impl<T: ContractBroker + PriceSource + Send + Sync + ?Sized> StrategyClient for T {}
+
 #[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
 #[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 pub trait StrategyExecutor: Send + Sync {
@@ -242,12 +253,16 @@ pub trait StrategyExecutor: Send + Sync {
     /// reason for this whole app
     /// Unique strategy name: the `trading.strategy` key and the metric prefix.
     fn get_name(&self) -> String;
-    /// Returns the contracts this strategy subscribes to.
+    /// Turns the constructed strategy into its roster entry.
     ///
-    /// The client is passed so implementations can resolve option chains or
-    /// contract details; the returned set becomes the strategy's ring
-    /// subscriptions.
-    fn get_contracts(&mut self, client: Arc<Client>) -> Vec<Contract>;
+    /// Implementations resolve their own contract set here (the client can
+    /// validate contracts and fetch details) and return the subscriptions
+    /// they need. Startup-only: a strategy that needs a contract resolved
+    /// inside `on_bar_update` holds its own handle.
+    async fn init(
+        self,
+        client: &dyn StrategyClient,
+    ) -> StrategyParameters;
     /// Should return the [`StrategyDetails`] for this strategy:
     ///
     /// ```text
@@ -362,9 +377,12 @@ macro_rules! strategy_enum {
                 }
             }
 
-            fn get_contracts(&mut self, client: Arc<Client>) -> Vec<Contract> {
+            async fn init(
+                self,
+                client: &dyn StrategyClient,
+            ) -> StrategyParameters {
                 match self {
-                    $(StrategyEnum::$variant(s) => s.get_contracts(client)),*
+                    $(StrategyEnum::$variant(s) => s.init(client).await),*
                 }
             }
 
@@ -423,6 +441,47 @@ strategy_enum! {
     Noise(Noise),
     Manual(Manual),
     Unknown(Unknown),
+}
+
+/// Which live strategy to run — a name without an instance.
+///
+/// The payload-bearing [`StrategyEnum`] owns the strategy; this says only
+/// which one to build, so the roster can be a `const` and the registry
+/// (construction) stays in one place: [`StrategyTag::init`].
+///
+/// `Copy` on purpose: the roster is a slice and `init` consumes `self`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StrategyTag {
+    Manual,
+    Unknown,
+}
+
+/// The live roster, in ring-mint order.
+///
+/// Order is load-bearing: each strategy mints its ring producer at
+/// construction. Do not reorder.
+pub const LIVE_ROSTER: &[StrategyTag] = &[
+    StrategyTag::Manual,
+    StrategyTag::Unknown,
+];
+
+impl StrategyTag {
+    /// Builds the strategy, resolves its contracts, and returns its roster entry.
+    pub async fn init(
+        self,
+        pool: &sqlx::PgPool,
+        client: &dyn StrategyClient,
+        handle: &tokio::runtime::Handle,
+    ) -> StrategyParameters {
+        match self {
+            StrategyTag::Manual => {
+                StrategyEnum::Manual(Manual::new(pool.clone())).init(client).await
+            }
+            StrategyTag::Unknown => {
+                StrategyEnum::Unknown(Unknown::new(pool.clone())).init(client).await
+            }
+        }
+    }
 }
 
 #[cfg(not(feature = "backtest"))]
