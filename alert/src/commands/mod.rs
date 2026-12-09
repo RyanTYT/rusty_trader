@@ -95,8 +95,25 @@ pub async fn dispatch(state: Shared, text: &str) -> Result<()> {
         return Ok(());
     }
 
+    // `/status` is pinned and carries the bar_sub_errors toggle, so it does not
+    // go through the generic send below.
+    if name == "status" {
+        let (text, series) = status::run(&state, false).await?;
+        db::commands::finish(&state.db, id, "done", db::now()).await?;
+        let message = state
+            .tg
+            .send_rich(
+                state.cfg.tg_chat_id,
+                &text,
+                &status::keyboard(false, series),
+                true,
+            )
+            .await?;
+        let _ = state.tg.pin(state.cfg.tg_chat_id, message).await;
+        return Ok(());
+    }
+
     let result = match name {
-        "status" => status::run(&state, &args).await,
         "health" => health::run(&state, &args).await,
         "logs" => logs::run(&state, &args).await,
         "strategies" => strategies::run(&state, &args).await,
@@ -126,13 +143,10 @@ pub async fn dispatch(state: Shared, text: &str) -> Result<()> {
             }
             debug_assert!(message_id.is_some());
         } else {
-            let message = state
+            state
                 .tg
-                .send_rich(state.cfg.tg_chat_id, &reply, &[], name == "status")
+                .send_rich(state.cfg.tg_chat_id, &reply, &[], false)
                 .await?;
-            if name == "status" {
-                let _ = state.tg.pin(state.cfg.tg_chat_id, message).await;
-            }
         }
     }
     Ok(())

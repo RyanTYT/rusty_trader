@@ -53,16 +53,34 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
 
     match &snapshot.broker {
         Some(broker) => {
+            let base_cash = match broker.base_cash {
+                Some(value) => format!(
+                    "{} cash {}{}",
+                    broker.base_currency,
+                    money(value),
+                    if broker.base_cash_derived { "*" } else { "" }
+                ),
+                None => format!("{} cash ?", broker.base_currency),
+            };
             out.push_str(&format!(
-                "<p>{} · NL <b>{}</b> · cash {}</p>",
+                "<p>{} · NL <b>{}</b> · cash {} · {}</p>",
                 crate::tg::render::escape(&broker.account),
                 broker.net_liquidation.map(money).unwrap_or_else(|| "?".into()),
                 broker.total_cash.map(money).unwrap_or_else(|| "?".into()),
+                base_cash,
             ));
             out.push_str(&format!(
-                "<footer>broker read {} · books {} UTC</footer>",
+                "<footer>broker read {} · snapshot {}{}</footer>",
                 crate::tg::render::escape(&broker.fetched_at),
                 crate::tg::render::escape(&snapshot.updated_at),
+                if broker.base_cash_derived {
+                    format!(
+                        " · * {} cash backed out of the totals (no {} balance row)",
+                        broker.base_currency, broker.base_currency
+                    )
+                } else {
+                    String::new()
+                },
             ));
         }
         None => {
@@ -73,17 +91,32 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
         }
     }
 
-    let cash = cash_rows(
+    let (cash, cash_sgd_delta) = cash_rows(
         snapshot.broker.as_ref().map(|b| b.cash.as_slice()).unwrap_or(&[]),
         &snapshot.reconcile.book_cash,
     );
     if !cash.is_empty() {
+        let caption = format!(
+            "Δ in each currency · Σ|Δ| ≈ SGD {} · book last written {} (sync is boot-only)",
+            money(cash_sgd_delta),
+            snapshot
+                .book_updated_at
+                .as_deref()
+                .map(crate::tg::render::escape)
+                .unwrap_or_else(|| "?".into()),
+        );
         out.push_str("<h4>Cash</h4>");
         out.push_str(&table(
-            &["Ccy", "Broker", "Book", "Δ"],
+            &["Ccy", "Broker", "Book", "Δ", "Δ SGD"],
             &cash,
-            &[Align::Left, Align::Right, Align::Right, Align::Right],
-            None,
+            &[
+                Align::Left,
+                Align::Right,
+                Align::Right,
+                Align::Right,
+                Align::Right,
+            ],
+            Some(&caption),
             true,
         ));
     }
@@ -171,27 +204,63 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
     out
 }
 
-fn cash_rows(broker: &[Cash], book: &[Cash]) -> Vec<Vec<String>> {
+/// Merges the broker's cash list with the book's `CASH:*` rows.
+///
+/// Returns the table rows plus Σ|Δ| in SGD — the only cross-currency number
+/// that means anything, since the native deltas are in different units.
+fn cash_rows(broker: &[Cash], book: &[Cash]) -> (Vec<Vec<String>>, f64) {
     use std::collections::BTreeMap;
 
-    let mut merged: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    #[derive(Default)]
+    struct Side {
+        quantity: f64,
+        sgd: Option<f64>,
+    }
+
+    let mut merged: BTreeMap<String, (Side, Side)> = BTreeMap::new();
     for cash in broker {
-        merged.entry(cash.currency.clone()).or_default().0 += cash.quantity;
+        let side = &mut merged.entry(cash.currency.clone()).or_default().0;
+        side.quantity += cash.quantity;
+        side.sgd = match (side.sgd, cash.sgd) {
+            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        };
     }
     for cash in book {
-        merged.entry(cash.currency.clone()).or_default().1 += cash.quantity;
+        let side = &mut merged.entry(cash.currency.clone()).or_default().1;
+        side.quantity += cash.quantity;
+        side.sgd = match (side.sgd, cash.sgd) {
+            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        };
     }
-    merged
+
+    let mut total = 0.0;
+    let rows = merged
         .into_iter()
         .map(|(currency, (broker, book))| {
-            vec![
-                currency,
-                money(broker),
-                money(book),
-                money(broker - book),
-            ]
+            let native = broker.quantity - book.quantity;
+            // A currency absent from one side is worth zero there, not
+            // unknown: the other side's valuation alone is the difference.
+            let sgd = match (broker.sgd, book.sgd) {
+                (Some(b), Some(k)) => Some(b - k),
+                (Some(b), None) => Some(b),
+                (None, Some(k)) => Some(-k),
+                (None, None) => None,
+            };
+            let sgd = match sgd {
+                Some(delta) => {
+                    total += delta.abs();
+                    money(delta)
+                }
+                None => "—".to_string(),
+            };
+            vec![currency, money(broker.quantity), money(book.quantity), money(native), sgd]
         })
-        .collect()
+        .collect();
+    (rows, total)
 }
 
 fn glyph(status: RowStatus) -> &'static str {
@@ -268,6 +337,62 @@ mod tests {
         let alpha = text.find("alpha").unwrap();
         let zeta = text.find("zeta").unwrap();
         assert!(alpha < zeta);
+    }
+
+    /// The base currency is a *balance*; `BASE` rows (totals) never reach the
+    /// bot, and cash rows carry an SGD valuation so the delta is comparable.
+    const MULTI_CASH: &str = r#"{
+        "broker": {
+            "account": "DU1",
+            "net_liquidation": 1000.0,
+            "total_cash": 300.0,
+            "base_currency": "SGD",
+            "base_cash": -5.0,
+            "base_cash_derived": false,
+            "cash": [
+                {"currency": "GBP", "quantity": -317.18, "sgd": -540.0},
+                {"currency": "SGD", "quantity": -5.0, "sgd": -5.0}
+            ],
+            "fetched_at": "2026-12-09T01:00:00Z"
+        },
+        "broker_error": null,
+        "strategies": [],
+        "hub_sgd": 0.0,
+        "total_sgd": 0.0,
+        "reconcile": {
+            "rows": [],
+            "mismatches": 0,
+            "broker_only": 0,
+            "book_only": 0,
+            "abs_delta_sgd": 0.0,
+            "book_cash": [{"currency": "SGD", "quantity": 0.0, "sgd": 0.0}]
+        },
+        "open_orders": 0,
+        "book_updated_at": "2026-12-08T22:00:00Z",
+        "updated_at": "2026-12-09T01:00:01Z"
+    }"#;
+
+    #[test]
+    fn cash_shows_the_base_balance_and_sgd_delta() {
+        let snapshot: Snapshot = serde_json::from_str(MULTI_CASH).unwrap();
+        let text = render(&snapshot, false);
+        // the real SGD balance, not the BASE total
+        assert!(text.contains("SGD cash -5.00"), "{text}");
+        // GBP only exists on the broker side; its SGD delta is what matters
+        assert!(text.contains("Σ|Δ| ≈ SGD 545.00"), "{text}");
+        assert!(text.contains("book last written 2026-12-08T22:00:00Z"), "{text}");
+    }
+
+    #[test]
+    fn derived_base_cash_is_marked() {
+        let mut snapshot: Snapshot = serde_json::from_str(MULTI_CASH).unwrap();
+        if let Some(broker) = snapshot.broker.as_mut() {
+            broker.base_cash = Some(281_816.39);
+            broker.base_cash_derived = true;
+        }
+        let text = render(&snapshot, false);
+        assert!(text.contains("SGD cash 281,816.39*"), "{text}");
+        assert!(text.contains("backed out of the totals"), "{text}");
     }
 
     #[test]

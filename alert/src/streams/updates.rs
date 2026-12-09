@@ -59,6 +59,23 @@ pub async fn run(state: Shared) -> Result<()> {
                                 }
                             }
                         }
+                    } else if let Some(action) = data.strip_prefix("status:") {
+                        // `/status`'s bar_sub_errors expand/collapse toggle.
+                        if let Some(message) = press.message {
+                            if message.chat.id == state.cfg.tg_chat_id {
+                                let all = action == "all";
+                                if let Err(error) = commands::status::expand(
+                                    &state,
+                                    message.chat.id,
+                                    message.message_id,
+                                    all,
+                                )
+                                .await
+                                {
+                                    tracing::warn!("status toggle: {error:#}");
+                                }
+                            }
+                        }
                     } else if let Some(rest) = data.strip_prefix("restart:") {
                         if let Some(message) = press.message {
                             if message.chat.id == state.cfg.tg_chat_id && message.chat.kind == "private" {

@@ -53,13 +53,19 @@ Alertmanager must point its receiver at `http://alert:8080/alert?token=...`
 
 - `/status` — process rows (threads, CPU, RSS, uptime, order-submit wire p99)
   plus **every** `hotpath_gauge`, discovered at query time so a new gauge needs
-  no bot change; `bar_sub_errors_*` collapses into one row. 60-minute
+  no bot change; `bar_sub_errors_*` collapses into one row (`N series · Σ ·
+  worst <contract>`) with a "Show contracts" / "Collapse" button that edits the
+  pinned message to one row per contract, sorted by count. 60-minute
   sparklines on the first eight gauges.
 - `/health` — Telegram `getMe`, Prometheus `/-/healthy`, sqlite counts and the
   roster (active strategies with no live thread are named), with timings.
 - `/logs [level] [n]` — the most recent `logs.logs` rows, e.g. `/logs ERROR 40`.
-- `/account` — broker header (account, net liquidation, total cash), a cash
-  table per currency (broker vs book vs Δ), then a **reconciliation** table
+- `/account` — broker header (account, net liquidation, total cash, and the
+  base-currency **balance**, e.g. `SGD cash -5.00`; a `*` marks one backed out
+  of the totals because the broker sent no balance row), a cash table per
+  currency (broker vs book vs Δ, plus Δ valued in SGD and Σ|Δ|; the caption
+  carries when the book was last written — the sync is boot-only), then a
+  **reconciliation** table
   merged row by row on symbol + currency: broker qty, book qty, IBKR's raw
   `avg_cost`, our SGD valuation and `Δ`, marked `✓ ok`, `⚠ mismatch`,
   `＋ broker-only`, `− book-only`; the caption carries the counts and Σ|Δ| in

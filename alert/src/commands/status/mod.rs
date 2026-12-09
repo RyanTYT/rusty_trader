@@ -20,7 +20,10 @@ const SPARK_KEYS: usize = 8;
 
 const WIRE: &str = "histogram_quantile(0.99, sum by (le) (rate(hotpath_function_duration_seconds_bucket{function=~\".*_order_submit_ibkr_wire\"}[5m])))";
 
-pub async fn run(state: &Shared, _args: &[&str]) -> Result<String> {
+/// `expand` shows every `bar_sub_errors_*` series instead of the one
+/// aggregated row. Returns the text and how many series there were (the
+/// keyboard needs the count).
+pub async fn run(state: &Shared, expand: bool) -> Result<(String, usize)> {
     let now = db::now();
     let (sys_open, metric_open) = db::messages::firing_counts(&state.db).await?;
     let prom_up = state.prom.healthy().await;
@@ -90,14 +93,8 @@ pub async fn run(state: &Shared, _args: &[&str]) -> Result<String> {
         };
         rows.push(row(key, gauge_value(key, *value), trend));
     }
-    if !errors.is_empty() {
-        let sum: f64 = errors.iter().filter_map(|(_, v)| *v).sum();
-        rows.push(vec![
-            "bar_sub_errors".to_string(),
-            format!("{} series · Σ {sum:.0}", errors.len()),
-            String::new(),
-        ]);
-    }
+    let (error_rows, error_count) = error_rows(errors, expand);
+    rows.extend(error_rows);
 
     let mut out = String::from("<h3>⏱ Status</h3>");
     out.push_str(&format!(
@@ -129,7 +126,85 @@ pub async fn run(state: &Shared, _args: &[&str]) -> Result<String> {
             "<footer>{with_trend} trend(s) · {MINUTES} min at {STEP} s</footer>"
         ));
     }
-    Ok(out)
+    Ok((out, error_count))
+}
+
+/// The toggle for the `bar_sub_errors_*` row. Empty when nothing errored.
+pub fn keyboard(all: bool, series: usize) -> Vec<Vec<(&'static str, &'static str)>> {
+    if series == 0 {
+        return Vec::new();
+    }
+    if all {
+        vec![vec![("Collapse", "status:top")]]
+    } else {
+        vec![vec![("Show contracts", "status:all")]]
+    }
+}
+
+/// Re-render into the message a button was pressed on.
+pub async fn expand(state: &Shared, chat_id: i64, message_id: i64, all: bool) -> Result<()> {
+    let (text, series) = run(state, all).await?;
+    state
+        .tg
+        .edit_rich(chat_id, message_id, &text, &keyboard(all, series))
+        .await
+}
+
+/// The `bar_sub_errors_*` block: one aggregate row, or one row per contract.
+fn error_rows(
+    errors: Vec<(String, Option<f64>)>,
+    expand: bool,
+) -> (Vec<Vec<String>>, usize) {
+    let error_count = errors.len();
+    let mut rows = Vec::new();
+    if expand && !errors.is_empty() {
+        // Sorted by count so the noisy contracts are the ones that fit first;
+        // no sparkline per row — that would be one range query per contract.
+        let mut expanded: Vec<(String, Option<f64>)> = errors
+            .into_iter()
+            .map(|(key, value)| {
+                (
+                    key.strip_prefix("bar_sub_errors_")
+                        .unwrap_or(&key)
+                        .to_string(),
+                    value,
+                )
+            })
+            .collect();
+        expanded.sort_by(|a, b| {
+            b.1.unwrap_or(0.0)
+                .total_cmp(&a.1.unwrap_or(0.0))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let shown = expanded.len().min(40);
+        for (key, value) in expanded.into_iter().take(shown) {
+            rows.push(vec![
+                format!("  {key}"),
+                gauge_value(&key, value),
+                String::new(),
+            ]);
+        }
+        if error_count > shown {
+            rows.push(vec![
+                format!("  … {} more", error_count - shown),
+                String::new(),
+                String::new(),
+            ]);
+        }
+    } else if !errors.is_empty() {
+        let sum: f64 = errors.iter().filter_map(|(_, v)| *v).sum();
+        let top = errors
+            .iter()
+            .max_by(|a, b| a.1.unwrap_or(0.0).total_cmp(&b.1.unwrap_or(0.0)))
+            .map(|(key, _)| key.strip_prefix("bar_sub_errors_").unwrap_or(key))
+            .unwrap_or("");
+        rows.push(vec![
+            "bar_sub_errors".to_string(),
+            format!("{} series · Σ {sum:.0} · worst {top}", error_count),
+            String::new(),
+        ]);
+    }
+    (rows, error_count)
 }
 
 fn row(name: &str, value: String, trend: String) -> Vec<String> {
@@ -161,5 +236,44 @@ fn gauge_value(key: &str, value: Option<f64>) -> String {
         format!("{value:.0}")
     } else {
         format!("{value:.2}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn errors() -> Vec<(String, Option<f64>)> {
+        vec![
+            ("bar_sub_errors_EUR.USD".to_string(), Some(2.0)),
+            ("bar_sub_errors_AAPL.SMART".to_string(), Some(9.0)),
+            ("bar_sub_errors_TSLA.SMART".to_string(), None),
+        ]
+    }
+
+    #[test]
+    fn collapsed_is_one_row_with_the_worst_contract() {
+        let (rows, count) = error_rows(errors(), false);
+        assert_eq!(count, 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], "bar_sub_errors");
+        assert!(rows[0][1].contains("3 series"), "{:?}", rows[0]);
+        assert!(rows[0][1].contains("worst AAPL.SMART"), "{:?}", rows[0]);
+        assert!(rows[0][1].contains("Σ 11"), "{:?}", rows[0]);
+    }
+
+    #[test]
+    fn expanded_is_sorted_by_count() {
+        let (rows, count) = error_rows(errors(), true);
+        assert_eq!(count, 3);
+        let names: Vec<_> = rows.iter().map(|r| r[0].trim().to_string()).collect();
+        assert_eq!(names, ["AAPL.SMART", "EUR.USD", "TSLA.SMART"]);
+    }
+
+    #[test]
+    fn keyboard_toggles_only_when_series_exist() {
+        assert!(keyboard(false, 0).is_empty());
+        assert_eq!(keyboard(false, 2)[0][0].1, "status:all");
+        assert_eq!(keyboard(true, 2)[0][0].1, "status:top");
     }
 }
