@@ -264,9 +264,12 @@ impl<const BUFFER_CAPACITY: usize, const NUM_CONSUMERS: usize>
         Self::sort_consumers(&mut consumers);
         let contract_scheduler = self.contract_scheduler.clone();
         #[cfg(not(feature = "backtest"))]
+        let strategy_name = strategy.get_name();
+        #[cfg(not(feature = "backtest"))]
         let thread_handle = std::thread::Builder::new()
-            .name(crate::helpers::thread_name::strategy_thread(&strategy.get_name()))
+            .name(crate::helpers::thread_name::strategy_thread(&strategy_name))
             .spawn(move || {
+                crate::helpers::cpu_affinity::pin_strategy(&strategy_name);
                 use chrono::TimeDelta;
 
                 let strategy_detail = strategy.get_strategy_details();

@@ -17,4 +17,5 @@ pub mod memoise;
 pub mod sentinel;
 /// Worker-thread execution with optional timeouts.
 pub mod sync_timeout;
+pub mod cpu_affinity;
 pub mod thread_name;
