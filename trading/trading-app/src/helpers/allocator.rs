@@ -12,11 +12,8 @@
 //! `sum(delta) == 0`, and nothing is booked for a conversion that could not be
 //! planned.
 //!
-//! Leg 0 delivers the hub's own negative cash before anything else: strategies
-//! keep their balances in their own rows and leg 1 only ever moves *positive*
-//! cash into the hub, so a negative `__unallocated__` row is the hub's debit,
-//! not a strategy's. It is bought back out of the hub's positive balances and
-//! routed through the same `order_ref = UNALLOCATED` FX path.
+//! The hub's own negative cash is delivered from its positives before anything
+//! plans against it: largest debt first, one awaited market order at a time.
 //!
 //! **T+1 caveat** — there is deliberately no settlement guard. A conversion
 //! filled by a previous boot can still show as a debit while it settles, and
@@ -59,108 +56,6 @@ pub const UNALLOCATED: &str = "__unallocated__";
 
 const EPS: f64 = 1e-9;
 
-/// Smallest SGD debt worth delivering. Anything below this is spread dust:
-/// converting it would cost more in spread than the debit itself.
-const FLATTEN_EPS_SGD: f64 = 0.01;
-
-/// What delivering the hub's negatives would cost and produce.
-struct FlattenPlan {
-    /// Hub cash after the deliveries are applied.
-    projected: BTreeMap<String, f64>,
-    /// `(sell, buy, buy units)` conversions to route through the FX path.
-    conversions: Vec<(String, String, f64)>,
-    /// `(currency, SGD bought back)` for the summary.
-    delivered: Vec<(String, f64)>,
-    /// Debts with no positive balance left to pay for them.
-    unresolved: usize,
-}
-
-impl FlattenPlan {
-    /// The replay lane never carries a broker debit, so it never flattens.
-    fn none(cash: &BTreeMap<String, f64>) -> Self {
-        Self {
-            projected: cash.clone(),
-            conversions: Vec::new(),
-            delivered: Vec::new(),
-            unresolved: 0,
-        }
-    }
-}
-
-/// Plans the buy-back of every negative hub balance from the hub's positives.
-///
-/// Largest debt first, paid from the largest positive balance each time, so a
-/// hub holding `{USD +218k, GBP -317, HKD -588}` ends flat in GBP/HKD and
-/// ~905 SGD lighter in USD. A source is never pushed below zero: the delivery
-/// is paid out of cash the hub already holds, which is what keeps it
-/// leverage-neutral. Unpayable debts are left negative and counted.
-fn plan_flatten(cash: &BTreeMap<String, f64>, rates: &BTreeMap<String, f64>) -> FlattenPlan {
-    let mut projected = cash.clone();
-    let mut conversions = Vec::new();
-    let mut delivered = Vec::new();
-    let mut unresolved = 0usize;
-
-    let mut debts: Vec<(String, f64)> = cash
-        .iter()
-        .filter(|(_, qty)| **qty < -EPS)
-        .filter_map(|(ccy, qty)| {
-            let rate = *rates.get(ccy)?;
-            Some((ccy.clone(), -qty * rate))
-        })
-        .filter(|(_, need)| *need > FLATTEN_EPS_SGD)
-        .collect();
-    debts.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-    for (debt, mut need) in debts {
-        let buy_rate = rates[&debt];
-        while need > FLATTEN_EPS_SGD {
-            let source = projected
-                .iter()
-                .filter(|(ccy, qty)| **qty > EPS && **ccy != debt)
-                .map(|(ccy, qty)| {
-                    (
-                        ccy.clone(),
-                        qty * rates.get(ccy).copied().unwrap_or(1.0),
-                    )
-                })
-                .filter(|(_, value)| *value > FLATTEN_EPS_SGD)
-                .max_by(|a, b| a.1.total_cmp(&b.1));
-            let Some((sell, available_sgd)) = source else {
-                break;
-            };
-            let take = need.min(available_sgd);
-            let sell_rate = rates.get(&sell).copied().unwrap_or(1.0);
-            let sell_units = take / sell_rate;
-            let buy_units = take / buy_rate;
-            *projected.entry(sell.clone()).or_default() -= sell_units;
-            *projected.entry(debt.clone()).or_default() += buy_units;
-            tracing::warn!(
-                debt = %debt,
-                sell = %sell,
-                sgd = take,
-                "funding: hub {debt} was negative, converting {sell} to deliver it"
-            );
-            conversions.push((sell, debt.clone(), buy_units));
-            delivered.push((debt.clone(), take));
-            need -= take;
-        }
-        if need > FLATTEN_EPS_SGD {
-            tracing::error!(
-                "funding: hub {debt} short {need:.2} SGD with no positive cash to cover it; \
-                 left negative"
-            );
-            unresolved += 1;
-        }
-    }
-
-    FlattenPlan {
-        projected,
-        conversions,
-        delivered,
-        unresolved,
-    }
-}
-
 /// What a funding pass did, for logging/telemetry.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -171,8 +66,6 @@ pub struct FundingSummary {
     pub allocations: Vec<(String, f64)>,
     /// Capital left in the unallocated hub.
     pub unallocated: f64,
-    /// Hub debits delivered in this pass: `(currency, SGD bought back)`.
-    pub flattened: Vec<(String, f64)>,
 }
 
 /// Per-strategy working set for the allocation solve.
@@ -227,13 +120,15 @@ struct Move {
 ///    knock out, lowest rank first, any strategy whose rationed target is
 ///    below `min_capital`. Non-participating strategies stay at actual equity.
 /// 4. Convert each cash currency to an SGD rate.
-/// 5. Leg 1: payers drain into the hub, cheapest currency first; a payer whose
+/// 5. Deliver the hub's negative cash from its own positives: largest debt
+///    first, one market order at a time, awaiting each fill.
+/// 6. Leg 1: payers drain into the hub, cheapest currency first; a payer whose
 ///    cash is all in positions is pushed negative in its last preferred
 ///    currency (real leverage, cleared on the next sale).
-/// 6. Convert where the projected hub balance cannot cover a receiver in kind:
+/// 7. Convert where the projected hub balance cannot cover a receiver in kind:
 ///    sell the hub's largest surplus, buy the receiver's top preference, place
 ///    a checked funding order and wait up to 60 s for the bought leg to land.
-/// 7. Leg 2: pay receivers from actual hub balances, crediting only currencies
+/// 8. Leg 2: pay receivers from actual hub balances, crediting only currencies
 ///    they accept. Anything left short is logged and counted as pending.
 ///
 /// # Errors
@@ -346,6 +241,38 @@ where
         .map(|(_, b)| b.equity)
         .sum();
     let available = fund_value - frozen;
+
+    // ── FX rates to SGD ────────────────────────────────────────────────
+    let mut rates: BTreeMap<String, f64> = BTreeMap::new();
+    let mut currencies: Vec<String> = books
+        .iter()
+        .flat_map(|b| b.cash.keys().chain(b.fund.cash_prefs.iter()).cloned())
+        .collect();
+    currencies.sort();
+    currencies.dedup();
+    for ccy in currencies {
+        let rate = if ccy == "SGD" {
+            1.0
+        } else {
+            consolidator
+                .get_current_price(
+                    build_contract_from_stock(
+                        &format!("CASH:{ccy}"),
+                        &String::new(),
+                        &"SGD".to_string(),
+                    ),
+                    false,
+                    &[],
+                )
+                .await?
+        };
+        rates.insert(ccy, rate);
+    }
+
+    // ── Deliver the hub's negative cash, then plan against what landed ──
+    let mut projected = flush_hub_debit(&pool, client, &rates).await?;
+    let mut pending = 0usize;
+
     if available < -EPS {
         return Err(format!(
             "funding: non-positive available capital {available}"
@@ -359,7 +286,6 @@ where
             fund_value,
             allocations: Vec::new(),
             unallocated: available.max(0.0),
-            flattened: Vec::new(),
         });
     }
     loop {
@@ -401,49 +327,6 @@ where
         books[i].target = 0.0;
         live.retain(|&x| x != i);
     }
-
-    // ── FX rates to SGD ────────────────────────────────────────────────
-    let mut rates: BTreeMap<String, f64> = BTreeMap::new();
-    let mut currencies: Vec<String> = books
-        .iter()
-        .flat_map(|b| b.cash.keys().chain(b.fund.cash_prefs.iter()).cloned())
-        .collect();
-    currencies.sort();
-    currencies.dedup();
-    for ccy in currencies {
-        let rate = if ccy == "SGD" {
-            1.0
-        } else {
-            consolidator
-                .get_current_price(
-                    build_contract_from_stock(
-                        &format!("CASH:{ccy}"),
-                        &String::new(),
-                        &"SGD".to_string(),
-                    ),
-                    false,
-                    &[],
-                )
-                .await?
-        };
-        rates.insert(ccy, rate);
-    }
-
-    // ── Leg 0: deliver the hub's negative cash ─────────────────────────
-    // A negative `__unallocated__` row is the hub's own debit: strategies hold
-    // their balances in their own rows and leg 1 only ever moves positive cash
-    // into the hub. Deliver it from the hub's positives before anything below
-    // plans against that cash. `projected` carries the correction so the
-    // receiver conversions cannot sell what leg 0 already spent.
-    let plan = if cfg!(feature = "backtest") {
-        FlattenPlan::none(&books[hub].cash)
-    } else {
-        plan_flatten(&books[hub].cash, &rates)
-    };
-    let mut projected = plan.projected;
-    let flatten = plan.conversions;
-    let flattened = plan.delivered;
-    let mut pending = plan.unresolved;
 
     // ── Leg 1: payers drain into the hub (cheapest currency first) ──────
     let mut leg1: Vec<Move> = Vec::new();
@@ -548,8 +431,7 @@ where
     }
 
     // ── Conversions the projected hub balance cannot cover in kind ──────
-    // The hub deliveries go first: they are debts, not allocations.
-    let mut fx: Vec<(String, String, f64)> = flatten;
+    let mut fx: Vec<(String, String, f64)> = Vec::new();
     for receiver in books
         .iter()
         .filter(|b| b.participating && b.fund.weight > EPS && b.delta() > EPS)
@@ -679,9 +561,8 @@ where
 
     tracing::info!(
         "funding: F={fund_value:.2} A={available:.2} unallocated={unallocated:.2} \
-         fx={} flattened={} pending={pending}",
-        fx.len(),
-        flattened.len()
+         fx={} pending={pending}",
+        fx.len()
     );
     for (name, target) in &allocations {
         tracing::info!("funding: {name} -> {target:.2}");
@@ -691,7 +572,6 @@ where
         fund_value,
         allocations,
         unallocated,
-        flattened,
     })
 }
 
@@ -768,6 +648,90 @@ where
         .map_err(|e| format!("funding: {e}"))
 }
 
+/// Delivers the hub's negative cash from its own positive balances.
+///
+/// A negative `__unallocated__` row is the hub's debit: strategies keep their
+/// cash in their own rows and leg 1 only moves positive cash hub-ward. Largest
+/// debt first, paid from the largest positive balance, one market order at a
+/// time; the row is re-read after each fill so the next quantity is settled
+/// cash, not a projection. A source is never drained below zero, so this is
+/// leverage-neutral. No settlement guard: a same-day second run can convert an
+/// unsettled debit twice.
+///
+/// Returns the hub's balances as the DB has them now, for the allocation to
+/// plan against.
+async fn flush_hub_debit<R>(
+    pool: &PgPool,
+    client: &Arc<R>,
+    rates: &BTreeMap<String, f64>,
+) -> Result<BTreeMap<String, f64>, String>
+where
+    R: crate::execution::order_engine::LocalOrderBroker,
+{
+    let mut hub = hub_cash(pool).await?;
+    'hub: loop {
+        let Some(debt) = hub
+            .iter()
+            .filter(|(_, qty)| **qty < -EPS)
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(ccy, _)| ccy.clone())
+        else {
+            break;
+        };
+        let owed = -hub[&debt];
+        let Some(source) = hub
+            .iter()
+            .filter(|(ccy, qty)| **qty > EPS && **ccy != debt)
+            .max_by(|a, b| {
+                (a.1 * rates.get(a.0).copied().unwrap_or(1.0))
+                    .total_cmp(&(b.1 * rates.get(b.0).copied().unwrap_or(1.0)))
+            })
+            .map(|(ccy, _)| ccy.clone())
+        else {
+            tracing::error!("funding: hub {debt} short {owed:.2}, no positive balance covers it");
+            break;
+        };
+        let buy_qty = owed.min(
+            hub[&source] * rates.get(&source).copied().unwrap_or(1.0)
+                / rates.get(&debt).copied().unwrap_or(1.0),
+        );
+        if buy_qty <= EPS {
+            break;
+        }
+
+        let mut order = market_order(Action::Buy, buy_qty);
+        order.order_ref = UNALLOCATED.to_string();
+        let order_ibkr = OrderIBKR::new(
+            build_contract_from_stock(
+                &format!("FX:{debt}/{source}"),
+                &String::new(),
+                &String::new(),
+            ),
+            order,
+            -1,
+        );
+        let filled = order_ibkr.order().total_quantity;
+        OrderEngine::place_order_checked(pool.clone(), &Arc::downgrade(client), order_ibkr)
+            .await
+            .map_err(|e| format!("funding: hub {source} -> {debt} rejected: {e}"))?;
+
+        // Await the row, not a projection.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            hub = hub_cash(pool).await?;
+            if hub.get(&debt).copied().unwrap_or(0.0) + EPS >= -owed + filled {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                tracing::error!("funding: hub {debt} fill did not arrive in 60s");
+                break 'hub;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    Ok(hub)
+}
+
 /// Every `CASH:*` balance the hub holds.
 async fn hub_cash(pool: &PgPool) -> Result<BTreeMap<String, f64>, String> {
     let mut db = crate::database::db::DbDirect::connect(pool);
@@ -786,58 +750,4 @@ async fn hub_cash(pool: &PgPool) -> Result<BTreeMap<String, f64>, String> {
         }
     }
     Ok(cash)
-}
-
-#[cfg(test)]
-mod flatten_tests {
-    use super::*;
-
-    fn cash(pairs: &[(&str, f64)]) -> BTreeMap<String, f64> {
-        pairs.iter().map(|(c, q)| ((*c).to_string(), *q)).collect()
-    }
-
-    fn rates() -> BTreeMap<String, f64> {
-        cash(&[("SGD", 1.0), ("USD", 1.3), ("GBP", 1.7)])
-    }
-
-    #[test]
-    fn delivers_a_hub_debit_from_the_largest_positive() {
-        let plan = plan_flatten(&cash(&[("USD", 1000.0), ("GBP", -100.0)]), &rates());
-        assert_eq!(plan.conversions.len(), 1);
-        let (sell, buy, buy_units) = &plan.conversions[0];
-        assert_eq!((sell.as_str(), buy.as_str()), ("USD", "GBP"));
-        assert!((buy_units - 100.0).abs() < 1e-9);
-        assert!(plan.projected["GBP"].abs() < 1e-9);
-        assert!((plan.projected["USD"] - (1000.0 - 170.0 / 1.3)).abs() < 1e-9);
-        assert_eq!(plan.unresolved, 0);
-        assert_eq!(plan.delivered, vec![("GBP".to_string(), 170.0)]);
-    }
-
-    #[test]
-    fn leaves_dust_alone() {
-        let plan = plan_flatten(&cash(&[("USD", 1000.0), ("GBP", -0.004)]), &rates());
-        assert!(plan.conversions.is_empty());
-        assert_eq!(plan.unresolved, 0);
-        assert_eq!(plan.projected, cash(&[("USD", 1000.0), ("GBP", -0.004)]));
-    }
-
-    #[test]
-    fn caps_the_delivery_at_the_available_cash() {
-        let plan = plan_flatten(&cash(&[("USD", 50.0), ("GBP", -100.0)]), &rates());
-        assert_eq!(plan.conversions.len(), 1);
-        // 50 USD = 65 SGD, so only 65/1.7 GBP can be bought back.
-        assert!((plan.projected["GBP"] + (100.0 - 65.0 / 1.7)).abs() < 1e-9);
-        assert!(plan.projected["USD"].abs() < 1e-9);
-        assert_eq!(plan.unresolved, 1);
-    }
-
-    #[test]
-    fn clean_hub_plans_nothing() {
-        let input = cash(&[("USD", 1000.0), ("SGD", 25.0)]);
-        let plan = plan_flatten(&input, &rates());
-        assert!(plan.conversions.is_empty());
-        assert!(plan.delivered.is_empty());
-        assert_eq!(plan.unresolved, 0);
-        assert_eq!(plan.projected, input);
-    }
 }
