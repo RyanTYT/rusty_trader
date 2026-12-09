@@ -554,9 +554,12 @@ impl SyncOps for SyncerEngine {
 /// broker_currency: Broker "fx_map"
 /// Reconciles `CASH:<currency>` rows against the account's cash balances.
 ///
-/// Only discrepancies of at least 1000 units are written, because IBKR reports
-/// small drift. The base currency is stored as `SGD`; a non-base currency is
-/// priced into SGD for the average cost.
+/// Only real currency rows are compared: IBKR also reports a `BASE`
+/// pseudo-currency whose `CashBalance` is the *total* converted into the base
+/// currency, and treating that as a balance would overwrite the base
+/// currency's cash with the sum of everything else. A discrepancy above one
+/// cent is corrected by setting the row to the broker's value (zeroed first,
+/// then written, so the additive upsert stores the conversion rate verbatim).
 async fn sync_fx_positions<MarketBroker, PositionsBroker>(
     consolidator: &MarketBroker,
     client: &PositionsBroker,
@@ -585,40 +588,26 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
                     .key
                     .strip_prefix("$LEDGER-")
                     .unwrap_or(&account_value.key);
-                if key == "CashBalance" {
-                    let currency = if account_value.currency == "BASE" {
-                        "SGD".to_string()
-                    } else {
-                        account_value.currency
-                    };
-                    broker_currency.insert(
-                        currency,
-                        account_value
-                            .value
-                            .parse::<f64>()
-                            .expect("Expected f64 value from CashBalance AccountValue"),
-                    );
+                if key != "CashBalance" {
+                    continue;
+                }
+                if account_value.currency == "BASE" {
+                    continue;
+                }
+                match account_value.value.parse::<f64>() {
+                    Ok(value) => {
+                        broker_currency.insert(account_value.currency, value);
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            currency = %account_value.currency,
+                            value = %account_value.value,
+                            "FX sync: unparsable CashBalance, skipped"
+                        );
+                    }
                 }
             }
-            #[allow(unused_variables)]
-            Ok(ibapi::prelude::AccountUpdate::PortfolioValue(portfolio_value)) => {
-                continue;
-                // let currency = portfolio_value.contract.currency.as_str();
-                // let currency_balance = portfolio_value.average_cost * portfolio_value.position;
-                // if !broker_currency.contains_key(currency) {
-                //     broker_currency.insert(currency.to_string(), 0.0);
-                // }
-                // broker_currency.insert(
-                //     currency.to_string(),
-                //     broker_currency.get(currency).unwrap() + currency_balance,
-                // );
-            }
-            Ok(ibapi::prelude::AccountUpdate::UpdateTime(_)) => {
-                continue;
-            }
-            Ok(ibapi::prelude::AccountUpdate::End) => {
-                break;
-            }
+            Ok(ibapi::prelude::AccountUpdate::End) => break,
             Err(e) => {
                 tracing::warn!("Encountered Error while syncing FX positions: {e:?}");
                 errors.push(format!(
@@ -626,26 +615,54 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
                 ));
                 break;
             }
+            Ok(_) => {}
         }
     }
 
     // Reconcile FX broker positions
     for currency in fx_map.keys() {
-        if !broker_currency.contains_key(currency) {
-            broker_currency.insert(currency.clone(), 0.0);
-        }
+        broker_currency.entry(currency.clone()).or_insert(0.0);
     }
 
     for (currency, value) in broker_currency {
-        let local_value = fx_map.get(&currency).unwrap_or(&0.0);
-        if (local_value - value).abs() < 1000.0 {
+        let local_value = *fx_map.get(&currency).unwrap_or(&0.0);
+        // A cent is the smallest amount worth writing; anything larger is drift
+        // we force back to the broker's number.
+        if (local_value - value).abs() <= 0.01 {
             continue;
         }
-        tracing::error!("{currency:?}: Local ({local_value}) | Broker ({value})");
-
-        let adjustment = value - local_value;
+        let rate = if currency == "SGD" {
+            Some(1.0)
+        } else {
+            consolidator
+                .get_current_price(
+                    Contract {
+                        symbol: currency.clone().into(),
+                        security_type: Some(ibapi::prelude::SecurityType::ForexPair),
+                        exchange: "IDEALPRO".into(),
+                        currency: "SGD".into(),
+                        ..Default::default()
+                    },
+                    false,
+                    &[],
+                )
+                .await
+                .ok()
+        };
+        let Some(rate) = rate else {
+            tracing::warn!(
+                %currency,
+                local_value,
+                broker_value = value,
+                "FX sync: no CCY/SGD rate, row left unchanged"
+            );
+            continue;
+        };
         tracing::warn!(
-            "Reconciling current & broker FX positions: Adding {adjustment} of {currency}"
+            %currency,
+            local = local_value,
+            broker = value,
+            "FX sync: forcing CASH row to the broker balance"
         );
         let pk = CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
             strategy: default_strategy.to_string(),
@@ -653,42 +670,42 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
             primary_exchange: "".to_string(),
             currency: "SGD".to_string(),
         });
-        let uk = CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
-            quantity: Some(adjustment),
-            avg_price: if currency == "SGD" {
-                Some(1.0)
-            } else {
-                consolidator
-                    .get_current_price(
-                        Contract {
-                            symbol: currency.into(),
-                            security_type: Some(ibapi::prelude::SecurityType::ForexPair),
-                            exchange: "IDEALPRO".into(),
-                            currency: "SGD".into(),
-                            ..Default::default()
-                        },
-                        false,
-                        &[],
-                    )
-                    .await
-                    .ok()
-            },
-            last_updated: None,
-        });
-        #[cfg(feature = "backtest")]
-        let reconcile = current_stock_positions_crud
-            .update_positions_additive(pk, uk)
-            .await;
-        #[cfg(not(feature = "backtest"))]
-        let reconcile = current_stock_positions_crud
-            .update_positions_additive(pk, uk)
-            .await;
-        if let Err(e) = reconcile {
+        // Zero the row first: the additive upsert blends average prices, but a
+        // zeroing delta leaves quantity 0 and avg 0, so the following write
+        // lands at the broker quantity and the live conversion rate exactly.
+        let mut failure = None;
+        if local_value != 0.0 {
+            let uk = CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
+                quantity: Some(-local_value),
+                avg_price: Some(rate),
+                last_updated: None,
+            });
+            if let Err(e) = current_stock_positions_crud
+                .update_positions_additive(pk.clone(), uk)
+                .await
+            {
+                failure = Some(e);
+            }
+        }
+        if failure.is_none() && value != 0.0 {
+            let uk = CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
+                quantity: Some(value),
+                avg_price: Some(rate),
+                last_updated: None,
+            });
+            if let Err(e) = current_stock_positions_crud
+                .update_positions_additive(pk, uk)
+                .await
+            {
+                failure = Some(e);
+            }
+        }
+        if let Some(e) = failure {
             tracing::error!(
                 "Error trying to update current stock positions for reconciliation of FX positions: {e:?}"
             );
-            errors.push(format!("Error trying to update current stock positions for reconciliation of FX positions: {e:?}"))
-        };
+            errors.push(format!("Error trying to update current stock positions for reconciliation of FX positions: {e:?}"));
+        }
     }
 }
 
