@@ -51,6 +51,38 @@ pub mod unknown;
 
 pub mod helpers;
 
+use ibapi::prelude::Contract;
+
+use crate::market_data::feed::DataSubscription;
+use ibapi::prelude::RealtimeWhatToShow;
+use crate::strategy::strategy::StrategyEnum;
+
+/// One roster entry: the strategy and the subscriptions it needs.
+///
+/// Built by [`StrategyExecutor::init`](crate::strategy::strategy::StrategyExecutor::init):
+/// a strategy that takes its own instance resolves its contracts and hands
+/// both back, so the app never has to know which contract set a strategy
+/// wants.
+pub struct StrategyParameters {
+    /// The strategy instance itself.
+    ///
+    /// Public (rather than `pub(crate)`) so integration tests can build rosters.
+    pub strategy: StrategyEnum,
+    /// Contracts to subscribe for the strategy, with their realtime stream.
+    ///
+    /// Public for tests. Warm-up is sized from these, so keep the list
+    /// conservative — every subscription costs a ring slot.
+    pub subscribed_contracts: Vec<DataSubscription>,
+}
+
+/// Bar subscriptions (`Trades`) for a strategy's contract set.
+pub(crate) fn trade_subscriptions(contracts: Vec<Contract>) -> Vec<DataSubscription> {
+    contracts
+        .into_iter()
+        .map(|c| DataSubscription::new(c, RealtimeWhatToShow::Trades))
+        .collect()
+}
+
 // ─── Backtest strategy spec ──────────────────────────────────────────────
 // The JSON-defined per-strategy config (backtest.json). Lives in the
 // strategy module (not the backtester) so the backtester can depend on it
