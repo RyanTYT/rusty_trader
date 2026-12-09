@@ -31,7 +31,10 @@ pub async fn run(state: &Shared, args: &[&str]) -> Result<String> {
     if ids.is_empty() {
         let mut out = "<b>usage</b> <code>/cancel &lt;id&gt; [, &lt;id&gt; ...]</code>".to_string();
         if !junk.is_empty() {
-            out.push_str(&format!("\nignored: <code>{}</code>", junk.join(", ")));
+            out.push_str(&format!(
+                "\nignored: <code>{}</code>",
+                crate::tg::render::escape(&junk.join(", "))
+            ));
         }
         return Ok(out);
     }
@@ -39,7 +42,10 @@ pub async fn run(state: &Shared, args: &[&str]) -> Result<String> {
     let cancelled = db::commands::cancel(&state.db, &ids, db::now()).await?;
     let mut out = format!("<b>cancelled {cancelled} of {}</b>", ids.len());
     if !junk.is_empty() {
-        out.push_str(&format!(" · ignored: <code>{}</code>", junk.join(", ")));
+        out.push_str(&format!(
+            " · ignored: <code>{}</code>",
+            crate::tg::render::escape(&junk.join(", "))
+        ));
     }
     Ok(out)
 }

@@ -71,7 +71,9 @@ async fn render(state: &Shared, roster: &Roster) -> String {
     }
     if let Some(threads) = state.prom.instant("hotpath_threads").await.unwrap_or(None) {
         out.push_str(&format!(
-            "<footer>{threads:.0} threads total · ❌ = no CPU series for its thread</footer>"
+            "<footer>process: {threads:.0} threads · strategies live {}/{} · ❌ = no CPU series</footer>",
+            roster.live_count(),
+            roster.expected_count()
         ));
     }
     out
