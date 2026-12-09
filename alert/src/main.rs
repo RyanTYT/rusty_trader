@@ -13,6 +13,7 @@ mod streams;
 mod tg;
 mod thread_name;
 mod trading;
+mod trading_container;
 mod web;
 
 use std::sync::Arc;

@@ -51,6 +51,9 @@ pub async fn run(state: Shared) -> Result<()> {
             }
             _ = sleep(Duration::from_secs(30)) => {}
         }
+        if let Err(e) = crate::trading_container::ensure_epoch(&state).await {
+            tracing::warn!("logs: container epoch check failed: {e:#}");
+        }
         cursor = drain(&state, &pool, cursor).await?;
     }
 }

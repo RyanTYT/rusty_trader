@@ -26,8 +26,22 @@ pub struct Config {
     pub trading_container: String,
     /// Trading app base URL for `/account`.
     pub trading_api_url: String,
-    /// Docker socket, used only by `/restart`.
+    /// Docker socket, used only by `/restart` and the container-epoch check.
     pub docker_socket: String,
+    /// An identical ERROR log older than this is re-posted as a new message
+    /// instead of editing the old one (`ALERT_LOG_REPEAT_SECS`, default 1 h).
+    pub log_repeat_secs: i64,
+    /// How often the trading container identity is polled (`ALERT_EPOCH_CHECK_SECS`).
+    pub epoch_check_secs: i64,
+}
+
+/// A positive integer env var, falling back to `default` when unset or invalid.
+fn secs(name: &str, default: i64) -> i64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
 }
 
 impl Config {
@@ -72,6 +86,8 @@ impl Config {
                 .unwrap_or_else(|_| "http://trading-bot:8000".to_string()),
             docker_socket: std::env::var("DOCKER_SOCKET")
                 .unwrap_or_else(|_| "/var/run/docker.sock".to_string()),
+            log_repeat_secs: secs("ALERT_LOG_REPEAT_SECS", 3_600),
+            epoch_check_secs: secs("ALERT_EPOCH_CHECK_SECS", 30),
         })
     }
 }
