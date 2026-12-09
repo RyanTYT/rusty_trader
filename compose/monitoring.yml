@@ -11,18 +11,19 @@
 # template: every __ALERT_TOKEN__ is replaced with $ALERT_TOKEN (default
 # "dev") at container start, because Alertmanager cannot read env vars.
 #
-# The whole stack is pinned to the cores reserved for monitoring (see the
-# cpuset comment on prometheus), never the cores trading-bot or db run on.
+# The whole stack is pinned to MONITORING_CPUSET, never the cores trading-bot
+# runs on. Defaults assume a four-vCPU VM (db+monitoring on 0, trading on 1-3);
+# on a six-vCPU VM set DB_CPUSET=0 TRADING_CPUSET=1-4 MONITORING_CPUSET=5.
 name: autotrader-monitoring
 
 services:
   prometheus:
     image: prom/prometheus:latest
     restart: always
-    # CPU reservation: db runs on 0, trading-bot on 1-4, monitoring on 5. The
-    # prod VM has six vCPUs; keep this in step with the VM size. Prometheus
-    # compaction and Grafana queries must never steal a trading core.
-    cpuset: "5"
+    # CPU reservation, from MONITORING_CPUSET (default 0). Prometheus
+    # compaction and Grafana queries must never steal a trading core, so this
+    # must be a core outside TRADING_CPUSET.
+    cpuset: "${MONITORING_CPUSET:-0}"
     volumes:
       - ../infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../infra/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
@@ -36,7 +37,7 @@ services:
   alertmanager:
     image: prom/alertmanager:latest
     restart: always
-    cpuset: "5"
+    cpuset: "${MONITORING_CPUSET:-0}"
     ports:
       - 9093:9093
     volumes:
@@ -62,7 +63,7 @@ services:
   alert:
     image: rusty_trader/alert:${IMAGE_TAG:-latest}
     restart: always
-    cpuset: "5"
+    cpuset: "${MONITORING_CPUSET:-0}"
     volumes:
       - alert-data:/data
       # /restart is a Docker API write; see commands/restart for the guards.
@@ -83,7 +84,7 @@ services:
   grafana:
     image: grafana/grafana:latest
     restart: always
-    cpuset: "5"
+    cpuset: "${MONITORING_CPUSET:-0}"
     ports:
       - 3001:3000
     volumes:
@@ -104,7 +105,7 @@ services:
   autoheal:
     image: willfarrell/autoheal:latest
     restart: always
-    cpuset: "5"
+    cpuset: "${MONITORING_CPUSET:-0}"
     network_mode: none
     volumes:
       - /etc/localtime:/etc/localtime:ro
