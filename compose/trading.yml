@@ -42,7 +42,7 @@ services:
     # server on 4. The boot log warns about the sharing.
     cpuset: "1-4"
     volumes:
-      - ${IBC_CONFIG_PATH:-../infra/ib-gateway/IBCMacos-3.20.0/config.ini}:/IBCLinux-3.21.2/config.ini:ro
+      - ${IBC_CONFIG_PATH:-../infra/ib-gateway/IBCMacos-3.20.0/config.ini}:/IBCLinux-3.24.2/config.ini:ro
       - orders-data:/data/orders
     environment:
       - PYTHONUNBUFFERED=1

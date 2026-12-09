@@ -7,7 +7,7 @@ its own Compose project and can be started, stopped, and rebuilt independently.
 |---|---|---|---|
 | Trading | `compose/trading.yml` | `db`, `trading-bot`, optional `hotpath-console` | `autotrader-trading` |
 | Platform | `compose/platform.yml` | `backend`, `llm_service`, `scraper` | `autotrader-platform` |
-| Monitoring | `compose/monitoring.yml` | `prometheus`, `alertmanager`, `grafana`, `autoheal` | `autotrader-monitoring` |
+| Monitoring | `compose/monitoring.yml` | `prometheus`, `alertmanager`, `alert`, `grafana`, `autoheal` | `autotrader-monitoring` |
 | Tests | `compose/tests.yml` | `test-db`, `test-trading-bot`, `backtester`, `optimizer` | `autotrader-tests` |
 | Data pulling | `scripts/data_puller/docker-compose.yml` | `tws`, `pull-1min` | `autotrader-data` |
 
@@ -48,6 +48,7 @@ Or:
 ```bash
 bin/autotrader build trading
 bin/autotrader build platform
+bin/autotrader build monitoring alert
 bin/autotrader build tests
 ```
 
@@ -65,10 +66,15 @@ docker compose --env-file .env -f compose/trading.yml up -d
 `config.ini` into `/opt/autotrader/shared/`, switches `/opt/autotrader/current`,
 and starts the stacks in order.
 
+By default only the `trading` and `monitoring` stacks are deployed; the
+`platform` stack (`backend`, `llm_service`, `scraper`) is opt-in and is stopped
+if it was running. Add `--with-platform` to build and start it.
+
 ```bash
 bin/autotrader deploy
 bin/autotrader deploy --tag 20261120-1200-abc1234
 bin/autotrader deploy --without-console
+bin/autotrader deploy --with-platform
 bin/autotrader rollback --previous
 ```
 
@@ -80,7 +86,7 @@ forced to `/opt/autotrader/shared/ib-gateway/config.ini`.
 `bin/autotrader deploy --without-console`; for manual starts use
 `HOTPATH_CONSOLE=0 bin/autotrader up trading`.
 
-After a successful deploy, `bin/autotrader deploy` keeps the newest **3 release
+After a successful deploy, `bin/autotrader deploy` keeps the newest **2 release
 tags per service** and lists older tags before removing them. The prompt
 defaults to removal; press `n` to keep them. Control it with:
 
@@ -99,11 +105,11 @@ a release whose images are still retained.
 Cross-stack `depends_on` is not possible in Compose, so start in this order:
 
 1. `trading` — owns `db` and `trading-bot`.
-2. `platform` — `backend` resolves `db` on the shared network.
+2. `platform` — optional; `backend` resolves `db` on the shared network.
 3. `monitoring` — Prometheus scrapes `trading-bot:6772`.
 
 ```bash
-bin/autotrader up all
+bin/autotrader up all   # dev: includes platform
 ```
 
 or individually:
@@ -204,6 +210,7 @@ project prefixes:
 - `autotrader_llm_settings`
 - `autotrader_prometheus-data`
 - `autotrader_alertmanager-data`
+- `autotrader_alert-data`
 - `autotrader_grafana-data`
 - `autotrader_tests_orders`
 
@@ -230,6 +237,13 @@ cp infra/alertmanager/alertmanager.example.yml infra/alertmanager/alertmanager.y
 ```dotenv
 ALERTMANAGER_CONFIG=../infra/alertmanager/alertmanager.yml
 ```
+
+## Alert bot
+
+The `alert` service (built from `alert/`, image `rusty_trader/alert:<tag>`) sends
+Telegram alerts and can restart guarded containers through the mounted Docker
+socket. It reads `TG_BOT_TOKEN`, `TG_CHAT_ID`, and `ALERT_TOKEN` from the prod
+`.env`; set them before deploying. It is part of the default `monitoring` stack.
 
 ## Paths
 
