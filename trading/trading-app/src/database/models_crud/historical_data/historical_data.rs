@@ -1607,14 +1607,16 @@ impl HistoricalDataOps for HistoricalDataCRUD<'_> {
                 };
                 let sql_query_str = format!(
                     r#"
+                        -- IBKR forex bars carry no volume, so the VWAP
+                        -- degenerates to the plain mean of the series.
                         SELECT
-                            SUM({} * volume) / NULLIF(SUM(volume), 0) AS vwap
+                            avg({}) AS vwap
                         FROM market_data.historical_forex_data
                         WHERE pair = $1
                           -- Convert now() to Eastern, truncate to the day,
                           -- then cast back to timestamptz
                           AND time >= ({now_sql} AT TIME ZONE '{}')::date
-                        GROUP BY stock;
+                        GROUP BY pair;
                         "#,
                     vwap_bar_value.as_str(),
                     timezone.unwrap_or("US/Eastern".to_string())
