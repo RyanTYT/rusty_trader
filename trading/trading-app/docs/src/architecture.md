@@ -193,10 +193,14 @@ Details, including warm-up, fill models, funding and output, are in
   thread unpinned.
 
   The compose stacks hand the process a cpuset rather than the whole VM, so
-  the table's logical slots map onto those ids: `db` is pinned to core 0,
-  `trading-bot` to `1-4` and the monitoring stack to 5, which makes
-  main=1, producer=db consumer=2, strategies=3 and HTTP=4. Host-level
-  pinning is the outer layer; this mapping is the inner one.
+  the table's logical slots map onto those ids. `DB_CPUSET` (default 0),
+  `TRADING_CPUSET` (default `1-3`) and `MONITORING_CPUSET` (default 0) are
+  env vars; with the four-vCPU defaults `trading-bot` resolves to
+  main=1, producer=db consumer=2, strategies=2 and HTTP=3. On six vCPUs use
+  `1-4` / `5`, which gives strategies 3..4. Host-level pinning is the outer
+  layer; this mapping is the inner one. A cpuset the daemon cannot satisfy
+  aborts `docker compose up` before the app starts, so the process itself
+  only ever sees a valid mask.
 - The database pool is the only shared mutable resource across tasks; DB
   sessions are short-lived and never held across IBKR calls.
 - `PoolState` is shared by the four sleeves of one run (single-thread class);
