@@ -13,7 +13,7 @@
 //! postcard-encoded `Vec<OrderIBKR>`. The file is named by the
 //! `ORDERS_FILE_PATH` environment variable and is opened once per process by
 //! [`OrderStore::open`](crate::execution::fx_backed_up_order::OrderStore::open). Keys are always the plain strategy (for example
-//! `"blended5"`); the `"{strategy}:{price}"` form only exists inside an order's
+//! `"fund"`); the `"{strategy}:{price}"` form only exists inside an order's
 //! `order_ref`, where it doubles as the price memo used by
 //! [`OrderStore::remove_all_valid_orders`](crate::execution::fx_backed_up_order::OrderStore::remove_all_valid_orders).
 //!

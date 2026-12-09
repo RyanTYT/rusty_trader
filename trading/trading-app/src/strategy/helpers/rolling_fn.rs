@@ -1360,8 +1360,8 @@ impl RollingBeta {
 /// non-stationary. A fractional `d` finds the minimum differentiation that
 /// still achieves stationarity, preserving the maximum long-memory of the
 /// trend — yielding a richer, higher-IC momentum feature than simple
-/// returns. Used by `fractional_momentum` as the cross-sectional ranking
-/// signal (the FD value is z-scored per instrument for comparability).
+/// returns. Used as a cross-sectional ranking signal (the FD value is
+/// z-scored per instrument for comparability).
 ///
 /// The binomial-expansion weights `w_k = ∏_{i=1..k} (i − 1 − d) / i` (with
 /// `w_0 = 1`) decay like `k^(d−1)` for `d < 1`, so the series is truncatable.

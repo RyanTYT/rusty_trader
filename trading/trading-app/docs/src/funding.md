@@ -77,7 +77,7 @@ the bare strategy as `order_ref` and are submitted; failures are re-parked.
 
 ## The fund layer
 
-The `blended5` fund runs four sleeves against one pool. `PoolState` is **per
+The fund layer runs several sleeves against one pool. `PoolState` is **per
 run**, not process-global:
 
 - It is created lazily by `FundGate::new` on the constructing thread; a

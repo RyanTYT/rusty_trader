@@ -7,13 +7,13 @@
 //! order), operating on a SHARE-SPACE book the POOL owns for it:
 //!
 //! **The book carry (the load-bearing legacy semantics).** Heads are
-//! delta-emitters — connors emits only entries + exit flats; held positions
+//! delta-emitters — sleeves emit only entries + exit flats; held positions
 //! are carried implicitly. The legacy `FundBook` kept each sub's FULL book
 //! (`sub_cur`: fresh chain outputs overwrite, unnamed syms retain their last
 //! value, explicit zeros KEPT) and re-emitted the full basket every row, so
 //! the scale pass reached HELD positions. Without the same carry, a cap
 //! scales only fresh entries and the held book compounds unbounded (the
-//! first P2 solo run: connors 10k → 737k, cash −3.9M — the cap never touched
+//! first solo run: 10k → 737k, cash −3.9M — the cap never touched
 //! held positions). The POOL therefore owns ONE `BTreeMap<sym, i64>` per
 //! participant (inside [`PoolState`](crate::strategy_wrappers::gates::impls::fund_gate), keyed by producer idx) with exactly the legacy
 //! `sub_cur` semantics:
@@ -175,8 +175,8 @@ pub const FUND_RING: usize = 128;
 pub const FUND_BUCKET_SPAN: u32 = 5;
 
 /// Ring producer capacity = the fund's sleeve count (const generic on
-/// [`MpscRingBuffer`](crate::strategy_wrappers::gates::impls::mpsc) — minting beyond it panics by design; the blended5 fund
-/// has exactly four sleeves).
+/// [`MpscRingBuffer`](crate::strategy_wrappers::gates::impls::mpsc) — minting beyond it panics by design, because the fund
+/// runs exactly as many sleeves as producers).
 pub const FUND_PRODUCERS: usize = 4;
 
 /// One participant's slot vintage — the ring's payload (Pass 3b: the push
@@ -964,7 +964,7 @@ fn pooled_intents(
 /// The per-sleeve fund cap gate. One instance per sleeve, chained before
 /// [`SharesGate`](crate::strategy_wrappers::gates::impls::shares) (see `sleeve.rs` `with_fund_gate`).
 pub struct FundGate {
-    /// Owning sleeve's engine strategy name (`"blended5_<key>"`) — excluded
+    /// Owning sleeve's engine strategy name (`"<fund>_<key>"`) — excluded
     /// from the peer gross (its own gross comes from its own book).
     own: String,
     /// Last-known-price cache (legacy `FundBook::last_px` idiom: freshly
@@ -1307,7 +1307,7 @@ impl GateLogic for FundGate {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// FUND LEDGER — sizing-base state machine (py `Blended5Fund`
+// FUND LEDGER — sizing-base state machine (py `Fund`
 // SleeveEqLedger port). SEPARATE struct, same file (user ruling): the
 // ledger IS fund logic and the FundGate/pool wiring requires it, but it
 // drives a DIFFERENT lever (the sleeve `sc` sizing stamp upstream of the

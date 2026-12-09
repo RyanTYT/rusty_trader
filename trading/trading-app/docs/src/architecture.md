@@ -11,7 +11,7 @@ flowchart LR
     OUS["order_update_stream<br/>status / open / exec"]
     SY["syncer<br/>startup / reconnect"]
     ST["strategy<br/>outcomes"]
-    SW["strategy_wrappers<br/>gates, blended5 fund"]
+    SW["strategy_wrappers<br/>gates, fund"]
     EX["execution<br/>orders, fills"]
     DB[("database<br/>TimescaleDB")]
     SRV["server<br/>read-only API"]
@@ -54,7 +54,7 @@ flowchart LR
 | --- | --- | --- |
 | `database` | Models, CRUD, executors, table accessors | `Exec`, `DbTxn`, `DbDirect`, `DbTables`, `CRUD`, `DbError` |
 | `market_data` | Consolidation, prices, rings, consumers | `Consolidator`, `DataSubscription`, SPMC producers/consumers, `PriceSupplier` |
-| `strategy` | Strategy contract, intents, fund | `Strategy`, `BarUpdateOutcome`, `StrategyDetails`, `blended5_fund` |
+| `strategy` | Strategy contract, intents, fund | `Strategy`, `BarUpdateOutcome`, `StrategyDetails`, `fund` |
 | `strategy_wrappers` | Gate/chain composition | `GateLogic`, `FundGate`, `PoolState` |
 | `execution` | Orders, fills, sync | `OrderEngine`, `OrderIBKR`, `OrderStore`, `SyncerEngine`, `OrderUpdateStreamController` |
 | `backtester` | Historical replay over the production strategy code | `run`, `BacktestClient`, `HistoricalData`, `Accounts` |
@@ -128,7 +128,7 @@ flowchart LR
 
 ## Fund layer
 
-The `blended5` fund runs four sleeves against one pool:
+The fund layer runs several sleeves against one pool:
 
 - Each sleeve is a `SleeveExecutor` with its own gate chain; `FundGate` is the
   gate that participates in the fund.
