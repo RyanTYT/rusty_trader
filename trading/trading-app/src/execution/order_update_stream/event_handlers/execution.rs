@@ -142,7 +142,7 @@ pub async fn on_execution_update<MarketBroker, OrderBroker>(
 ) -> Result<(), String>
 where
     MarketBroker: ContractBroker,
-    OrderBroker: OrderRouter + Send + Sync + 'static,
+    OrderBroker: OrderRouter + ContractBroker + Send + Sync + 'static,
 {
     let contract = {
         consolidator
@@ -447,7 +447,7 @@ async fn place_backed_up_orders<OrderBroker>(
     backed_up_orders: Arc<OrderStore>,
     strategy_name: &str,
 ) where
-    OrderBroker: OrderRouter,
+    OrderBroker: OrderRouter + ContractBroker,
 {
     let mut db = crate::database::db::DbDirect::connect(&pool);
     let mut current_positions_crud = db.current_positions(&asset_type);

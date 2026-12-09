@@ -220,7 +220,7 @@ impl OrderUpdateStreamController {
     where
         F: OrderFeed + 'static,
         MarketBroker: ContractBroker + Send + Sync + 'static,
-        OrderBroker: OrderRouter + Send + Sync + 'static,
+        OrderBroker: OrderRouter + ContractBroker + Send + Sync + 'static,
     {
         // https://ibridgepy.com/ib-api-knowledge-base/#step1-1-17
         // openOrder( ) is triggered twice automatically. When the order is initially accepted and when the order is fully executed. When the order is initially accepted, you would get an openOrder( ) and orderStatus( ) call back. Then if there are partial fills or any other status changes you would receive additional orderStatus( ) call back. Then if you receive additional orderStatus( ) call back, when the order fully executes you would get a final orderStatus( ) followed by an openOrder( ) and then receive the execDetails( ) and commissionReport( ). If you invoke reqOpenOrders( ), it will only relay the last orderStatus( ) of any current working order.
@@ -250,9 +250,7 @@ impl OrderUpdateStreamController {
             .spawn(move || {
                 // Shares the main thread's core by design: this stream is the
                 // other half of the live control plane.
-                crate::helpers::cpu_affinity::pin_current(
-                    crate::helpers::cpu_affinity::Role::Main,
-                );
+                crate::helpers::cpu_affinity::pin_current(crate::helpers::cpu_affinity::Role::Main);
                 let rt_handle = tokio::runtime::Builder::new_current_thread()
                     .thread_name("order_update_stream")
                     .enable_all()
@@ -349,7 +347,7 @@ async fn on_order_update_received<MarketBroker, OrderBroker>(
 ) -> Result<(), String>
 where
     MarketBroker: ContractBroker + Send + Sync + 'static,
-    OrderBroker: OrderRouter + Send + Sync + 'static,
+    OrderBroker: OrderRouter + ContractBroker + Send + Sync + 'static,
 {
     match order_update {
         OrderUpdate::OrderStatus(status) => {

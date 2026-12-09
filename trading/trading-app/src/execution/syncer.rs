@@ -168,7 +168,7 @@ pub trait SyncOps {
         backed_up_orders: Arc<OrderStore>,
     ) -> Result<(), String>
     where
-        Broker: PositionsTracker + OrderRouter + Send + Sync + 'static,
+        Broker: PositionsTracker + OrderRouter + ContractBroker + Send + Sync + 'static,
         MarketBroker: PriceSupplier + ContractBroker + Send + Sync;
     /// Rebuilds the resting open-order book.
     ///
@@ -218,7 +218,7 @@ impl SyncOps for SyncerEngine {
         backed_up_orders: Arc<OrderStore>,
     ) -> Result<(), String>
     where
-        Broker: PositionsTracker + OrderRouter + Send + Sync + 'static,
+        Broker: PositionsTracker + OrderRouter + ContractBroker + Send + Sync + 'static,
         MarketBroker: PriceSupplier + ContractBroker + Send + Sync,
     {
         let mut subscription = client
