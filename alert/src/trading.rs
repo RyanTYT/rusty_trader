@@ -19,6 +19,9 @@ pub struct Snapshot {
     pub total_sgd: f64,
     pub reconcile: Reconciliation,
     pub open_orders: i64,
+    /// Newest `last_updated` across the book rows behind `reconcile`.
+    #[serde(default)]
+    pub book_updated_at: Option<String>,
     pub updated_at: String,
 }
 
@@ -27,6 +30,14 @@ pub struct Broker {
     pub account: String,
     pub net_liquidation: Option<f64>,
     pub total_cash: Option<f64>,
+    #[serde(default)]
+    pub base_currency: String,
+    /// Cash held in the base currency. `BASE` rows are totals, not balances.
+    #[serde(default)]
+    pub base_cash: Option<f64>,
+    /// True when `base_cash` was backed out of `total_cash`.
+    #[serde(default)]
+    pub base_cash_derived: bool,
     pub cash: Vec<Cash>,
     pub fetched_at: String,
 }
@@ -67,6 +78,9 @@ pub enum RowStatus {
 pub struct Cash {
     pub currency: String,
     pub quantity: f64,
+    /// SGD valuation at the FX syncer's own rate; `None` without a pair.
+    #[serde(default)]
+    pub sgd: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
