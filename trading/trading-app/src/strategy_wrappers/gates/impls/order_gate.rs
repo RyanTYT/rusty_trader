@@ -76,8 +76,8 @@ pub struct OrderGate {
     ttl: u8,
     /// Monotonic emit-descriptor counter (unique per process).
     seq: u64,
-    /// Hybrid flag (construction-time run param `RunParams.hyb`, formerly
-    /// the `BLENDED5_HYB` env seam). OFF = byte-identical
+    /// Hybrid flag (construction-time run param `RunParams.hyb`, formerly an
+    /// environment-variable seam). OFF = byte-identical
     /// pass-through: legacy PendingDbQuery/emit arms never see limit
     /// intents and no resting state is recorded.
     active: bool,

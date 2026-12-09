@@ -1,5 +1,5 @@
 //! SharesGate — tail conversion gate of a sleeve chain (battery-exact mirror
-//! of `promoted/blended5_fund/sleeves/base.py::SharesGate`).
+//! of the reference implementation's `SharesGate`).
 //!
 //! PURE conversion — no equity read, no scaling of its own. The battery
 //! compound scale must already sit on every intent (`it.sc`, stamped by an
@@ -9,7 +9,7 @@
 //!
 //! `emit_zero_flat` reproduces the battery CompBook/SigStrat tail (B9
 //! 272-306, SH 448-451): named cells truncating to 0 shares emit an explicit
-//! 0 target. Default false (production connors anchor semantics: skip).
+//! 0 target. Default false (production anchor semantics: skip).
 
 use crate::strategy_wrappers::gate::GateLogic;
 use crate::strategy_wrappers::intent::intent_share;
