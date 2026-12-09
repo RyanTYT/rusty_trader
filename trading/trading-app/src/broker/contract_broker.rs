@@ -98,10 +98,10 @@ impl ContractBroker for Client {
 #[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
 impl ContractBroker for Arc<Client> {
     async fn get_validated_contract(&self, contract: &Contract) -> Option<Contract> {
-        (*self).get_validated_contract(contract).await
+        self.as_ref().get_validated_contract(contract).await
     }
     async fn get_contract_details(&self, contract: &Contract) -> Option<ContractDetails> {
-        (*self).get_contract_details(contract).await
+        self.as_ref().get_contract_details(contract).await
     }
 }
 
