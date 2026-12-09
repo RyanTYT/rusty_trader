@@ -397,12 +397,15 @@ impl OrderEngine {
                             tracing::error!(
                                 "Failed to convert instituional account-level order types"
                             );
-                            return Err("Failed to convert instituional account-level order types");
+                            return Err(
+                                "Failed to convert institutional account-level order types"
+                                    .to_string(),
+                            );
                         }
                     };
                     if order_ibkr.order.order_type == Some(ibapi::orders::OrderType::Limit) {
                         tracing::error!("Limit order on order_ibkr and wrong FX contract!");
-                        return Err("Limit order on order_ibkr and wrong FX contract!");
+                        return Err("Limit order on order_ibkr and wrong FX contract!".to_string());
                     }
                     match client.get_validated_contract(&order_ibkr.contract).await {
                         Some(contract) => order_ibkr.contract = contract,
