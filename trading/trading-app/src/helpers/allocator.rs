@@ -711,6 +711,10 @@ where
             -1,
         );
         let filled = order_ibkr.order().total_quantity;
+        if filled <= EPS {
+            tracing::warn!("funding: skipping {debt} debt of {owed:.2}: order quantity floors to zero");
+            break 'hub;
+        }
         OrderEngine::place_order_checked(pool.clone(), &Arc::downgrade(client), order_ibkr)
             .await
             .map_err(|e| format!("funding: hub {source} -> {debt} rejected: {e}"))?;
