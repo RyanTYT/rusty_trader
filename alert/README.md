@@ -79,8 +79,8 @@ Alertmanager must point its receiver at `http://alert:8080/alert?token=...`
 - `/strategies` — roster (`trading.strategy`) against the live threads hotpath
   reports: ✅ with CPU%, ❌ for a dead or missing thread. Thread names are capped
   at 15 bytes by Linux (`comm`), so the app names them via
-  `helpers::thread_name::strategy_thread` (`blended5_connors` →
-  `blended5~da8e3`) and this crate mirrors that function byte for byte.
+  `helpers::thread_name::strategy_thread` (`example_sleeve_one` →
+  `example_s~7965d`) and this crate mirrors that function byte for byte.
 - `/restart [force]` — recycle the trading container through the Docker API,
   in two button steps ("Yes, restart" → "Restart now"). Refused inside a
   10-minute cooldown, and while any order is working unless `force`; the

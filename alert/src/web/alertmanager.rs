@@ -94,7 +94,7 @@ mod tests {
         "status": "firing",
         "alerts": [{
             "status": "firing",
-            "labels": {"alertname": "StrategyThreadDead", "severity": "critical", "strategy": "blended5_tc1"},
+            "labels": {"alertname": "StrategyThreadDead", "severity": "critical", "strategy": "example_strategy"},
             "annotations": {"summary": "thread stopped", "description": "no bars for 2m"},
             "startsAt": "2026-12-09T00:00:00Z",
             "generatorURL": "http://prom/graph",
