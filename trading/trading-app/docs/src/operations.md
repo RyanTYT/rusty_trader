@@ -45,6 +45,29 @@ Every `MarketDataProducer` and consumer has a signal-only `Drop` plus an
 `async_drop` that actually joins. Teardown order matters: handlers drop before
 the consolidator, because weak references would otherwise panic.
 
+## Threads and CPU pinning
+
+The process owns a small, fixed set of OS threads: the main thread (with the
+order-update controller on the same core), `grp_prod` (all market-data
+subscriptions), one grouped db consumer, one `{name}_strat` thread per live
+strategy, and the HTTP server on its own thread. `helpers::cpu_affinity` pins
+them once at boot against the process affinity mask and logs the result:
+
+| role | core (n = usable CPUs) |
+|------|------------------------|
+| main + `order_update_stream` | 0 |
+| `grp_prod` | 1 |
+| grouped db consumer | 2 |
+| strategy threads | `3 ..= n-2`, round-robin by name |
+| HTTP server | `n-1` |
+
+Below five CPUs the producer and the db consumer share a core before any
+strategy does. The container's cpuset (`DB_CPUSET`, `TRADING_CPUSET`,
+`MONITORING_CPUSET`) is the outer layer and must be satisfiable, otherwise
+`docker compose up` aborts before the app starts. `log_plan` warns with any
+sharing; `pin_strategy` warns when two strategies land on one core. See
+[Architecture](architecture.md#concurrency-and-blocking).
+
 ## Deployment
 
 The repository ships Docker stacks rather than a single compose file:

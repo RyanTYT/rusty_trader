@@ -20,7 +20,7 @@ The bot's contract set is the union of what every strategy asks for plus the
 contracts needed for prices and FX. Duplicates collapse on `DataSubscription`, so
 each instrument is subscribed once no matter how many strategies use it.
 
-One OS thread (`market-data-producer-group`) owns every stream. It runs a
+One OS thread (`grp_prod`) owns every stream. It runs a
 synchronous loop — the IBKR client is blocking, so this is a kernel thread, not a
 Tokio task — polls all subscriptions every 5 seconds on the bar grid, and pushes
 each closed bar into that subscription's ring.

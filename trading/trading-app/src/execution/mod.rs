@@ -4,7 +4,7 @@
 //! and IBKR (which reports what actually happened). It turns a strategy's
 //! [`BarUpdateOutcome`](crate::strategy::strategy::BarUpdateOutcome) into
 //! placements/cancellations, applies broker events to the database, and
-//! reconciles local state after a restart or reconnect.
+//! reconciles local state on every process start (a supervisor restart replays it).
 //!
 //! # What lives here
 //!
@@ -17,8 +17,8 @@
 //!   be sent yet because their currency cash is not available.
 //! - `order_update_stream` — the live IBKR subscription and the dispatch of
 //!   order status, open-order, execution and commission events.
-//! - `syncer` — startup/reconnect reconciliation of executions, open orders
-//!   and positions against the broker.
+//! - `syncer` — boot-time reconciliation of executions, open orders and
+//!   positions against the broker.
 //! - [`crate::broker`] — the seams ([`OrderRouter`](crate::broker::order_router::OrderRouter),
 //!   [`PositionsTracker`](crate::broker::positions::PositionsTracker)) that let
 //!   the engine and syncer be tested without IB Gateway.
@@ -85,6 +85,6 @@ pub mod order_engine;
 #[cfg(not(feature = "backtest"))]
 pub mod order_update_stream;
 pub mod settlement;
-/// Startup/reconnect reconciliation against IBKR.
+/// Boot-time reconciliation against IBKR (once per process start).
 #[cfg(not(feature = "backtest"))]
 pub mod syncer;

@@ -21,8 +21,9 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
 5. **Trading hours** — [`IbkrContractScheduler::new`](reference/trading_app/schedule/contract_scheduler/struct.IbkrContractScheduler.html)
    plus `add_all_schedules`; IBKR contract details become UTC intervals.
 6. **Bar plane** — [`MarketDataHandler::new`](reference/trading_app/market_data/feed/struct.MarketDataHandler.html)
-   then `load_all_subscription_producers`: one producer OS thread for every
-   subscription (the union of all strategies' contracts), one SPMC ring per
+   then `load_all_subscription_producers`: a single producer OS thread
+   (`grp_prod`) drives the whole group (the union of all strategies'
+   contracts), with one SPMC ring per
    [`DataSubscription`](reference/trading_app/market_data/feed/struct.DataSubscription.html).
 7. **Read facade** — [`Consolidator::new`](reference/trading_app/market_data/consolidator/struct.Consolidator.html)
    wraps the handler with memoised prices, contracts and strategy values.

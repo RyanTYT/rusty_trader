@@ -9,7 +9,7 @@ flowchart LR
     IBKR[IBKR gateway]
     MD["market_data<br/>bars, prices"]
     OUS["order_update_stream<br/>status / open / exec"]
-    SY["syncer<br/>startup / reconnect"]
+    SY["syncer<br/>boot replay"]
     ST["strategy<br/>outcomes"]
     SW["strategy_wrappers<br/>gates, fund"]
     EX["execution<br/>orders, fills"]
@@ -70,10 +70,12 @@ flowchart LR
 1. **Bootstrap** — `init_app` reads configuration, builds the strategy roster
    and `StrategyDetails`, creates the consolidator and the database pool, then
    starts the order-update stream, the syncer and the server.
-2. **Startup/reconnect sync** — `SyncerEngine` replays executions, open orders
-   and positions from IBKR through the same handlers used live, so the DB
-   converges to the broker's view. Reconciliation is additive: it writes the
-   *discrepancy*, never an absolute overwrite.
+2. **Boot replay** — `SyncerEngine` replays executions, open orders and
+   positions from IBKR through the same handlers used live, so the DB
+   converges to the broker's view. It runs once per process start; the
+   supervisor's restart path builds a fresh `init_app`, so a reconnect begins
+   with another full replay — there is no periodic sync pass. Reconciliation
+   is additive: it writes the *discrepancy*, never an absolute overwrite.
 3. **Bars** — subscriptions feed producers; the consolidator closes bars and
    pushes them into the strategy ring; each strategy's consumer calls its
    flush/`on_bar` path on its own turn.

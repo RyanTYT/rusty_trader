@@ -1,6 +1,8 @@
-//! Startup and reconnect reconciliation with IBKR.
+//! Boot-time reconciliation with IBKR.
 //!
-//! The syncer runs at startup and after a reconnect to make the database match
+//! The syncer runs once per process start (the supervisor rebuilds `init_app`
+//! on every restart, so a reconnect begins with another replay) to make the
+//! database match
 //! what the broker reports. Its passes are deliberately ordered:
 //! `sync_executions` first (fills that happened while the process was down),
 //! then `sync_open_orders` (the resting book), then `sync_positions` (the
