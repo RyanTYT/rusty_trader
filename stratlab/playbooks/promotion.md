@@ -31,7 +31,7 @@ Concretely, beyond the gates below, a fully promoted strategy must:
 
 A strategy whose results depended on frozen-map replay is, at full
 promotion, a research pin — not a live book — until re-specified to
-compose everything on-line (precedent: blended5's suite — severity
+compose everything on-line (precedent: the funded composite's suite — severity
 quintiles, connors sigc_w, tc1 tag-on gates — all compose live in-process).
 
 ## PROMOTION.md is the single status doc (no separate variant files)

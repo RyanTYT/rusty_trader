@@ -81,12 +81,12 @@ output is block-buffered and a log looks empty while the job is healthy.
   `cargo test --features backtest --bin backtest` (compiles, 0 unit tests). Never run
   smoke/integration legacy targets (pre-existing breakage, user-owned). Full engine parity
   runs happen on the SEPARATE data machine — local = unit/oracle tests only.
-- **Runtime never reads parquet:** committed parquets/npz/npy in `data/blended5_fund/` are
+- **Runtime never reads parquet:** committed parquets/npz/npy in `data/funded_sleeves/` are
   TEST ORACLES only; runtime bars come from the database.
 - **§8 SLEEVE AUTONOMY = CURRENT ARCHITECTURE (P1a+P1b+P2+P3 complete 2026-10-28/29; design
-  + file-by-file record in `stratlab/promoted/blended5_fund/PLAN.md` §8/§9):**
-  - Live path = FOUR standalone sleeve executors `blended5_connors/macd/rsi/tc1`
-    (`strategy/blended5_fund/sleeve.rs`, enum variant `Blended5Sleeve`): each is its OWN
+  + file-by-file record in `stratlab/promoted/funded_sleeves/PLAN.md` §8/§9):**
+  - Live path = FOUR standalone sleeve executors `connors/macd/rsi/tc1`
+    (`strategy/<composite>/sleeve.rs`, enum variant `SleeveKind`): each is its OWN
     engine strategy with its OWN account; chain = head → weight gates → `FundGate` →
     `SharesGate`; sizing `sc = own equity / SE_SLEEVE`; `on_fill` → `apply_realised` on its
     OWN chain only (cross-sleeve broadcast is GONE from the live path).
@@ -123,13 +123,13 @@ output is block-buffered and a log looks empty while the job is healthy.
     FIFO pairing (1-cell class, e.g. 2022-05-02 QCOM) and equity snapshot summation
     (1-ulp class). Do NOT chase sub-ulp/1-cell diffs across runs.
   - **P3 flag-retain CLOSED (legacy engine DELETED 2026-11-06, user ruling):** the
-    legacy `fund.rs` FundBook/Blended5Fund composite (broadcast on_fill, ghost sync,
+    legacy `fund.rs` FundBook/Composite composite (broadcast on_fill, ghost sync,
     unalloc park, sub_cur, fund-equity sizing) was REMOVED after the user asked for
     fund.rs to keep only the shared live items (USD_FX/SE_SLEEVE/EOD_CAP/INTRA_CAP,
     U173_VENUES + ibkr_primary_exchange, SleeveKind, bar_frame_key/realised_fill_from/
-    warmup_feed_for/WARMUP_BAR_LIMIT, `minutes_since_open`). The `BLENDED5_LEGACY_FUND=1`
-    escape hatch is GONE ("blended5_fund" now a reserved error name); the
-    `StrategyEnum::Blended5Fund` variant and the `blended5_fund::Blended5Fund|FUND_NAME|USD_FX`
+    warmup_feed_for/WARMUP_BAR_LIMIT, `minutes_since_open`). The `FUND_LEGACY_ENGINE=1`
+    escape hatch is GONE (the composite module name is now a reserved error name); the
+    `StrategyEnum::FundedComposite` variant and the `<composite>::FundedComposite|FUND_NAME|USD_FX`
     re-export were removed. Legacy-engine pins (2a/2b, P6, parity golden,
     FundGate==FundBook discriminator) are HISTORICAL ONLY — parity reference lives in
     git history. Test-suite baseline 2026-11-06: **243 passed / 3 pre-existing ORB
@@ -192,7 +192,7 @@ output is block-buffered and a log looks empty while the job is healthy.
   (`nan_mean`/`nan_pstd`, band priors with a NaN arm cell skipped) — appending NaN with
   propagating stats poisons the arm forever (all weights → WQ[0]=0.6; this exact bug cost
   −84k: live compose 119,238.71 → fixed 213,841.68 vs py 200,856.09).** Identical-input
-  oracle: `data/blended5_fund/macd_sevrow_dump.csv` + `macd_sev_wof_dump.csv` (battery
+  oracle: `data/funded_sleeves/macd_sevrow_dump.csv` + `macd_sev_wof_dump.csv` (battery
   plain-run rows pre-fillna + battery batch map via study/vbo/interaction_grids/engine/dump_macd_sevo.py) —
   `offline_compose_batch_idiom_matches_battery_wof_on_identical_rows` = 0 diffs on 2,087
   cells (machinery byte-exact); `offline_compose_running_median_mode_diff_report` = 272
@@ -217,8 +217,8 @@ output is block-buffered and a log looks empty while the job is healthy.
   single-run compose = shipped regime, the 213,841.68 run). Remaining env seams
   are mode-only (MACD_PLAIN, RUST_WMODE_MACD) or write-only dumps
   (MACD_SEV_DUMP, RUST_WMAP_DUMP_*). Battery-map CSVs under
-  data/blended5_fund/ load only in `#[cfg(test)]` oracles. Suite 195/3.
-- **BLENDED5 connors sleeve = PLAIN by battery design (B9), two class flavors exist:**
+  data/funded_sleeves/ load only in `#[cfg(test)]` oracles. Suite 195/3.
+- **CONNORS sleeve = PLAIN by battery design (B9), two class flavors exist:**
   `ConnorsTrexSleeve` (connors-trendxsev-v4) carries trend×severity weights as a MERGED
   GRID `sigc_w` (frozen battery maps `data/connors_trend_wof.parquet` ×
   `data/connors_sev_wof.parquet`, cell-replace no-propagation; ARCH-1 asserts vs
@@ -240,7 +240,7 @@ output is block-buffered and a log looks empty while the job is healthy.
   Probe-cell goldens (stacktc1 book): connw solo 169,184.32/1,855; full 1,322,992.90/
   24,537; u173mkt full 2,464,855.79/25,821; oracle dump =
   `study/vbo/interaction_grids/engine/dump_connors_trendxsevo.py` →
-  `trading-app/data/blended5_fund/connors_trendxsevo.csv` (TEST ORACLE ONLY, n=1055).
+  `trading-app/data/funded_sleeves/connors_trendxsevo.csv` (TEST ORACLE ONLY, n=1055).
   Rust port = LIVE-COMPOSE gate `ConnorsTrendSevGate`
   (`strategy_wrappers/gates/impls/connors_trendxsev.rs`): ConnorsTail daily tails
   (O/C/H + ATR ewm 1/14 min14 + SMA200 rolling), avg_rank_band (pandas pct semantics,
@@ -279,4 +279,4 @@ output is block-buffered and a log looks empty while the job is healthy.
 - **P6 pin stale→SUPERSEDED:** the 2026-10-26 fund parity pin (fills 25,554 /
   end-eq 1,006,114.17, A2 golden) predates the TC-1 live-chain rewrite + the MACD
   severity fixes + the connw promotion; the 2a/2b cell numbers above are LEGACY-engine
-  baselines (BLENDED5_LEGACY_FUND=1); the §8 multi baseline 148,245.59 is current.
+  baselines (FUND_LEGACY_ENGINE=1); the §8 multi baseline 148,245.59 is current.
