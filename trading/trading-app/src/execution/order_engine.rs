@@ -202,10 +202,6 @@ impl OrderIBKR {
             );
             order.total_quantity = order.total_quantity.floor();
         }
-        // truncate to 2dp for FX contracts - should be minimal increment size
-        if contract.security_type == Some(ibapi::contracts::SecurityType::ForexPair) {
-            order.total_quantity = (order.total_quantity * 100.0).trunc() / 100.0;
-        }
         Self {
             contract,
             order,
