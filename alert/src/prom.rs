@@ -89,7 +89,15 @@ impl Prom {
     }
 
     pub async fn healthy(&self) -> bool {
-        self.get("/-/healthy", &[]).await.is_ok()
+        match self
+            .http
+            .get(format!("{}/-/healthy", self.base))
+            .send()
+            .await
+        {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        }
     }
 }
 
