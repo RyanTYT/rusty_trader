@@ -187,6 +187,20 @@
 /// Historical replay and backtesting (feature `backtest`).
 #[cfg(feature = "backtest")]
 pub mod backtester;
+/// IBKR IDEALPRO commission, compiled in both lanes.
+///
+/// The implementation lives with the simulated broker
+/// (`backtester/helpers/fill_model.rs`); this path just makes it reachable from
+/// the live lane, where the `backtester` module is not compiled.
+#[cfg(not(feature = "backtest"))]
+#[path = "backtester/helpers/fill_model.rs"]
+#[allow(dead_code)] // outside the backtester only `forex_commission` is used
+mod fx_fill_model;
+/// Re-export of the commission model for the live lane.
+#[cfg(not(feature = "backtest"))]
+pub mod fx_commission {
+    pub use super::fx_fill_model::forex_commission;
+}
 /// Client-facing traits (`OrderRouter`, `DataBroker`, `PriceSource`, …) that every layer builds on.
 pub mod broker;
 /// Local contract vocabulary and row ⇄ IBKR contract conversions.

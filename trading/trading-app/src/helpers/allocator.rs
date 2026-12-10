@@ -30,6 +30,11 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use ibapi::orders::{Action, order_builder::market_order};
 use sqlx::PgPool;
 
+#[cfg(not(feature = "backtest"))]
+use crate::fx_commission::forex_commission;
+#[cfg(feature = "backtest")]
+use crate::backtester::helpers::fill_model::forex_commission;
+
 use crate::{
     broker::contract_broker::ContractBroker,
     contract::build_contract_from_stock,
@@ -56,6 +61,30 @@ use crate::{
 pub const UNALLOCATED: &str = "__unallocated__";
 
 const EPS: f64 = 1e-9;
+
+/// Commission, in SGD, that IBKR charges for an FX order of `notional_sgd`:
+/// 0.20 basis points of trade value, USD 2.00 minimum per order, booked in the
+/// account's base currency.
+fn fx_fee_sgd(notional_sgd: f64, usd_sgd: f64) -> f64 {
+    forex_commission(notional_sgd / usd_sgd) * usd_sgd
+}
+
+/// SGD quantity to trade so `deficit_sgd` is cleared *after* the order's own
+/// commission: buying `d` only nets `d - fee(d)`.
+///
+/// Solves `q = d + fee(q)` with `fee(q) = max(q * 0.20/10_000, 2 USD in SGD)`:
+/// above `min_sgd * (1 - b) / b` (≈ SGD 135k) the bps term binds, below it the
+/// USD 2.00 minimum does. Exactly one branch, no iteration.
+fn sgd_topup_qty(deficit_sgd: f64, usd_sgd: f64) -> f64 {
+    const BPS: f64 = 0.20 / 10_000.0;
+    let min_sgd = forex_commission(0.0) * usd_sgd;
+    let switch = min_sgd * (1.0 - BPS) / BPS;
+    if deficit_sgd >= switch {
+        deficit_sgd / (1.0 - BPS)
+    } else {
+        deficit_sgd + min_sgd
+    }
+}
 
 /// What a funding pass did, for logging/telemetry.
 #[allow(dead_code)]
@@ -271,8 +300,33 @@ where
     }
 
     // ── Deliver the hub's negative cash, then plan against what landed ──
-    let mut projected = flush_hub_debit(&pool, client, &rates, consolidator.as_ref()).await?;
+    // `unknown` and the hub itself are bookkeeping, not allocations: when no
+    // other strategy is funded this round, a negative hub is reported, not
+    // fatal.
+    let allocating = live
+        .iter()
+        .any(|&i| books[i].fund.weight > EPS && books[i].name != "unknown");
+
+    let mut projected = match flush_hub_debit(&pool, client, &rates, consolidator.as_ref()).await {
+        Ok(hub) => hub,
+        Err(e) if !allocating => {
+            tracing::warn!("funding: hub flatten failed, nothing to allocate this round: {e}");
+            hub_cash(&pool).await?
+        }
+        Err(e) => return Err(e),
+    };
     let mut pending = 0usize;
+
+    if !allocating {
+        tracing::info!(
+            "funding: nothing to allocate this round (hub {available:.2} of {fund_value:.2})"
+        );
+        return Ok(FundingSummary {
+            fund_value,
+            allocations: Vec::new(),
+            unallocated: available.max(0.0),
+        });
+    }
 
     if available < -EPS {
         return Err(format!(
@@ -504,9 +558,6 @@ where
         .await
         .map_err(|e| format!("funding: FX {sell} -> {buy} rejected: {e}"))?;
 
-        if buy_qty * rates.get(buy).copied().unwrap_or(1.0) < 25_000.0 {
-            tracing::warn!("funding: {sell} -> {buy} below IDEALPRO minimum, routed odd-lot");
-        }
 
         // The replay fills the conversion on submit, so there is nothing to wait for.
         #[cfg(not(feature = "backtest"))]
@@ -658,12 +709,17 @@ where
 /// Delivers the hub's negative cash from its own positive balances.
 ///
 /// A negative `__unallocated__` row is the hub's debit: strategies keep their
-/// cash in their own rows and leg 1 only moves positive cash hub-ward. Largest
-/// debt first, paid from the largest positive balance, one market order at a
-/// time; the row is re-read after each fill so the next quantity is settled
-/// cash, not a projection. A source is never drained below zero, so this is
-/// leverage-neutral. No settlement guard: a same-day second run can convert an
-/// unsettled debit twice.
+/// cash in their own rows and leg 1 only moves positive cash hub-ward. Non-SGD
+/// debts are paid first, largest debt from the largest positive balance, one
+/// market order at a time; the row is re-read after each fill so the next
+/// quantity is settled cash, not a projection. A source is never drained below
+/// zero, so this is leverage-neutral.
+///
+/// Every FX order costs a commission booked in SGD, which our cash rows do not
+/// see during the run, so the estimates are accumulated and the SGD side is
+/// cleared last with one top-up order sized to cover its own commission too.
+/// No settlement guard: a same-day second run can convert an unsettled debit
+/// twice.
 ///
 /// Returns the hub's balances as the DB has them now, for the allocation to
 /// plan against.
@@ -677,11 +733,23 @@ where
     R: crate::execution::order_engine::LocalOrderBroker + ContractBroker,
     P: PriceSupplier,
 {
+    let usd_sgd = match rates.get("USD").copied() {
+        Some(rate) if rate > 0.0 => rate,
+        _ => {
+            tracing::warn!("funding: no USD/SGD rate, commission estimates fall back to 1.0");
+            1.0
+        }
+    };
     let mut hub = hub_cash(pool).await?;
-    'hub: loop {
+    // IBKR books FX commissions in the account's base currency (SGD) and they
+    // never reach our `CASH:` rows during the run, so they are accumulated
+    // here and charged against the SGD side below.
+    let mut fees_sgd = 0.0f64;
+
+    'debts: loop {
         let Some(debt) = hub
             .iter()
-            .filter(|(_, qty)| **qty < -EPS)
+            .filter(|(ccy, qty)| **qty < -EPS && ccy.as_str() != "SGD")
             .min_by(|a, b| a.1.total_cmp(b.1))
             .map(|(ccy, _)| ccy.clone())
         else {
@@ -724,7 +792,7 @@ where
             tracing::warn!(
                 "funding: skipping {debt} debt of {owed:.2}: order quantity floors to zero"
             );
-            break 'hub;
+            break 'debts;
         }
         OrderEngine::place_fx_order(
             pool.clone(),
@@ -734,6 +802,7 @@ where
         )
         .await
         .map_err(|e| format!("funding: hub {source} -> {debt} rejected: {e}"))?;
+        fees_sgd += fx_fee_sgd(filled * rates.get(&debt).copied().unwrap_or(1.0), usd_sgd);
 
         // Await the row, not a projection.
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -744,7 +813,72 @@ where
             }
             if std::time::Instant::now() >= deadline {
                 tracing::error!("funding: hub {debt} fill did not arrive in 60s");
-                break 'hub;
+                break 'debts;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    // ── SGD side: the commissions above land here, so clear it too ──────
+    let hub_sgd = hub.get("SGD").copied().unwrap_or(0.0) - fees_sgd;
+    if hub_sgd < -EPS {
+        let owed = -hub_sgd;
+        let Some(source) = hub
+            .iter()
+            .filter(|(ccy, qty)| **qty > EPS && ccy.as_str() != "SGD")
+            .max_by(|a, b| {
+                (a.1 * rates.get(a.0).copied().unwrap_or(1.0))
+                    .total_cmp(&(b.1 * rates.get(b.0).copied().unwrap_or(1.0)))
+            })
+            .map(|(ccy, _)| ccy.clone())
+        else {
+            tracing::error!("funding: hub SGD short {owed:.2}, no positive balance covers it");
+            return Ok(hub);
+        };
+        let source_sgd = hub[&source] * rates.get(&source).copied().unwrap_or(1.0);
+        // One order, sized to also cover its own commission (see
+        // `sgd_topup_qty`), never more than the source can pay.
+        let buy_qty = sgd_topup_qty(owed, usd_sgd).ceil().min(source_sgd.floor());
+        if buy_qty <= EPS {
+            tracing::error!("funding: hub SGD short {owed:.2}, but {source} cannot fund the top-up");
+            return Ok(hub);
+        }
+
+        let before = hub.get("SGD").copied().unwrap_or(0.0);
+        let mut order = market_order(Action::Buy, buy_qty);
+        order.order_ref = UNALLOCATED.to_string();
+        let order_ibkr = OrderIBKR::new(
+            build_contract_from_stock(
+                &format!("FX:SGD/{source}"),
+                &String::new(),
+                &String::new(),
+            ),
+            order,
+            -1,
+        );
+        let filled = order_ibkr.order().total_quantity;
+        if filled <= EPS {
+            tracing::warn!("funding: SGD top-up of {buy_qty:.2} floors to zero");
+            return Ok(hub);
+        }
+        OrderEngine::place_fx_order(
+            pool.clone(),
+            &Arc::downgrade(client),
+            order_ibkr,
+            price_supplier,
+        )
+        .await
+        .map_err(|e| format!("funding: hub {source} -> SGD rejected: {e}"))?;
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            hub = hub_cash(pool).await?;
+            if hub.get("SGD").copied().unwrap_or(0.0) + EPS >= before + filled {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                tracing::error!("funding: hub SGD top-up did not arrive in 60s");
+                break;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -770,4 +904,49 @@ async fn hub_cash(pool: &PgPool) -> Result<BTreeMap<String, f64>, String> {
         }
     }
     Ok(cash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const USD_SGD: f64 = 1.35;
+
+    #[test]
+    fn fee_is_the_usd_minimum_below_the_bps_threshold() {
+        // 0.20 bp of SGD 1,000 is SGD 0.20, below the USD 2.00 floor.
+        assert!((fx_fee_sgd(1_000.0, USD_SGD) - 2.70).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fee_is_the_bps_term_above_the_threshold() {
+        let notional = 1_000_000.0;
+        assert!((fx_fee_sgd(notional, USD_SGD) - notional * 0.00002).abs() < 1e-6);
+    }
+
+    #[test]
+    fn topup_clears_the_deficit_after_its_own_commission() {
+        let deficit = 431.20;
+        let qty = sgd_topup_qty(deficit, USD_SGD);
+        assert!((qty - (deficit + 2.70)).abs() < 1e-9);
+        assert!(qty - fx_fee_sgd(qty, USD_SGD) >= deficit);
+    }
+
+    #[test]
+    fn topup_follows_the_bps_term_for_a_large_deficit() {
+        let deficit = 500_000.0;
+        let qty = sgd_topup_qty(deficit, USD_SGD);
+        assert!(qty > deficit);
+        assert!((qty - fx_fee_sgd(qty, USD_SGD) - deficit).abs() < 1e-6);
+    }
+
+    #[test]
+    fn topup_branches_meet_at_the_switch() {
+        let min_sgd = forex_commission(0.0) * USD_SGD;
+        let bps = 0.20 / 10_000.0;
+        let switch = min_sgd * (1.0 - bps) / bps;
+        let qty = sgd_topup_qty(switch, USD_SGD);
+        assert!((qty - (switch + min_sgd)).abs() < 1e-6);
+        assert!((qty - switch / (1.0 - bps)).abs() < 1e-6);
+    }
 }
