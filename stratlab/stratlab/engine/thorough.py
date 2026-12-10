@@ -116,13 +116,13 @@ class MarketState:
         #: is what makes a symbol that stops printing -- delisting, a data gap,
         #: a halt -- read as "held at its last mark" instead of "worthless".
         self.last_price: dict[str, float] = {}
-        #: Resting ENTRY limits (Blended5 limit-order study; unused unless
+        #: Resting ENTRY limits (limit-order study; unused unless
         #: EngineConfig.entry_fill_mode != "market"). Keyed by symbol: the
         #: engine converts target increments into passive orders keyed
         #: `symbol -> (is_buy, qty, limit_px, ttl_prints_left)`. Exits never
         #: rest, so cap-equalise trims stay immediate.
         self.pending_limits: dict[str, dict] = {}
-        #: Fill-model counters (Blended5 limit-order study). Idle in the
+        #: Fill-model counters (limit-order study). Idle in the
         #: default "market" mode; every entry-limit lifecycle event bumps
         #: exactly one bucket so a run's whole fill model is read post-run:
         #:   limit_placed      entry increments converted to resting limits
@@ -259,7 +259,7 @@ def _process_pending_limits(state, config, bars, clock):
     there). Exits never rest; a strategy reduce/flatten of a symbol with a
     pending limit cancels the pending part (see `_reconcile_targets`).
 
-    PIN POINTER (canonical notice = study/blended5_fund/FILE_AUDIT.md §17):
+    PIN POINTER (canonical notice = study/funded_sleeves/FILE_AUDIT.md §17):
     every stored python hybrid result (§14 ladder, Oct-23
     `_fill_order_study_report` goldens, all `_fund_report_fund_hybrid_*`)
     was produced with `optimistic_limit_fill=True`. The engine default is
@@ -519,7 +519,7 @@ def _process_resting(state, config, bars, ms, mso):
                     entry_filled_ms = ms
                     entry_filled_this_bar = True
                 elif ro.ttl is not None:
-                    # Per-order TTL aging (Blended5Fund order adapter): an
+                    # Per-order TTL aging (FundedComposite order adapter): an
                     # unfilled resting ENTRY limit ages one print per
                     # symbol-PRINT — the group-level `continue` above already
                     # guarantees this bar printed for this symbol, so
@@ -640,7 +640,7 @@ def _process_resting(state, config, bars, ms, mso):
 
 def _reconcile_orders(state, config, orders, bars, ms, stop_pct_of_bar=0.5,
                      stop_fill_model=None):
-    # Cancel pre-pass (per-order lifecycle, Blended5Fund order adapter): an
+    # Cancel pre-pass (per-order lifecycle, FundedComposite order adapter): an
     # order with cancel=True is a placeholder — remove every RESTING ENTRY
     # order matching (order_ref, symbol) instead of placing anything.
     if any(getattr(o, "cancel", False) for o in orders):
@@ -766,7 +766,7 @@ def run_thorough(uni, strategy, config: EngineConfig | None = None,
                                               unpriced=list(unpriced),
                                               # Resting (unfilled) order book,
                                               # per-order attributed — the
-                                              # Blended5Fund order adapter diffs
+                                              # FundedComposite order adapter diffs
                                               # desired vs position + its own
                                               # open orders (IBKR-style).
                                               open_orders=[

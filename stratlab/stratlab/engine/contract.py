@@ -95,7 +95,7 @@ class Order:
     # delay, a limit can be placed later. Once armed it behaves exactly as its
     # ``order_type`` says.
     active_after: float | None = None
-    # ── per-order attribution + mixed-fill routing (Blended5Fund order
+    # ── per-order attribution + mixed-fill routing (FundedComposite order
     # adapter, 2026-10-29) ────────────────────────────────────────────────
     # Emitter tag (sleeve name). The engine copies it onto the RestingOrder
     # and onto every fill it produces, so a strategy/fund adapter can
@@ -191,7 +191,7 @@ class EngineConfig:
     #: resting limit entries, not market ones.
     force_close_at_eod: bool = True
 
-    # ── entry fill semantics (Blended5 limit-order study) ────────────────
+    # ── entry fill semantics (limit-order study) ────────────────
     #: How ENTRY increments (flat->positioned or same-sign adds) fill.
     #: "market" (default) = the engine baseline, delta fills at this bar's
     #: close + adverse slippage. "limit" = entries rest as LIMIT orders
@@ -224,7 +224,7 @@ class EngineConfig:
     #: that case would price you above the actual print for buys, below it
     #: for sells). Causal either way; the difference is conservatism, not
     #: look-ahead.
-    #: PIN POINTER (canonical notice = study/blended5_fund/FILE_AUDIT.md §17):
+    #: PIN POINTER (canonical notice = study/funded_sleeves/FILE_AUDIT.md §17):
     #: ALL stored python hybrid results — the §14 ladder, the Oct-23
     #: `_fill_order_study_report` goldens, every `_fund_report_fund_hybrid_*`
     #: — were produced under `optimistic_limit_fill=True` (open-on-gap).
@@ -265,7 +265,7 @@ class EngineConfig:
     #: How many bars AFTER a strategy emits `set_targets` the engine
     #: settles them. 1 (default) = Rust-replay parity: the Rust in-memory
     #: replayer's flush-on-advance semantics are fundamental there (the
-    #: blended5_fund Rust twin flushes a row's targets when the NEXT row's
+    #: Rust twin flushes a row's targets when the NEXT row's
     #: first printed bar arrives, so bar-r targets fill at bar r+1's
     #: prices). The engine parks each `set_targets` basket in a queue and
     #: reconciles it at the start of the row `fill_lag_bars` rows later,

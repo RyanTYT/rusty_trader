@@ -41,8 +41,8 @@ PYTHONPATH=stratlab .venv/bin/python -m stratlab.cli verify
    banned). Rolling-mean oracles tolerate pandas at **relative 1e-15**
    (Decimal accumulator is the exact same mean; Kahan residue carries no
    information). Runtime never reads parquet — bars come from the database;
-   committed `data/blended5_fund/` parquets are TEST ORACLES under
-   `blended5_fund/tests/` only. Every edit to a rolling primitive MUST add or
+   committed `data/funded_sleeves/` parquets are TEST ORACLES under
+   `funded_sleeves/tests/` only. Every edit to a rolling primitive MUST add or
    keep a NUMERIC pinned test — a discrete (1.0/0.0) oracle cannot see
    arithmetic regressions (the missing-accumulator bug in `RollingMean` was
    found exactly this way: flags tests caught `rolling_sum` never adding).
