@@ -191,9 +191,7 @@ impl Eq for OrderIBKR {}
 impl OrderIBKR {
     /// Builds the pair, recording where the parent sits in the submitted batch.
     pub fn new(contract: Contract, mut order: Order, references_parent_order: i32) -> Self {
-        if contract.security_type != Some(ibapi::contracts::SecurityType::ForexPair)
-            && order.total_quantity % 1.0 - 0.0 > 1.0e-15
-        {
+        if order.total_quantity % 1.0 - 0.0 > 1.0e-15 {
             tracing::warn!(
                 "Had to floor qty of an OrderIBKR: {:?}, {:?} order of size {:?}",
                 contract.symbol,
