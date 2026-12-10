@@ -50,10 +50,7 @@ pub async fn dispatch(state: Shared, text: &str) -> Result<()> {
     }
 
     let id = db::commands::open(&state.db, text, db::now()).await?;
-    let ack = format!(
-        "<i>received</i> <code>{}</code> (id {id})",
-        escape(text)
-    );
+    let ack = format!("<i>received</i> <code>{}</code> (id {id})", escape(text));
     let _ = state.tg.send(state.cfg.tg_chat_id, &ack, true).await;
 
     if name == "account" {
@@ -61,13 +58,13 @@ pub async fn dispatch(state: Shared, text: &str) -> Result<()> {
         let result = account::run(&state, all).await;
         let status = if result.is_ok() { "done" } else { "failed" };
         db::commands::finish(&state.db, id, status, db::now()).await?;
-        let (text, positions) = result?;
+        let (text, toggle) = result?;
         state
             .tg
             .send_rich(
                 state.cfg.tg_chat_id,
                 &text,
-                &account::keyboard(all, positions),
+                &account::keyboard(all, toggle),
                 false,
             )
             .await?;
@@ -151,4 +148,3 @@ pub async fn dispatch(state: Shared, text: &str) -> Result<()> {
     }
     Ok(())
 }
-

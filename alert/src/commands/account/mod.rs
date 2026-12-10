@@ -13,28 +13,46 @@ use anyhow::Result;
 use crate::format::humanise::money;
 use crate::state::Shared;
 use crate::tg::rich::{table, Align};
-use crate::trading::{Cash, RowStatus, Snapshot};
+use crate::trading::{Cash, Holding, RowStatus, Snapshot};
 
 const TOP: usize = 5;
+/// Rows shown per strategy when the message is collapsed.
+const POS_TOP: usize = 12;
 
-pub async fn run(state: &Shared, all: bool) -> Result<(String, usize)> {
+pub async fn run(state: &Shared, all: bool) -> Result<(String, bool)> {
     let snapshot = fetch(state).await?;
-    let count = snapshot.reconcile.rows.len();
-    Ok((render(&snapshot, all), count))
+    let toggle = needs_toggle(&snapshot);
+    Ok((render(&snapshot, all), toggle))
 }
 
 /// Edit the message a button was pressed on (no new chat message, no journal).
 pub async fn expand(state: &Shared, chat_id: i64, message_id: i64, all: bool) -> Result<()> {
+    tracing::info!("account toggle all={all} message={message_id}");
     let snapshot = fetch(state).await?;
-    let count = snapshot.reconcile.rows.len();
+    let toggle = needs_toggle(&snapshot);
     state
         .tg
-        .edit_rich(chat_id, message_id, &render(&snapshot, all), &keyboard(all, count))
+        .edit_rich(
+            chat_id,
+            message_id,
+            &render(&snapshot, all),
+            &keyboard(all, toggle),
+        )
         .await
 }
 
-pub fn keyboard(all: bool, positions: usize) -> Vec<Vec<(&'static str, &'static str)>> {
-    if positions <= TOP {
+/// The expander appears when *either* table is over its collapsed cap — the
+/// reconciliation table or some strategy's holdings.
+pub(crate) fn needs_toggle(snapshot: &Snapshot) -> bool {
+    snapshot.reconcile.rows.len() > TOP
+        || snapshot
+            .strategies
+            .iter()
+            .any(|s| s.positions.len() > POS_TOP)
+}
+
+pub fn keyboard(all: bool, toggle: bool) -> Vec<Vec<(&'static str, &'static str)>> {
+    if !toggle {
         return Vec::new();
     }
     if all {
@@ -44,11 +62,11 @@ pub fn keyboard(all: bool, positions: usize) -> Vec<Vec<(&'static str, &'static 
     }
 }
 
-async fn fetch(state: &Shared) -> Result<Snapshot> {
+pub(crate) async fn fetch(state: &Shared) -> Result<Snapshot> {
     state.trading.account().await
 }
 
-fn render(snapshot: &Snapshot, all: bool) -> String {
+pub(crate) fn render(snapshot: &Snapshot, all: bool) -> String {
     let mut out = String::from("<h3>💼 Account</h3>");
 
     match &snapshot.broker {
@@ -65,7 +83,10 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
             out.push_str(&format!(
                 "<p>{} · NL <b>{}</b> · cash {} · {}</p>",
                 crate::tg::render::escape(&broker.account),
-                broker.net_liquidation.map(money).unwrap_or_else(|| "?".into()),
+                broker
+                    .net_liquidation
+                    .map(money)
+                    .unwrap_or_else(|| "?".into()),
                 broker.total_cash.map(money).unwrap_or_else(|| "?".into()),
                 base_cash,
             ));
@@ -92,7 +113,11 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
     }
 
     let (cash, cash_sgd_delta) = cash_rows(
-        snapshot.broker.as_ref().map(|b| b.cash.as_slice()).unwrap_or(&[]),
+        snapshot
+            .broker
+            .as_ref()
+            .map(|b| b.cash.as_slice())
+            .unwrap_or(&[]),
         &snapshot.reconcile.book_cash,
     );
     if !cash.is_empty() {
@@ -152,7 +177,9 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
         );
         out.push_str("<h4>Positions</h4>");
         out.push_str(&table(
-            &["", "Symbol", "Asset", "Ccy", "Broker", "Book", "Avg", "Δ", "SGD"],
+            &[
+                "", "Symbol", "Asset", "Ccy", "Broker", "Book", "Avg", "Δ", "SGD",
+            ],
             &position_rows,
             &[
                 Align::Center,
@@ -173,11 +200,15 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
     }
 
     let mut strategies = snapshot.strategies.iter().collect::<Vec<_>>();
-    strategies.sort_by(|a, b| b.sgd.unwrap_or(f64::MIN).total_cmp(&a.sgd.unwrap_or(f64::MIN)));
+    strategies.sort_by(|a, b| {
+        b.sgd
+            .unwrap_or(f64::MIN)
+            .total_cmp(&a.sgd.unwrap_or(f64::MIN))
+    });
     if !strategies.is_empty() {
         out.push_str("<h4>Equity</h4>");
         let rows = strategies
-            .into_iter()
+            .iter()
             .map(|strategy| {
                 vec![
                     strategy.name.clone(),
@@ -192,6 +223,33 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
             None,
             true,
         ));
+
+        // What each equity number is made of: cash legs first, then stocks,
+        // then options. Collapsed to POS_TOP rows; `all` lifts the cap, and the
+        // message is cut before Telegram's 4096-byte ceiling either way.
+        for (idx, strategy) in strategies.iter().enumerate() {
+            if strategy.positions.is_empty() {
+                continue;
+            }
+            if out.len() > BODY_LIMIT {
+                out.push_str(&format!(
+                    "<p>… {} more strateg{} omitted</p>",
+                    strategies.len() - idx,
+                    if strategies.len() - idx == 1 {
+                        "y's holdings"
+                    } else {
+                        "ies' holdings"
+                    },
+                ));
+                break;
+            }
+            out.push_str(&format!(
+                "<p><b>{}</b> · {}</p>",
+                crate::tg::render::escape(&strategy.name),
+                strategy.sgd.map(money).unwrap_or_else(|| "?".into()),
+            ));
+            out.push_str(&positions_table(&strategy.positions, all));
+        }
     }
 
     out.push_str(&format!(
@@ -200,7 +258,87 @@ fn render(snapshot: &Snapshot, all: bool) -> String {
         money(snapshot.hub_sgd),
         snapshot.open_orders
     ));
-    out.push_str("<footer>Δ = broker − book · ✓ ok · ⚠ mismatch · ＋ broker-only · − book-only</footer>");
+    out.push_str(
+        "<footer>Δ = broker − book · ✓ ok · ⚠ mismatch · ＋ broker-only · − book-only</footer>",
+    );
+    out
+}
+
+/// Telegram rich messages stop at 4096 characters.
+const BODY_LIMIT: usize = 3400;
+
+fn is_cash(holding: &Holding) -> bool {
+    holding.stock.starts_with("CASH:")
+}
+
+fn is_option(holding: &Holding) -> bool {
+    holding.option_type.is_some()
+}
+
+/// `AAPL 2026-12-18 250C`; cash and stocks keep their plain symbol.
+fn holding_label(holding: &Holding) -> String {
+    match (&holding.expiry, holding.strike, &holding.option_type) {
+        (Some(expiry), Some(strike), Some(kind)) if expiry.len() == 8 => format!(
+            "{} {}-{}-{} {}{}",
+            holding.stock,
+            &expiry[0..4],
+            &expiry[4..6],
+            &expiry[6..8],
+            strike,
+            kind
+        ),
+        (Some(expiry), Some(strike), Some(kind)) => {
+            format!("{} {} {}{}", holding.stock, expiry, strike, kind)
+        }
+        _ => holding.stock.clone(),
+    }
+}
+
+/// Renders one strategy's rows, capped at POS_TOP unless `all`.
+fn positions_table(positions: &[Holding], all: bool) -> String {
+    let mut rows = positions
+        .iter()
+        .filter(|holding| holding.quantity.abs() > 1e-9)
+        .collect::<Vec<_>>();
+    rows.sort_by(|a, b| {
+        let rank = |h: &&Holding| {
+            if is_cash(h) {
+                0
+            } else if is_option(h) {
+                2
+            } else {
+                1
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| holding_label(a).cmp(&holding_label(b)))
+    });
+    let total = rows.len();
+    if !all {
+        rows.truncate(POS_TOP);
+    }
+    let body = rows
+        .iter()
+        .map(|holding| {
+            vec![
+                holding_label(holding),
+                holding.currency.clone(),
+                money(holding.quantity),
+                money(holding.avg_price),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let mut out = table(
+        &["Symbol", "Ccy", "Qty", "Avg"],
+        &body,
+        &[Align::Left, Align::Left, Align::Right, Align::Right],
+        None,
+        true,
+    );
+    if rows.len() < total {
+        out.push_str(&format!("<p>… {} more row(s)</p>", total - rows.len()));
+    }
     out
 }
 
@@ -257,7 +395,13 @@ fn cash_rows(broker: &[Cash], book: &[Cash]) -> (Vec<Vec<String>>, f64) {
                 }
                 None => "—".to_string(),
             };
-            vec![currency, money(broker.quantity), money(book.quantity), money(native), sgd]
+            vec![
+                currency,
+                money(broker.quantity),
+                money(book.quantity),
+                money(native),
+                sgd,
+            ]
         })
         .collect();
     (rows, total)
@@ -380,7 +524,10 @@ mod tests {
         assert!(text.contains("SGD cash -5.00"), "{text}");
         // GBP only exists on the broker side; its SGD delta is what matters
         assert!(text.contains("Σ|Δ| ≈ SGD 545.00"), "{text}");
-        assert!(text.contains("book last written 2026-12-08T22:00:00Z"), "{text}");
+        assert!(
+            text.contains("book last written 2026-12-08T22:00:00Z"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -425,9 +572,125 @@ mod tests {
         assert!(all.contains("8 of 8 positions"));
         assert!(all.contains("S7"));
 
-        assert_eq!(keyboard(false, 8), vec![vec![("Show all", "acct:all")]]);
-        assert_eq!(keyboard(true, 8), vec![vec![("Top 5", "acct:top")]]);
-        assert!(keyboard(false, 5).is_empty());
+        assert_eq!(keyboard(false, true), vec![vec![("Show all", "acct:all")]]);
+        assert_eq!(keyboard(true, true), vec![vec![("Top 5", "acct:top")]]);
+        assert!(keyboard(false, false).is_empty());
+    }
+
+    use crate::trading::StrategyEquity;
+
+    fn stock(label: &str, qty: f64) -> Holding {
+        Holding {
+            stock: label.into(),
+            currency: "USD".into(),
+            quantity: qty,
+            avg_price: 1.0,
+            expiry: None,
+            strike: None,
+            option_type: None,
+        }
+    }
+
+    fn snapshot_with(positions: Vec<Holding>, reconcile_rows: usize) -> Snapshot {
+        let mut snapshot: Snapshot = serde_json::from_str(SNAPSHOT).unwrap();
+        snapshot.reconcile.rows.truncate(reconcile_rows);
+        snapshot.strategies = vec![StrategyEquity {
+            name: "alpha".into(),
+            sgd: Some(10.0),
+            positions,
+        }];
+        snapshot
+    }
+
+    #[test]
+    fn positions_sit_under_equity_cash_first_and_options_labelled() {
+        let snapshot = snapshot_with(
+            vec![
+                stock("AAPL", 10.0),
+                Holding {
+                    stock: "AAPL".into(),
+                    currency: "USD".into(),
+                    quantity: 1.5,
+                    avg_price: 8.0,
+                    expiry: Some("20261218".into()),
+                    strike: Some(250.0),
+                    option_type: Some("C".into()),
+                },
+                Holding {
+                    stock: "CASH:USD".into(),
+                    currency: "USD".into(),
+                    quantity: 500.0,
+                    avg_price: 1.0,
+                    expiry: None,
+                    strike: None,
+                    option_type: None,
+                },
+            ],
+            0,
+        );
+        let text = render(&snapshot, false);
+
+        let cash = text.find("CASH:USD").expect("cash row");
+        let equity = text.find("alpha").expect("equity row");
+        let underlying = text.find(">AAPL<").expect("stock row");
+        let option = text.find("AAPL 2026-12-18 250C").expect("option label");
+        assert!(equity < cash, "holdings follow the equity table: {text}");
+        assert!(cash < underlying, "cash sorts first: {text}");
+        assert!(underlying < option, "options sort last: {text}");
+        assert!(text.contains("<td align=\"right\">500.00</td>"), "{text}");
+    }
+
+    #[test]
+    fn positions_cap_at_twelve_and_the_toggle_counts_them() {
+        let thirteen = (0..13)
+            .map(|i| stock(&format!("S{i:02}"), 1.0))
+            .collect::<Vec<_>>();
+        let snapshot = snapshot_with(thirteen.clone(), 2);
+        assert!(
+            needs_toggle(&snapshot),
+            "13 rows for one strategy must arm the toggle"
+        );
+        assert_eq!(keyboard(false, true), vec![vec![("Show all", "acct:all")]]);
+
+        let collapsed = render(&snapshot, false);
+        assert!(collapsed.contains("… 1 more row(s)"), "{collapsed}");
+        assert!(!collapsed.contains("S12"), "{collapsed}");
+
+        let expanded = render(&snapshot, true);
+        assert!(expanded.contains("S12"), "{expanded}");
+        assert!(!expanded.contains("more row(s)"), "{expanded}");
+
+        let twelve = snapshot_with(thirteen[..12].to_vec(), 5);
+        assert!(
+            !needs_toggle(&twelve),
+            "12 rows and 5 recons do not arm the toggle"
+        );
+    }
+
+    #[test]
+    fn all_expands_reconciliation_and_holdings_together() {
+        let mut snapshot = snapshot_with(
+            (0..13).map(|i| stock(&format!("S{i:02}"), 1.0)).collect(),
+            0,
+        );
+        snapshot.reconcile.rows = (0..8)
+            .map(|index| PositionRow {
+                symbol: format!("R{index}"),
+                asset: "stock".into(),
+                currency: "USD".into(),
+                broker_qty: 1.0,
+                book_qty: 1.0,
+                delta: 0.0,
+                avg_cost: Some(1.0),
+                sgd: Some(1.0),
+                status: RowStatus::Ok,
+            })
+            .collect();
+
+        let text = render(&snapshot, true);
+        assert!(text.contains("8 of 8 positions"), "{text}");
+        assert!(text.contains("R7"), "{text}");
+        assert!(text.contains("S12"), "{text}");
     }
 
     #[test]

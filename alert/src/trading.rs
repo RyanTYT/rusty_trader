@@ -87,6 +87,24 @@ pub struct Cash {
 pub struct StrategyEquity {
     pub name: String,
     pub sgd: Option<f64>,
+    #[serde(default)]
+    pub positions: Vec<Holding>,
+}
+
+/// One book row of one strategy: the stock table's rows (cash legs included as
+/// `CASH:<CCY>`) plus the option table's rows with their identity attached.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Holding {
+    pub stock: String,
+    pub currency: String,
+    pub quantity: f64,
+    pub avg_price: f64,
+    #[serde(default)]
+    pub expiry: Option<String>,
+    #[serde(default)]
+    pub strike: Option<f64>,
+    #[serde(default)]
+    pub option_type: Option<String>,
 }
 
 impl TradingApi {
