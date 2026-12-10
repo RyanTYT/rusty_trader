@@ -22,7 +22,10 @@
 use crate::broker::contract_broker::ContractBroker;
 use crate::broker::positions::PositionsTracker;
 use crate::contract::{LocalContractTypes, get_contract_from};
+use crate::database::db::DbDirect;
 use crate::database::models::AssetType;
+use crate::database::models_crud::current_positions::current_positions::CurrentPositionsOps;
+use crate::database::tables::DbTables;
 use crate::market_data::consolidator::Consolidator;
 use crate::{
     database::{
@@ -617,6 +620,89 @@ const BASE_CURRENCY: &str = "SGD";
 struct StrategyEquity {
     name: String,
     sgd: Option<f64>,
+    /// The strategy's book rows, stocks and options, unvalued. Cash legs
+    /// (`CASH:<CCY>`) arrive through the stock table.
+    positions: Vec<Holding>,
+}
+
+/// One book row of one strategy. Options carry their identity so the reader can
+/// tell `AAPL 250C` from the underlying; stock and cash rows leave those unset.
+#[derive(Debug, Clone, Serialize)]
+struct Holding {
+    stock: String,
+    currency: String,
+    quantity: f64,
+    avg_price: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiry: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strike: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    option_type: Option<String>,
+}
+
+/// Collapses per-strategy stock rows into the merged book the reconciliation
+/// compares (one row per symbol + currency).
+fn merge_book(rows: &[CurrentPositionsFullKeys]) -> Vec<BookRow> {
+    let mut merged: std::collections::BTreeMap<(String, String), f64> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        if let CurrentPositionsFullKeys::Stock(v) = row {
+            *merged
+                .entry((v.stock.clone(), v.currency.clone()))
+                .or_default() += v.quantity;
+        }
+    }
+    merged
+        .into_iter()
+        .map(|((symbol, currency), quantity)| BookRow {
+            symbol,
+            currency,
+            quantity,
+        })
+        .collect()
+}
+
+/// Groups the two tables' rows by strategy.
+fn holdings_by_strategy(
+    stock: &[CurrentPositionsFullKeys],
+    options: &[CurrentPositionsFullKeys],
+) -> std::collections::HashMap<String, Vec<Holding>> {
+    let mut out: std::collections::HashMap<String, Vec<Holding>> =
+        std::collections::HashMap::new();
+    for row in stock {
+        if let CurrentPositionsFullKeys::Stock(v) = row {
+            out.entry(v.strategy.clone()).or_default().push(Holding {
+                stock: v.stock.clone(),
+                currency: v.currency.clone(),
+                quantity: v.quantity,
+                avg_price: v.avg_price,
+                expiry: None,
+                strike: None,
+                option_type: None,
+            });
+        }
+    }
+    for row in options {
+        if let CurrentPositionsFullKeys::Options(v) = row {
+            out.entry(v.strategy.clone()).or_default().push(Holding {
+                stock: v.stock.clone(),
+                currency: v.currency.clone(),
+                quantity: v.quantity,
+                avg_price: v.avg_price,
+                expiry: Some(v.expiry.clone()),
+                strike: Some(v.strike),
+                option_type: Some(
+                    match v.option_type {
+                        crate::database::models::OptionType::Call => "C",
+                        crate::database::models::OptionType::Put => "P",
+                    }
+                    .to_string(),
+                ),
+            });
+        }
+    }
+    out
 }
 
 /// Prices one unit of `currency` in SGD.
@@ -841,6 +927,24 @@ async fn get_account(
     .await
     .map_err(internal)?;
 
+    // One CRUD read per table: the rows already carry the strategy they belong
+    // to, so the merged book and the per-strategy breakdown come from the same
+    // data. Options never enter `book` (merged on symbol + currency, an option
+    // would collide with its underlying); they only feed the breakdown.
+    let mut db = DbDirect::connect(&pool);
+    let stock = db
+        .current_positions(&AssetType::Stock)
+        .get_all_pos_grouped_by_strat()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let options = db
+        .current_positions(&AssetType::Option)
+        .get_all_pos_grouped_by_strat()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let book = merge_book(&stock);
+    let mut holdings = holdings_by_strategy(&stock, &options);
+
     let hub_sgd = consolidator
         .get_strategy_sgd_value("__unallocated__")
         .await
@@ -851,14 +955,21 @@ async fn get_account(
         match consolidator.get_strategy_sgd_value(&name).await {
             Ok(sgd) => {
                 total_sgd += sgd;
+                let positions = holdings.remove(&name).unwrap_or_default();
                 strategies.push(StrategyEquity {
                     name,
                     sgd: Some(sgd),
+                    positions,
                 });
             }
             Err(error) => {
                 tracing::warn!(%name, %error, "account: strategy valuation failed");
-                strategies.push(StrategyEquity { name, sgd: None });
+                let positions = holdings.remove(&name).unwrap_or_default();
+                strategies.push(StrategyEquity {
+                    name,
+                    sgd: None,
+                    positions,
+                });
             }
         }
     }
@@ -873,21 +984,6 @@ async fn get_account(
 
     // Our side of the reconciliation: the hub's rows carry the cash (`CASH:<CCY>`)
     // and every strategy's open quantities, so one grouped read is the whole book.
-    let book: Vec<BookRow> = sqlx::query_as::<_, (String, String, f64)>(
-        "SELECT stock, currency, COALESCE(SUM(quantity), 0)::float8
-           FROM trading.current_stock_positions
-          GROUP BY stock, currency",
-    )
-    .fetch_all(&pool)
-    .await
-    .map_err(internal)?
-    .into_iter()
-    .map(|(symbol, currency, quantity)| BookRow {
-        symbol,
-        currency,
-        quantity,
-    })
-    .collect();
     let mut book_cash = cash_rows_from_book(&book);
     value_cash(&consolidator, &mut book_cash).await;
     let reconcile = reconcile(broker.as_ref(), &book, book_cash);
