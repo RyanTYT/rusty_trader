@@ -41,6 +41,15 @@ use tracing_subscriber::{layer::Layer, util::SubscriberInitExt};
 
 #[cfg(feature = "backtest")]
 pub mod backtester;
+/// IBKR IDEALPRO commission, compiled in both lanes (mirrors `lib.rs`).
+#[cfg(not(feature = "backtest"))]
+#[path = "backtester/helpers/fill_model.rs"]
+#[allow(dead_code)] // outside the backtester only `forex_commission` is used
+mod fx_fill_model;
+#[cfg(not(feature = "backtest"))]
+pub mod fx_commission {
+    pub use super::fx_fill_model::forex_commission;
+}
 pub mod broker;
 pub mod contract;
 pub mod database;

@@ -65,6 +65,28 @@ the **head's** reference, so an opening is matched against its own suffixed key
 while a close is matched against the bare strategy. `OrderIBKR` equality ignores
 the suffix, which lets a parked order be recognised once IBKR acknowledges it.
 
+## Settling the hub's debit
+
+`__unallocated__` is the funding hub. Its `CASH:` rows can be negative when a
+previous pass converted more than it held. `flush_hub_debit` clears that debit
+from the hub's own positive balances before allocating: non-SGD debts first,
+largest debt from the largest positive balance, one market order at a time, with
+the row re-read after each fill. A source is never drained below zero, so the
+operation is leverage-neutral.
+
+IBKR charges every FX commission in the base currency, so each conversion adds
+an SGD cost that the cash rows do not see during the run. The pass accumulates
+`fee = 0.20 bp of trade value, USD 2.00 minimum` (converted with the USD/SGD
+rate) for the orders it submits, and once the non-SGD debts are cleared it
+settles the SGD side with a single top-up order sized to cover its own
+commission:
+
+- below roughly SGD 135k the USD 2.00 minimum binds: `q = deficit + 2 USD in SGD`;
+- above it the bps term binds: `q = deficit / (1 − 0.00002)`.
+
+With nothing to allocate (no funded strategy outside `unknown` and the hub), a
+failing flatten is logged and the pass proceeds instead of failing.
+
 ## Parking
 
 Orders that cannot be funded are serialised into redb (`OrderStore`), keyed by
