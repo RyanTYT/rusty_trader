@@ -256,7 +256,9 @@ macro_rules! crud_suite {
     };
 }
 
+mod asset_type_coverage;
 mod batch_operations;
+mod conversions;
 mod cancelled_orders;
 mod concurrency;
 mod current_option_positions;
