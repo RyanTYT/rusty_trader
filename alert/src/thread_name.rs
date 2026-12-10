@@ -1,8 +1,8 @@
 //! Mirrors `APP/trading/trading-app/src/helpers/thread_name.rs`.
 //!
 //! Linux stores a thread's `comm` in 15 bytes, so hotpath's `name` label is the
-//! *truncated* name: `blended5_connors_strat` arrives as `blended5_connor`, with
-//! the suffix gone and all four blended5 sleeves colliding. The app therefore
+//! *truncated* name: `example_sleeve_one_strat` arrives as `example_sleeve_`,
+//! with the suffix gone and every sleeve sharing that prefix colliding. The app therefore
 //! names strategy threads via `strategy_thread()` and this copy lets the bot
 //! derive the same names from the Postgres roster. Keep the two in lockstep —
 //! the pinned test vectors below are the contract.
@@ -39,9 +39,8 @@ pub fn strategy_thread(strategy: &str) -> String {
 #[test]
 fn mirrors_the_app() {
     assert_eq!(strategy_thread("manual"), "manual_strat");
-    assert_eq!(strategy_thread("blended5_connors"), "blended5~da8e3");
-    assert_eq!(strategy_thread("blended5_macd"), "blended5~7be70");
-    assert_eq!(strategy_thread("blended5_rsi"), "blended5~b06a5");
-    assert_eq!(strategy_thread("blended5_tc1"), "blended5~a37cf");
-    assert_eq!(strategy_thread("two_regime_hurst"), "two_regim~a01ca");
+    assert_eq!(strategy_thread("example_sleeve_one"), "example_s~7965d");
+    assert_eq!(strategy_thread("example_sleeve_two"), "example_s~c7cf7");
+    assert_eq!(strategy_thread("example_sleeve_three"), "example_s~f696d");
+    assert_eq!(strategy_thread("example_strategy"), "example_s~542b3");
 }
