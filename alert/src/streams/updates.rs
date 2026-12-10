@@ -8,11 +8,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
-use tokio::time::{Duration, sleep};
+use tokio::time::{sleep, Duration};
 
 use crate::state::Shared;
-use crate::{commands, db};
 use crate::tg::render::escape;
+use crate::{commands, db};
 
 static GROUP_WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -41,7 +41,30 @@ pub async fn run(state: Shared) -> Result<()> {
             if let Some(press) = update.callback_query {
                 let _ = state.tg.answer_callback(&press.id).await;
                 if let Some(data) = press.data {
-                    if let Some(action) = data.strip_prefix("acct:") {
+                    tracing::debug!(
+                        "callback {data:?} on message {:?}",
+                        press.message.as_ref().map(|m| m.message_id)
+                    );
+                    #[cfg(feature = "preview")]
+                    if data.starts_with("pv:") || data.starts_with("sv:") {
+                        // The component-preview message: expand/collapse in
+                        // place, or restore the checklist itself.
+                        if let Some(message) = press.message {
+                            if message.chat.id == state.cfg.tg_chat_id {
+                                if let Err(error) = crate::preview::handle(
+                                    &state,
+                                    message.chat.id,
+                                    message.message_id,
+                                    &data,
+                                )
+                                .await
+                                {
+                                    tracing::warn!("preview callback: {error:#}");
+                                }
+                            }
+                        }
+                        continue;
+                    } else if let Some(action) = data.strip_prefix("acct:") {
                         // `/account`'s top-5 / full toggle: edit the message the
                         // button lives on instead of posting a new one.
                         if let Some(message) = press.message {
@@ -78,7 +101,9 @@ pub async fn run(state: Shared) -> Result<()> {
                         }
                     } else if let Some(rest) = data.strip_prefix("restart:") {
                         if let Some(message) = press.message {
-                            if message.chat.id == state.cfg.tg_chat_id && message.chat.kind == "private" {
+                            if message.chat.id == state.cfg.tg_chat_id
+                                && message.chat.kind == "private"
+                            {
                                 let (nonce, step) = rest.split_once(':').unwrap_or((rest, ""));
                                 match commands::restart::confirm(&state, nonce, step).await {
                                     Ok(prompt) => {
@@ -138,14 +163,21 @@ pub async fn run(state: Shared) -> Result<()> {
 /// Inline-keyboard rows with borrowed data, for the `Tg` methods.
 fn pairs(rows: &commands::restart::Keyboard) -> Vec<Vec<(&str, &str)>> {
     rows.iter()
-        .map(|row| row.iter().map(|(text, data)| (*text, data.as_str())).collect())
+        .map(|row| {
+            row.iter()
+                .map(|(text, data)| (*text, data.as_str()))
+                .collect()
+        })
         .collect()
 }
 
 async fn dispatch(state: &Shared, text: &str) {
     if let Err(err) = commands::dispatch(state.clone(), text).await {
         tracing::error!("command {text:?}: {err:#}");
-        let body = format!("<b>command failed</b>\n<pre>{}</pre>", escape(&format!("{err:#}")));
+        let body = format!(
+            "<b>command failed</b>\n<pre>{}</pre>",
+            escape(&format!("{err:#}"))
+        );
         let _ = state.tg.send(state.cfg.tg_chat_id, &body, true).await;
     }
 }

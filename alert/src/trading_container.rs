@@ -83,8 +83,6 @@ pub async fn ensure_epoch(state: &Shared) -> Result<()> {
 mod tests {
     use serde_json::json;
 
-    use super::*;
-
     /// Parsing is the only branch that can be wrong without a Docker daemon.
     fn parse(body: &serde_json::Value) -> Option<String> {
         let id = body.get("Id")?.as_str()?;

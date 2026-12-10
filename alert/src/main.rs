@@ -6,6 +6,8 @@ mod commands;
 mod config;
 mod db;
 mod format;
+#[cfg(feature = "preview")]
+mod preview;
 mod prom;
 mod roster;
 mod state;

@@ -106,3 +106,34 @@ missed. `LOG_DB=false` turns the app-side write path off.
 this container root-equivalent power over the host daemon, so the command is
 the only code path that touches it and it accepts no container name from input.
 
+## Component preview (opt-in)
+
+`tests` cannot assert what a Telegram client renders, so the preview is a
+guided manual check: one message that embeds every interactive component the
+bot can produce, with a numbered description of what each must do.
+
+```sh
+cd APP/alert
+set -a; source ../.env; set +a        # the test reads TG_BOT_TOKEN / TG_CHAT_ID from the environment
+cargo test --features preview preview -- --ignored --nocapture
+```
+
+The test passes on **delivery** and prints the message id plus the checklist;
+whether the rendering is right is yours to confirm. It sends nothing when the
+token or chat id is unset.
+
+The message exercises: a rich table with caption, left/right column alignment,
+heading levels, a footer, an external link, two working toggles over this same
+message (Show all / Top 5 over 5 reconciliation rows and 12 holdings; Status ·
+all / Status · top over the gauge table), a deliberately unregistered
+`Restart?` prompt that must answer "confirmation expired" and restart nothing,
+and the `/` command menu.
+
+The in-place buttons only answer while the bot runs with the feature:
+
+```sh
+cargo run --features preview    # or: cargo build --features preview, then run the binary
+```
+
+Release builds omit the feature, and with it off the `pv:` / `sv:` callbacks
+are dropped like any unknown payload.
