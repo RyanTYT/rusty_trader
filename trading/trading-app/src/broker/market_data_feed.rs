@@ -13,7 +13,7 @@
 //!
 //! Resubscription is lazy and time-based: the iterator remembers the timestamp
 //! of the last bar it produced and, on a later `next()` call, cancels and
-//! re-subscribes when that bar is older than `STALE_AFTER` (12 missed 5 s
+//! re-subscribes when that bar is at least `STALE_AFTER` old (12 missed 5 s
 //! bars). No background timer and no per-subscription thread are involved.
 //!
 //! The [`ContractScheduler`] decides whether the contract is currently in a
@@ -23,7 +23,7 @@
 use std::{sync::Arc, task::Poll, time::Duration};
 
 use chrono::Utc;
-use futures::{FutureExt, Stream, StreamExt, future::BoxFuture};
+use futures::Stream;
 use ibapi::{
     Client, Error,
     contracts::{Contract, SecurityType},
@@ -31,7 +31,7 @@ use ibapi::{
         TradingHours,
         realtime::{Bar, WhatToShow},
     },
-    subscriptions::{Subscription, SubscriptionItem},
+    subscriptions::SubscriptionItem,
 };
 
 use crate::schedule::contract_scheduler::ContractScheduler;
@@ -47,7 +47,7 @@ const STALE_AFTER: Duration = Duration::from_secs(60);
 /// and recreated on every poll. The comparison is strict, so a bar exactly
 /// [`STALE_AFTER`] old is still considered live.
 fn should_resubscribe(now: i64, last_seen: i64, trading: bool) -> bool {
-    trading && now - last_seen > STALE_AFTER.as_secs() as i64
+    trading && now - last_seen >= STALE_AFTER.as_secs() as i64
 }
 
 /// Streams realtime bars for one contract.
@@ -73,7 +73,7 @@ pub trait MarketDataFeed: Send + Sync {
         contract: Contract,
         what_to_show: WhatToShow,
         schedule: Arc<S>,
-    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin;
+    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin + '_;
 }
 
 #[async_trait::async_trait]
@@ -83,16 +83,17 @@ impl MarketDataFeed for Arc<Client> {
         contract: Contract,
         what_to_show: WhatToShow,
         schedule: Arc<S>,
-    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin {
+    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin + '_ {
         let trading_hours = if contract.security_type == Some(SecurityType::ForexPair) {
             TradingHours::Regular
         } else {
             TradingHours::Extended
         };
+        // let mut subscription: Option<Subscription<Bar>> = None;
         let client = self.clone();
-        let mut subscription: Option<Subscription<Bar>> = None;
-        let mut pending: Option<BoxFuture<'static, Result<Subscription<Bar>, Error>>> = None;
-        let mut last_seen = Utc::now().timestamp();
+        let mut subscription = None;
+        // let mut pending: Option<BoxFuture<'static, Result<Subscription<Bar>, Error>>> = None;
+        let mut last_seen = Utc::now().timestamp() - STALE_AFTER.as_secs() as i64;
 
         futures::stream::poll_fn(move |cx| {
             loop {
@@ -111,42 +112,36 @@ impl MarketDataFeed for Arc<Client> {
                 }
 
                 if subscription.is_none() {
-                    let polled = {
-                        let creation = pending.get_or_insert_with(|| {
-                            let client = client.clone();
-                            let contract = contract.clone();
-                            async move {
-                                client
-                                    .realtime_bars(&contract)
-                                    .what_to_show(what_to_show)
-                                    .trading_hours(trading_hours)
-                                    .subscribe()
-                                    .await
-                            }
-                            .boxed()
-                        });
-                        creation.as_mut().poll(cx)
-                    };
-                    match polled {
-                        Poll::Pending => return Poll::Pending,
-                        Poll::Ready(Ok(sub)) => {
-                            pending = None;
-                            subscription = Some(sub);
-                        }
-                        Poll::Ready(Err(error)) => {
-                            pending = None;
-                            hotpath::gauge!(format!("bar_sub_errors_{}", contract.symbol)).inc(1.0);
-                            tracing::warn!(
-                                "Failed to subscribe realtime bars for {}: {error:?}",
-                                contract.symbol
-                            );
-                            return Poll::Ready(Some(Err(error)));
-                        }
+                    if !should_resubscribe(
+                        Utc::now().timestamp(),
+                        last_seen,
+                        schedule.is_trading(&contract).unwrap_or(true),
+                    ) {
+                        return Poll::Pending;
                     }
+
+                    let cloned_client = client.clone();
+                    let cloned_contract = contract.clone();
+                    let wts = what_to_show.clone();
+
+                    subscription = Some(Box::pin(self.resubscribing(move || {
+                        let inner_client = cloned_client.clone();
+                        let contract = cloned_contract.clone();
+                        let wts = wts.clone();
+                        async move {
+                            inner_client
+                                .realtime_bars(&contract)
+                                .what_to_show(wts)
+                                .trading_hours(trading_hours)
+                                .subscribe()
+                                .await
+                        }
+                    })));
+                    last_seen = Utc::now().timestamp();
                 }
 
                 let polled = match subscription.as_mut() {
-                    Some(sub) => sub.poll_next_unpin(cx),
+                    Some(sub) => sub.as_mut().poll_next(cx),
                     None => continue,
                 };
                 match polled {
