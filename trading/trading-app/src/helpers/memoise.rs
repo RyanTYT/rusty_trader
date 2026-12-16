@@ -209,6 +209,11 @@ where
             .await
             .map_err(|e: Arc<E>| (*e).clone())
     }
+
+    /// Drops every cached entry; the next call recomputes.
+    pub fn clear(&self) {
+        self.cache.invalidate_all();
+    }
 }
 
 /// Type-erased view of a [`MemoizedAsync`], for storing heterogeneous caches in
@@ -230,6 +235,9 @@ pub trait AnyMemoizedAsync: Send + Sync {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Box<dyn Any + Send>, String>> + Send + '_>,
     >;
+
+    /// Drops every cached entry.
+    fn clear_any(&self);
 }
 
 impl<I, K, V, E> AnyMemoizedAsync for MemoizedAsync<I, K, V, E>
@@ -257,5 +265,50 @@ where
                 .map(|v| Box::new(v) as Box<dyn Any + Send>)
                 .map_err(|e| e.to_string())
         })
+    }
+
+    fn clear_any(&self) {
+        self.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn clear_invalidates_cached_value() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let cache = MemoizedAsync::<String, String, usize, String>::new(
+            Duration::from_secs(60),
+            |key: &String| key.clone(),
+            move |_key: String| {
+                let counter = counter.clone();
+                Box::pin(async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(1)
+                })
+            },
+        );
+
+        assert_eq!(
+            futures::executor::block_on(cache.call("a".to_string())),
+            Ok(1)
+        );
+        assert_eq!(
+            futures::executor::block_on(cache.call("a".to_string())),
+            Ok(1)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        cache.clear();
+
+        assert_eq!(
+            futures::executor::block_on(cache.call("a".to_string())),
+            Ok(1)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

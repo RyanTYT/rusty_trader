@@ -626,6 +626,8 @@ where
         tracing::info!("funding: {name} -> {target:.2}");
     }
 
+    consolidator.invalidate_strategy_value_cache();
+
     Ok(FundingSummary {
         fund_value,
         allocations,

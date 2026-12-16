@@ -227,6 +227,23 @@ impl<B: crate::broker::data_broker::SharedBroker, S: ContractScheduler + Send + 
             contract_scheduler,
         }
     }
+
+}
+
+impl<B, S> Consolidator<B, S>
+where
+    B: DataBroker,
+    S: ContractScheduler + Send + Sync,
+{
+    pub fn invalidate_strategy_value_cache(&self) {
+        #[cfg(not(feature = "backtest"))]
+        if let Some(entry) = self
+            .memoisers
+            .get(&MemoisedConsolidatorFns::GetStrategyValue)
+        {
+            entry.clear_any();
+        }
+    }
 }
 
 #[cfg(feature = "backtest")]
