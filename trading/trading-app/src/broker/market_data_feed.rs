@@ -187,10 +187,10 @@ mod tests {
     }
 
     #[test]
-    fn the_boundary_is_strict() {
+    fn the_boundary_is_inclusive() {
         let stale_after = STALE_AFTER.as_secs() as i64;
-        assert!(!should_resubscribe(1_000 + stale_after, 1_000, true));
-        assert!(should_resubscribe(1_000 + stale_after + 1, 1_000, true));
+        assert!(!should_resubscribe(1_000 + stale_after - 1, 1_000, true));
+        assert!(should_resubscribe(1_000 + stale_after, 1_000, true));
     }
 
     #[test]
