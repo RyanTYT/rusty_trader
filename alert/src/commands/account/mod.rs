@@ -22,7 +22,8 @@ const POS_TOP: usize = 12;
 pub async fn run(state: &Shared, all: bool) -> Result<(String, bool)> {
     let snapshot = fetch(state).await?;
     let toggle = needs_toggle(&snapshot);
-    Ok((render(&snapshot, all), toggle))
+    let (text, _) = render_with_omission(&snapshot, all);
+    Ok((text, toggle))
 }
 
 /// Edit the message a button was pressed on (no new chat message, no journal).
@@ -30,25 +31,22 @@ pub async fn expand(state: &Shared, chat_id: i64, message_id: i64, all: bool) ->
     tracing::info!("account toggle all={all} message={message_id}");
     let snapshot = fetch(state).await?;
     let toggle = needs_toggle(&snapshot);
+    let (text, _) = render_with_omission(&snapshot, all);
     state
         .tg
-        .edit_rich(
-            chat_id,
-            message_id,
-            &render(&snapshot, all),
-            &keyboard(all, toggle),
-        )
+        .edit_rich(chat_id, message_id, &text, &keyboard(all, toggle))
         .await
 }
 
-/// The expander appears when *either* table is over its collapsed cap — the
-/// reconciliation table or some strategy's holdings.
+/// The expander appears when a table is over its collapsed cap or when the
+/// collapsed message would omit strategy holdings because of the length limit.
 pub(crate) fn needs_toggle(snapshot: &Snapshot) -> bool {
     snapshot.reconcile.rows.len() > TOP
         || snapshot
             .strategies
             .iter()
             .any(|s| s.positions.len() > POS_TOP)
+        || render_with_omission(snapshot, false).1
 }
 
 pub fn keyboard(all: bool, toggle: bool) -> Vec<Vec<(&'static str, &'static str)>> {
@@ -67,7 +65,12 @@ pub(crate) async fn fetch(state: &Shared) -> Result<Snapshot> {
 }
 
 pub(crate) fn render(snapshot: &Snapshot, all: bool) -> String {
+    render_with_omission(snapshot, all).0
+}
+
+fn render_with_omission(snapshot: &Snapshot, all: bool) -> (String, bool) {
     let mut out = String::from("<h3>💼 Account</h3>");
+    let mut omitted = false;
 
     match &snapshot.broker {
         Some(broker) => {
@@ -231,7 +234,7 @@ pub(crate) fn render(snapshot: &Snapshot, all: bool) -> String {
             if strategy.positions.is_empty() {
                 continue;
             }
-            if out.len() > BODY_LIMIT {
+            if !all && out.len() > BODY_LIMIT {
                 out.push_str(&format!(
                     "<p>… {} more strateg{} omitted</p>",
                     strategies.len() - idx,
@@ -241,6 +244,7 @@ pub(crate) fn render(snapshot: &Snapshot, all: bool) -> String {
                         "ies' holdings"
                     },
                 ));
+                omitted = true;
                 break;
             }
             out.push_str(&format!(
@@ -261,7 +265,7 @@ pub(crate) fn render(snapshot: &Snapshot, all: bool) -> String {
     out.push_str(
         "<footer>Δ = broker − book · ✓ ok · ⚠ mismatch · ＋ broker-only · − book-only</footer>",
     );
-    out
+    (out, omitted)
 }
 
 /// Telegram rich messages stop at 4096 characters.
@@ -691,6 +695,35 @@ mod tests {
         assert!(text.contains("8 of 8 positions"), "{text}");
         assert!(text.contains("R7"), "{text}");
         assert!(text.contains("S12"), "{text}");
+    }
+
+    #[test]
+    fn omitted_strategies_arm_the_toggle_and_expand_fully() {
+        let mut snapshot = snapshot_with(Vec::new(), 2);
+        snapshot.strategies = (0..8)
+            .map(|index| StrategyEquity {
+                name: format!("s{index}"),
+                sgd: Some(1000.0 - index as f64),
+                positions: (0..5)
+                    .map(|position| stock(&format!("S{index}P{position}"), 1.0))
+                    .collect(),
+            })
+            .collect();
+        let collapsed = render(&snapshot, false);
+        assert!(collapsed.contains("omitted"), "{collapsed}");
+        assert!(
+            needs_toggle(&snapshot),
+            "strategies omitted by the message limit must arm the toggle"
+        );
+        assert_eq!(keyboard(false, true), vec![vec![("Show all", "acct:all")]]);
+        let expanded = render(&snapshot, true);
+        assert!(!expanded.contains("omitted"), "{expanded}");
+        for index in 0..8 {
+            assert!(
+                expanded.contains(&format!("s{index}")),
+                "expanded account omitted s{index}: {expanded}"
+            );
+        }
     }
 
     #[test]

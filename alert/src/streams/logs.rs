@@ -18,7 +18,6 @@ use crate::db;
 use crate::state::Shared;
 
 const BATCH: i64 = 200;
-const MESSAGE_CHARS: usize = 700;
 
 pub async fn run(state: Shared) -> Result<()> {
     let url = state
@@ -84,11 +83,7 @@ async fn drain(state: &Shared, pool: &sqlx::PgPool, mut cursor: i64) -> Result<i
             name.hash(&mut hasher);
             message.hash(&mut hasher);
             let key = format!("sys:log:{name}:{:016x}", hasher.finish());
-            let body = format!(
-                "{}: {}",
-                name,
-                crate::format::humanise::truncate_line(&message, MESSAGE_CHARS)
-            );
+            let body = format!("{}: {}", name, message);
             let _ = state
                 .alerts
                 .try_send(Alert::system(key, format!("ERROR in {name}"), body));

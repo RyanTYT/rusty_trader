@@ -13,6 +13,16 @@ pub struct Row {
     pub first_seen: i64,
 }
 
+/// A stored alert row looked up by the Telegram message a button lives on.
+pub struct StoredMessage {
+    pub fingerprint: String,
+    pub message_id: i64,
+    pub count: i64,
+    pub first_seen: i64,
+    pub title: String,
+    pub body: String,
+}
+
 pub enum Bump {
     Existing(Row),
     New(Row),
@@ -75,6 +85,27 @@ pub async fn bump(
         count: 1,
         first_seen: now,
     }))
+}
+
+/// Look up the alert past a message's inline button.
+pub async fn by_message_id(pool: &SqlitePool, message_id: i64) -> Result<Option<StoredMessage>> {
+    let row: Option<(String, i64, i64, i64, String, String)> = sqlx::query_as(
+        "SELECT fingerprint, message_id, count, first_seen, title, body
+           FROM messages WHERE message_id = ? ORDER BY last_seen DESC LIMIT 1",
+    )
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(fingerprint, message_id, count, first_seen, title, body)| StoredMessage {
+            fingerprint,
+            message_id,
+            count,
+            first_seen,
+            title,
+            body,
+        },
+    ))
 }
 
 /// Forget a fingerprint whose last occurrence is older than `max_gap` seconds,
@@ -209,6 +240,21 @@ mod tests {
             bump(&pool, key, Source::System, "t", "b", 5_001).await.unwrap(),
             Bump::New(row) if row.count == 1 && row.message_id == 0
         ));
+    }
+
+    #[tokio::test]
+    async fn stored_message_lookup_returns_the_full_body() {
+        let pool = crate::db::memory().await;
+        let body = format!("svc: {}", "x".repeat(800));
+        bump(&pool, "sys:log:svc:1", Source::System, "ERROR in svc", &body, 1)
+            .await
+            .unwrap();
+        attach_message_id(&pool, "sys:log:svc:1", 42).await.unwrap();
+        let stored = by_message_id(&pool, 42).await.unwrap().unwrap();
+        assert_eq!(stored.fingerprint, "sys:log:svc:1");
+        assert_eq!(stored.message_id, 42);
+        assert_eq!(stored.body, body);
+        assert!(by_message_id(&pool, 99).await.unwrap().is_none());
     }
 
     #[tokio::test]

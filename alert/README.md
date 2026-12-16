@@ -72,10 +72,12 @@ Alertmanager must point its receiver at `http://alert:8080/alert?token=...`
   `avg_cost`, our SGD valuation and `Δ`, marked `✓ ok`, `⚠ mismatch`,
   `＋ broker-only`, `− book-only`; the caption carries the counts and Σ|Δ| in
   SGD. The list shows top 5 by SGD with "Show all" / "Top 5" buttons that edit
-  the same message in place. Below it SGD equity per strategy (largest first,
-  `?` when a valuation failed) and total vs hub. When IBKR does not answer the
-  broker block is replaced by the error and the cash/equity halves still
-  render. Needs `TRADING_API_URL` (default `http://trading-bot:8000`).
+  the same message in place; the toggle is also armed whenever strategy
+  holdings would be omitted by the message length limit, and expands to show
+  all of them. Below it SGD equity per strategy (largest first, `?` when a
+  valuation failed) and total vs hub. When IBKR does not answer the broker
+  block is replaced by the error and the cash/equity halves still render. Needs
+  `TRADING_API_URL` (default `http://trading-bot:8000`).
 - `/strategies` — roster (`trading.strategy`) against the live threads hotpath
   reports: ✅ with CPU%, ❌ for a dead or missing thread. Thread names are capped
   at 15 bytes by Linux (`comm`), so the app names them via
@@ -100,7 +102,9 @@ Log alerting: the app's migration `20261209120000_logs_notify.sql` installs an
 `AFTER INSERT ... WHEN (level IN ('WARN','ERROR'))` trigger that pg_notifies the
 row id. The bot drains `id > cursor` (cursor in sqlite), alerts on ERROR with
 dedupe by `(name, message)`, and polls every 30 s in case a notification is
-missed. `LOG_DB=false` turns the app-side write path off.
+missed. Log alerts keep the full message in sqlite, show a 700-character body
+with a "Show more" / "Show less" button when it is longer, and edit the alert
+in place on a press. `LOG_DB=false` turns the app-side write path off.
 
 `/restart` needs the Docker socket mounted (compose does). Mounting it gives
 this container root-equivalent power over the host daemon, so the command is
