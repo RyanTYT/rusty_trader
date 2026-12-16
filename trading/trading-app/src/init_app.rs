@@ -19,7 +19,9 @@
 use crate::database::tables::DbTables;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use ibapi::{Client, contracts::Contract, orders::ExecutionData};
+use ibapi::{
+    Client, contracts::Contract, market_data::historical::HistoricalPacer, orders::ExecutionData,
+};
 use spmc_ring::ring_buffer::spmc_ring_buffer::{SpmcRingBuffer, SpmcRingBufferProducer};
 use sqlx::PgPool;
 use tokio::time::sleep;
@@ -219,7 +221,13 @@ async fn connect_to_client_with_retry(
 ) -> Result<Client, String> {
     let mut retry_time = 0;
     let client_opt = loop {
-        let try_client = match Client::connect(api_port_addr, client_id).await {
+        let try_client = match Client::builder()
+            .address(api_port_addr)
+            .client_id(client_id)
+            .historical_pacer(HistoricalPacer::default())
+            .connect()
+            .await
+        {
             Ok(connected_client) => Some(connected_client),
             Err(e) => {
                 tracing::error!(
