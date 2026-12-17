@@ -52,7 +52,7 @@ use spmc_ring::ring_buffer::spmc_ring_buffer::SpmcRingBufferProducer;
 use sqlx::PgPool;
 
 use crate::{
-    contract::{HashContract, LocalContractTypes, get_contract_from},
+    contract::{HashContract, LocalContractTypes, base_currency, get_contract_from},
     database::{
         crud::CRUDTrait,
         models::{
@@ -631,7 +631,8 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
         if (local_value - value).abs() <= 0.01 {
             continue;
         }
-        let rate = if currency == "SGD" {
+        let base = base_currency();
+        let rate = if currency == base {
             Some(1.0)
         } else {
             consolidator
@@ -640,7 +641,7 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
                         symbol: currency.clone().into(),
                         security_type: Some(ibapi::prelude::SecurityType::ForexPair),
                         exchange: "IDEALPRO".into(),
-                        currency: "SGD".into(),
+                        currency: base.into(),
                         ..Default::default()
                     },
                     false,
@@ -654,7 +655,7 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
                 %currency,
                 local_value,
                 broker_value = value,
-                "FX sync: no CCY/SGD rate, row left unchanged"
+                "FX sync: no {currency}/{base} rate, row left unchanged"
             );
             continue;
         };
@@ -668,7 +669,7 @@ async fn sync_fx_positions<MarketBroker, PositionsBroker>(
             strategy: crate::helpers::allocator::UNALLOCATED.to_string(),
             stock: format!("CASH:{currency}"),
             primary_exchange: "".to_string(),
-            currency: "SGD".to_string(),
+            currency: base.to_string(),
         });
         // Zero the row first: the additive upsert blends average prices, but a
         // zeroing delta leaves quantity 0 and avg 0, so the following write

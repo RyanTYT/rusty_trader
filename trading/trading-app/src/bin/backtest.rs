@@ -105,6 +105,8 @@ async fn main() -> Result<(), String> {
         .try_init()
         .ok();
 
+    trading_app::contract::init_base_currency()?;
+
     let database_url = std::env::var("TEST_TRADING_DB_URL")
         .or_else(|_| std::env::var("DATABASE_URL"))
         .map_err(|_| "DATABASE_URL or TEST_TRADING_DB_URL must be set".to_string())?;

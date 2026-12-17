@@ -63,7 +63,7 @@ use crate::backtester::client::BacktestClient;
 use crate::backtester::client::dataset::HistoricalData;
 use crate::backtester::config::{BacktestConfig, BacktestPeriod, Storage};
 use crate::backtester::helpers::results::{BacktestResults, EquitySnapshot};
-use crate::contract::build_contract_from_stock;
+use crate::contract::{base_currency, build_contract_from_stock, default_fx_rate};
 use crate::database::crud::CRUDTrait;
 use crate::database::db::DbDirect;
 use crate::database::models::{AssetType, OptionType};
@@ -247,19 +247,22 @@ pub fn run(
         contract
     };
 
+    let base = base_currency();
     let fx_rate = |currency: &str| -> f64 {
-        if currency == "SGD" {
+        if currency == base {
             return 1.0;
         }
         let pair = Contract {
             symbol: currency.into(),
             exchange: "IDEALPRO".into(),
             primary_exchange: "".into(),
-            currency: "SGD".into(),
+            currency: base.into(),
             security_type: Some(ibapi::contracts::SecurityType::ForexPair),
             ..Default::default()
         };
-        client.price(&pair).unwrap_or(1.2713)
+        client
+            .price(&pair)
+            .unwrap_or_else(|_| default_fx_rate(currency).unwrap_or(1.0))
     };
 
     let snapshot = |name: &str, at: DateTime<Utc>| -> EquitySnapshot {

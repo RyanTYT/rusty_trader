@@ -50,7 +50,7 @@ use ibapi::{
 };
 
 use crate::{
-    contract::{HashContract, LocalContractTypes, get_contract_from},
+    contract::{HashContract, LocalContractTypes, base_currency, get_contract_from},
     database::models_crud::target_positions::target_positions::TargetPositionsQtyDiff,
     execution::{
         fx_backed_up_order::OrderStore,
@@ -60,8 +60,7 @@ use crate::{
 };
 
 /// Account base currency. Everything that has to be compared across currencies
-/// is first converted into this one.
-const BASE_CURRENCY: &str = "SGD";
+/// is first converted into this one. See [`base_currency`].
 
 /// Legacy SELL → FX → BUY attachment description.
 ///
@@ -399,7 +398,7 @@ impl OrderEngine {
                 // fund anything this bar, not that the position should stay open.
                 let cash = qty_closed * price * multiplier;
                 let rank = if cash > 0.0 {
-                    fx_conversion_rate(&fetch_price, &currency, BASE_CURRENCY)
+                    fx_conversion_rate(&fetch_price, &currency, base_currency())
                         .await
                         .map(|rate| cash * rate)
                         .unwrap_or(cash)
@@ -458,7 +457,7 @@ impl OrderEngine {
         // The strategy's total cash, valued in the base currency
         let mut base_funds: f64 = 0.0;
         for (ccy, amt) in &budgets {
-            if let Ok(rate) = fx_conversion_rate(&fetch_price, ccy, BASE_CURRENCY).await {
+            if let Ok(rate) = fx_conversion_rate(&fetch_price, ccy, base_currency()).await {
                 base_funds += amt * rate;
             }
         }
@@ -499,7 +498,7 @@ impl OrderEngine {
                     *budget = (*budget - draw).max(0.0);
                 }
                 if let Ok(rate) =
-                    fx_conversion_rate(&fetch_price, &opening.currency, BASE_CURRENCY).await
+                    fx_conversion_rate(&fetch_price, &opening.currency, base_currency()).await
                 {
                     base_funds -= draw * rate;
                 }
@@ -521,7 +520,7 @@ impl OrderEngine {
                     if ccy.as_str() == opening.currency || *amt <= 1e-9 {
                         continue;
                     }
-                    if let Ok(rate) = fx_conversion_rate(&fetch_price, ccy, BASE_CURRENCY).await {
+                    if let Ok(rate) = fx_conversion_rate(&fetch_price, ccy, base_currency()).await {
                         pools.push((ccy.clone(), amt * rate));
                     }
                 }
@@ -538,7 +537,7 @@ impl OrderEngine {
                         continue;
                     };
                     let Ok(base_rate) =
-                        fx_conversion_rate(&fetch_price, &ccy, BASE_CURRENCY).await
+                        fx_conversion_rate(&fetch_price, &ccy, base_currency()).await
                     else {
                         continue;
                     };

@@ -22,7 +22,7 @@
 
 use crate::broker::contract_broker::ContractBroker;
 use crate::broker::positions::PositionsTracker;
-use crate::contract::{LocalContractTypes, get_contract_from};
+use crate::contract::{LocalContractTypes, base_currency, get_contract_from};
 use crate::database::db::DbDirect;
 use crate::database::models::AssetType;
 use crate::database::models_crud::current_positions::current_positions::CurrentPositionsOps;
@@ -613,10 +613,6 @@ struct CashRow {
     sgd: Option<f64>,
 }
 
-/// The account's base currency. Summaries arrive under `BASE`; balances arrive
-/// per currency.
-const BASE_CURRENCY: &str = "SGD";
-
 #[derive(Serialize)]
 struct StrategyEquity {
     name: String,
@@ -712,7 +708,7 @@ fn holdings_by_strategy(
 /// `CASH:*` rows, so the broker's cash list and the book cannot disagree about
 /// what a currency is worth.
 async fn rate_to_sgd(consolidator: &Arc<Consolidator>, currency: &str) -> Option<f64> {
-    if currency.eq_ignore_ascii_case(BASE_CURRENCY) {
+    if currency.eq_ignore_ascii_case(base_currency()) {
         return Some(1.0);
     }
     consolidator
@@ -721,7 +717,7 @@ async fn rate_to_sgd(consolidator: &Arc<Consolidator>, currency: &str) -> Option
                 symbol: currency.into(),
                 security_type: Some(SecurityType::ForexPair),
                 exchange: "IDEALPRO".into(),
-                currency: BASE_CURRENCY.into(),
+                currency: base_currency().into(),
                 ..Default::default()
             },
             false,
@@ -827,13 +823,13 @@ async fn broker_snapshot(
     // missing the number stays unknown rather than wrong.
     let base_cash = match cash
         .iter()
-        .find(|row| row.currency.eq_ignore_ascii_case(BASE_CURRENCY))
+        .find(|row| row.currency.eq_ignore_ascii_case(base_currency()))
     {
         Some(row) => Some(row.quantity),
         None => total_cash.and_then(|total| {
             let others: Option<f64> = cash
                 .iter()
-                .filter(|row| !row.currency.eq_ignore_ascii_case(BASE_CURRENCY))
+                .filter(|row| !row.currency.eq_ignore_ascii_case(base_currency()))
                 .map(|row| row.sgd)
                 .sum();
             others.map(|others| total - others)
@@ -841,7 +837,7 @@ async fn broker_snapshot(
     };
     let base_cash_derived = !cash
         .iter()
-        .any(|row| row.currency.eq_ignore_ascii_case(BASE_CURRENCY));
+        .any(|row| row.currency.eq_ignore_ascii_case(base_currency()));
 
     let mut positions = Vec::new();
     let book = async {
@@ -895,7 +891,7 @@ async fn broker_snapshot(
         account: account.to_string(),
         net_liquidation,
         total_cash,
-        base_currency: BASE_CURRENCY.to_string(),
+        base_currency: base_currency().to_string(),
         base_cash,
         base_cash_derived,
         cash,
@@ -1169,7 +1165,7 @@ mod reconcile_tests {
             account: "TEST".into(),
             net_liquidation: Some(1000.0),
             total_cash: Some(500.0),
-            base_currency: BASE_CURRENCY.to_string(),
+            base_currency: base_currency().to_string(),
             base_cash: Some(500.0),
             base_cash_derived: false,
             cash: Vec::new(),

@@ -139,6 +139,8 @@ async fn tokio_main() {
         .expect("Expected DATABASE_URL environment variable to be set!");
     let trading_type = std::env::var("TRADING_TYPE")
         .expect("Expected TRADING_TYPE environment variable to be set!");
+    crate::contract::init_base_currency()
+        .expect("Expected BASE_CURRENCY to be a 3-letter ISO currency code");
     let pool = PgPoolOptions::new()
         .max_connections(50)
         .acquire_timeout(Duration::from_secs(30))

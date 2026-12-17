@@ -29,7 +29,7 @@ use sqlx::PgPool;
 
 use crate::schedule::contract_scheduler::ContractScheduler;
 use crate::{
-    contract::{HashContract, LocalContractTypes, get_contract_from},
+    contract::{HashContract, LocalContractTypes, base_currency, get_contract_from},
     database::{
         models::AssetType,
         models_crud::current_positions::current_positions::{
@@ -179,6 +179,7 @@ impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler
     {
         let mut sgd_value = 0.0;
         let mut exchange_rates: HashMap<HashContract<'static>, f64> = HashMap::new();
+        let base = base_currency();
 
         for position in positions {
             if position.quantity == 0.0 {
@@ -188,7 +189,7 @@ impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler
             if position.contract.security_type == Some(SecurityType::ForexPair) {
                 let hash_contract = HashContract::borrowed(&position.contract);
                 if !exchange_rates.contains_key(&hash_contract) {
-                    let rate = if position.stock == "CASH:SGD" {
+                    let rate = if position.stock.strip_prefix("CASH:") == Some(base) {
                         1.0
                     } else {
                         call_price(position.contract.clone()).await?
@@ -199,12 +200,12 @@ impl<B: crate::broker::data_broker::SharedBroker + 'static, S: ContractScheduler
                 continue;
             }
 
-            if position.currency != "SGD" {
+            if position.currency != base {
                 let fx_contract = Contract {
                     symbol: position.currency.clone().into(),
                     security_type: Some(SecurityType::ForexPair),
                     exchange: "IDEALPRO".into(),
-                    currency: "SGD".into(),
+                    currency: base.into(),
                     ..Default::default()
                 };
                 let hash_contract = HashContract::borrowed(&fx_contract);

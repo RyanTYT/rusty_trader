@@ -36,7 +36,9 @@ use crate::backtester::helpers::fill_model::{
     FillEval, FillModel, ForexFillModel, evaluate, fill_model_for_order, forex_commission,
 };
 use crate::backtester::helpers::synthetic_executions::synthetic_execution;
-use crate::contract::{HashContract, build_contract_from_stock, get_local_symbol};
+use crate::contract::{
+    HashContract, base_currency, build_contract_from_stock, default_fx_map, get_local_symbol,
+};
 use crate::database::crud::CRUDTrait;
 use crate::database::db::DbDirect;
 use crate::database::models::{
@@ -117,7 +119,7 @@ pub struct BacktestClient {
     /// The current slot's bars by instrument.
     latest: RefCell<HashMap<HashContract<'static>, Arc<HistoricalDataFullKeys>>>,
     closes: RefCell<HashMap<HashContract<'static>, f64>>,
-    /// FX rates to SGD, fixed defaults overridden by replayed forex bars.
+    /// FX rates to base currency, fixed defaults overridden by replayed forex bars.
     fx: RefCell<HashMap<(String, String), f64>>,
     /// Monotonic order id, starting at 1.
     next_order_id: Cell<i32>,
@@ -529,8 +531,8 @@ impl BacktestClient {
         let quote = contract.currency.to_string();
         let fees = forex_commission((fill_qty * fill_price).abs());
         let fees_decimal = Decimal::from_f64(fees).unwrap_or(Decimal::ZERO);
-        // IBKR bills the conversion in the account's base currency (SGD).
-        let fees_sgd = if quote == "SGD" {
+        // IBKR bills the conversion in the account's base currency.
+        let fees_sgd = if quote == base_currency() {
             fees
         } else {
             fees / fill_price
@@ -830,7 +832,10 @@ fn contract_for(bar: &HistoricalDataFullKeys) -> Contract {
             contract
         }
         HistoricalDataFullKeys::Forex(v) => {
-            let (base, quote) = v.pair.split_once('/').unwrap_or((&v.pair, "SGD"));
+            let (base, quote) = v
+                .pair
+                .split_once('/')
+                .unwrap_or((&v.pair, base_currency()));
             Contract {
                 symbol: Symbol::new(base),
                 security_type: Some(SecurityType::ForexPair),
@@ -840,74 +845,4 @@ fn contract_for(bar: &HistoricalDataFullKeys) -> Contract {
             }
         }
     }
-}
-
-/// Fixed FX rates to SGD, ~2026-08-26; reversed pairs are inverted.
-fn default_fx_map() -> HashMap<(String, String), f64> {
-    let rates: &[(&str, f64)] = &[
-        ("USD", 1.2713),
-        ("EUR", 1.4819),
-        ("GBP", 1.7287),
-        ("JPY", 0.007983),
-        ("CNY", 0.1891),
-        ("HKD", 0.1622),
-        ("AUD", 0.9132),
-        ("NZD", 0.7564),
-        ("CAD", 0.9163),
-        ("CHF", 1.5794),
-        ("SEK", 0.1335),
-        ("NOK", 0.1360),
-        ("DKK", 0.1982),
-        ("PLN", 0.3437),
-        ("CZK", 0.06142),
-        ("HUF", 0.004092),
-        ("RON", 0.2819),
-        ("BGN", 0.7577),
-        ("RUB", 0.01506),
-        ("TRY", 0.02641),
-        ("ILS", 0.4267),
-        ("AED", 0.3462),
-        ("SAR", 0.3383),
-        ("QAR", 0.3488),
-        ("KWD", 4.1182),
-        ("BHD", 3.3724),
-        ("OMR", 3.3066),
-        ("JOD", 1.7932),
-        ("EGP", 0.02532),
-        ("ZAR", 0.07975),
-        ("NGN", 0.0009374),
-        ("KES", 0.009823),
-        ("GHS", 0.1136),
-        ("MAD", 0.1375),
-        ("DZD", 0.009554),
-        ("TND", 0.4386),
-        ("INR", 0.01332),
-        ("IDR", 0.00007154),
-        ("MYR", 0.3158),
-        ("THB", 0.03877),
-        ("PHP", 0.02063),
-        ("VND", 0.00004870),
-        ("KRW", 0.0009185),
-        ("TWD", 0.03995),
-        ("PKR", 0.004579),
-        ("BDT", 0.01035),
-        ("LKR", 0.003870),
-        ("NPR", 0.008333),
-        ("KHR", 0.0003143),
-        ("MMK", 0.0006055),
-        ("BND", 1.0011),
-        ("MOP", 0.1575),
-        ("SGD", 1.0),
-        ("MXN", 0.07502),
-        ("BRL", 0.2469),
-        ("ARS", 0.0008396),
-        ("CLP", 0.001382),
-        ("COP", 0.0004109),
-        ("PEN", 0.3793),
-        ("UYU", 0.03163),
-    ];
-    rates
-        .iter()
-        .map(|(base, rate)| ((base.to_string(), "SGD".to_string()), *rate))
-        .collect()
 }

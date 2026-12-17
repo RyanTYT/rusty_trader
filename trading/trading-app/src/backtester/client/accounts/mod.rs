@@ -13,6 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 
+use crate::contract::base_currency;
 use crate::database::models::{
     CurrentOptionPositionsFullKeys, CurrentStockPositionsFullKeys, OpenOptionOrdersFullKeys,
     OpenStockOrdersFullKeys, OptionTransactionsFullKeys, OptionType, StockTransactionsFullKeys,
@@ -82,10 +83,11 @@ impl Accounts {
         for (strategy_name, cash) in seeds {
             let mut current_positions = HashMap::new();
             if *cash != 0.0 {
+                let base = base_currency();
                 let cash_row = CurrentStockPositionsFullKeys {
-                    stock: "CASH:SGD".to_string(),
+                    stock: format!("CASH:{base}"),
                     primary_exchange: String::new(),
-                    currency: "SGD".to_string(),
+                    currency: base.to_string(),
                     strategy: strategy_name.clone(),
                     quantity: *cash,
                     avg_price: 1.0,

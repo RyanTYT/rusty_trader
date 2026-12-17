@@ -17,7 +17,7 @@ use ibapi::{
     contracts::{Currency, Exchange, ExpirationDate},
     prelude::{Contract, ContractMonth, SecurityType, Symbol},
 };
-use std::{borrow::Cow, hash::Hash, str::FromStr};
+use std::{borrow::Cow, collections::HashMap, hash::Hash, str::FromStr, sync::OnceLock};
 
 use crate::database::{
     models::{
@@ -39,6 +39,145 @@ use crate::database::{
 // pub struct HashContract {
 //     pub contract: Contract,
 // }
+
+/// Fallback used when `BASE_CURRENCY` is not set (preserves the SGD default).
+pub const DEFAULT_BASE_CURRENCY: &str = "SGD";
+
+static BASE_CURRENCY: OnceLock<String> = OnceLock::new();
+
+/// Reads and validates the `BASE_CURRENCY` environment variable.
+///
+/// Call once at startup. Unset defaults to [`DEFAULT_BASE_CURRENCY`]; a value
+/// shorter or longer than three ASCII letters, or a conflicting second
+/// initialisation with a different code, is an error. Repeating the same code
+/// is idempotent.
+///
+/// # Errors
+/// Returns a message when the variable is not a three-letter alphabetic currency
+/// code, or was already initialised to a different currency.
+pub fn init_base_currency() -> Result<(), String> {
+    let raw = std::env::var("BASE_CURRENCY").unwrap_or_else(|_| DEFAULT_BASE_CURRENCY.to_string());
+    let code = raw.trim().to_ascii_uppercase();
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(format!(
+            "BASE_CURRENCY={raw:?} is not a 3-letter ISO currency code"
+        ));
+    }
+    match BASE_CURRENCY.get() {
+        Some(existing) if *existing != code => Err(format!(
+            "BASE_CURRENCY already initialised as {existing}"
+        )),
+        _ => {
+            let _ = BASE_CURRENCY.set(code);
+            Ok(())
+        }
+    }
+}
+
+/// The account base currency everything is valued and funded in.
+///
+/// Falls back to [`DEFAULT_BASE_CURRENCY`] when [`init_base_currency`] was not
+/// called (tests, library consumers), so behaviour matches the old SGD constant.
+pub fn base_currency() -> &'static str {
+    BASE_CURRENCY
+        .get_or_init(|| DEFAULT_BASE_CURRENCY.to_string())
+        .as_str()
+}
+
+/// Fixed SGD-per-unit FX rates, ~2026-08-26; reversed pairs are inverted on lookup.
+const FIXED_SGD_RATES: &[(&str, f64)] = &[
+    ("USD", 1.2713),
+    ("EUR", 1.4819),
+    ("GBP", 1.7287),
+    ("JPY", 0.007983),
+    ("CNY", 0.1891),
+    ("HKD", 0.1622),
+    ("AUD", 0.9132),
+    ("NZD", 0.7564),
+    ("CAD", 0.9163),
+    ("CHF", 1.5794),
+    ("SEK", 0.1335),
+    ("NOK", 0.1360),
+    ("DKK", 0.1982),
+    ("PLN", 0.3437),
+    ("CZK", 0.06142),
+    ("HUF", 0.004092),
+    ("RON", 0.2819),
+    ("BGN", 0.7577),
+    ("RUB", 0.01506),
+    ("TRY", 0.02641),
+    ("ILS", 0.4267),
+    ("AED", 0.3462),
+    ("SAR", 0.3383),
+    ("QAR", 0.3488),
+    ("KWD", 4.1182),
+    ("BHD", 3.3724),
+    ("OMR", 3.3066),
+    ("JOD", 1.7932),
+    ("EGP", 0.02532),
+    ("ZAR", 0.07975),
+    ("NGN", 0.0009374),
+    ("KES", 0.009823),
+    ("GHS", 0.1136),
+    ("MAD", 0.1375),
+    ("DZD", 0.009554),
+    ("TND", 0.4386),
+    ("INR", 0.01332),
+    ("IDR", 0.00007154),
+    ("MYR", 0.3158),
+    ("THB", 0.03877),
+    ("PHP", 0.02063),
+    ("VND", 0.00004870),
+    ("KRW", 0.0009185),
+    ("TWD", 0.03995),
+    ("PKR", 0.004579),
+    ("BDT", 0.01035),
+    ("LKR", 0.003870),
+    ("NPR", 0.008333),
+    ("KHR", 0.0003143),
+    ("MMK", 0.0006055),
+    ("BND", 1.0011),
+    ("MOP", 0.1575),
+    ("SGD", 1.0),
+    ("MXN", 0.07502),
+    ("BRL", 0.2469),
+    ("ARS", 0.0008396),
+    ("CLP", 0.001382),
+    ("COP", 0.0004109),
+    ("PEN", 0.3793),
+    ("UYU", 0.03163),
+];
+
+/// Fixed SGD-per-unit rate for `ccy` from the built-in table.
+pub fn fixed_sgd_rate(ccy: &str) -> Option<f64> {
+    FIXED_SGD_RATES
+        .iter()
+        .find(|(code, _)| *code == ccy)
+        .map(|(_, rate)| *rate)
+}
+
+/// Fixed-table value of one unit of `ccy` in [`base_currency()`].
+pub fn default_fx_rate(ccy: &str) -> Option<f64> {
+    let base_sgd = fixed_sgd_rate(base_currency())?;
+    Some(fixed_sgd_rate(ccy)? / base_sgd)
+}
+
+/// The fixed built-in FX table rebased to [`base_currency()`].
+///
+/// Keys are `(currency, base_currency())`; values are units of the base
+/// currency per unit of `currency`. Self-pair entries are `1.0`.
+pub fn default_fx_map() -> HashMap<(String, String), f64> {
+    let base = base_currency();
+    let mut map = HashMap::new();
+    map.insert((base.to_string(), base.to_string()), 1.0);
+    let Some(base_sgd) = fixed_sgd_rate(base) else {
+        return map;
+    };
+    for (ccy, sgd) in FIXED_SGD_RATES {
+        map.insert(((*ccy).to_string(), base.to_string()), *sgd / base_sgd);
+    }
+    map
+}
 
 /// Borrowed-or-owned contract used as a `HashMap` key.
 ///
@@ -236,8 +375,9 @@ pub enum LocalContractTypes {
 ///
 /// Prefix dispatch: `CFD:` → CFD on SMART; `FX:<a>/<b>` → IDEALPRO pair;
 /// `FUT:` → next-quarter future on SMART in the row currency; `CASH:<ccy>` →
-/// the `<ccy>/SGD` IDEALPRO pair (cash rows are always SGD-valued); anything
-/// else → stock on SMART with the row exchange/currency.
+/// the `<ccy>/<base>` IDEALPRO pair (cash rows are always valued in the
+/// account base currency); anything else → stock on SMART with the row
+/// exchange/currency.
 pub fn build_contract_from_stock(
     stock: &String,
     primary_exchange: &String,
@@ -274,7 +414,7 @@ pub fn build_contract_from_stock(
             symbol: Symbol::new(stock.strip_prefix("CASH:").unwrap()),
             security_type: Some(ibapi::prelude::SecurityType::ForexPair),
             exchange: "IDEALPRO".into(),
-            currency: "SGD".into(),
+            currency: base_currency().into(),
             ..Default::default()
         }
     } else {

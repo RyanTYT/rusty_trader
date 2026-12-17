@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::thread::{self, ThreadId};
 
 use crate::backtester::client::BacktestClient;
+use crate::contract::base_currency;
 use crate::database::crud::CRUDTrait;
 use crate::database::db::DbDirect;
 use crate::database::models::{
@@ -139,11 +140,12 @@ pub fn begin_run(
                 .await
                 .map_err(|e| format!("strategy row '{name}': {e:?}"))?;
         }
+        let base = base_currency();
         let seed = CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
             strategy: UNALLOCATED.to_string(),
-            stock: "CASH:SGD".to_string(),
+            stock: format!("CASH:{base}"),
             primary_exchange: String::new(),
-            currency: "SGD".to_string(),
+            currency: base.to_string(),
         });
         let capital = CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
             quantity: Some(capital),
@@ -153,7 +155,7 @@ pub fn begin_run(
         db.current_positions(&AssetType::Stock)
             .update_positions_additive(seed, capital)
             .await
-            .map_err(|e| format!("seed CASH:SGD '{UNALLOCATED}': {e:?}"))?;
+            .map_err(|e| format!("seed CASH:{base} '{UNALLOCATED}': {e:?}"))?;
         Ok::<(), String>(())
     })?;
     Ok(None)

@@ -37,7 +37,7 @@ use crate::backtester::helpers::fill_model::forex_commission;
 
 use crate::{
     broker::contract_broker::ContractBroker,
-    contract::build_contract_from_stock,
+    contract::{base_currency, build_contract_from_stock},
     database::{
         models::{AssetType, CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys},
         models_crud::current_positions::current_positions::{
@@ -281,7 +281,7 @@ where
     currencies.sort();
     currencies.dedup();
     for ccy in currencies {
-        let rate = if ccy == "SGD" {
+        let rate = if ccy == base_currency() {
             1.0
         } else {
             consolidator
@@ -289,7 +289,7 @@ where
                     build_contract_from_stock(
                         &format!("CASH:{ccy}"),
                         &String::new(),
-                        &"SGD".to_string(),
+                        &base_currency().to_string(),
                     ),
                     false,
                     &[],
@@ -461,10 +461,10 @@ where
                 .cash_prefs
                 .last()
                 .cloned()
-                .unwrap_or_else(|| "SGD".to_string());
+                .unwrap_or_else(|| base_currency().to_string());
             let units = need / rates.get(&ccy).copied().unwrap_or(1.0);
             tracing::error!(
-                "funding: '{}' is cash-short, pushing {ccy} negative by {need:.2} SGD",
+                "funding: '{}' is cash-short, pushing {ccy} negative by {need:.2} base units",
                 payer.name
             );
             leg1.push(Move {
@@ -523,7 +523,7 @@ where
             .map(|(ccy, _)| ccy.clone());
         let Some(sell) = source else {
             tracing::error!(
-                "funding: no positive balance to convert for '{}' (short {need:.2} SGD)",
+                "funding: no positive balance to convert for '{}' (short {need:.2} base units)",
                 receiver.name
             );
             pending += 1;
@@ -602,7 +602,7 @@ where
         }
         if need > EPS {
             tracing::error!(
-                "funding: '{}' under-funded by {need:.2} SGD (left in hub)",
+                "funding: '{}' under-funded by {need:.2} base units (left in hub)",
                 receiver.name
             );
             pending += 1;
@@ -673,7 +673,7 @@ where
     if quantity.abs() <= EPS {
         return Ok(());
     }
-    let avg_price = if currency == "SGD" {
+    let avg_price = if currency == base_currency() {
         1.0
     } else {
         consolidator
@@ -681,7 +681,7 @@ where
                 build_contract_from_stock(
                     &format!("CASH:{currency}"),
                     &String::new(),
-                    &"SGD".to_string(),
+                    &base_currency().to_string(),
                 ),
                 false,
                 &[],
@@ -696,7 +696,7 @@ where
                 strategy,
                 stock,
                 primary_exchange: String::new(),
-                currency: "SGD".to_string(),
+                currency: base_currency().to_string(),
             }),
             CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
                 quantity: Some(quantity),
@@ -735,10 +735,11 @@ where
     R: crate::execution::order_engine::LocalOrderBroker + ContractBroker,
     P: PriceSupplier,
 {
+    let base = base_currency();
     let usd_sgd = match rates.get("USD").copied() {
         Some(rate) if rate > 0.0 => rate,
         _ => {
-            tracing::warn!("funding: no USD/SGD rate, commission estimates fall back to 1.0");
+            tracing::warn!("funding: no USD rate, commission estimates fall back to 1.0");
             1.0
         }
     };
@@ -751,7 +752,7 @@ where
     'debts: loop {
         let Some(debt) = hub
             .iter()
-            .filter(|(ccy, qty)| **qty < -EPS && ccy.as_str() != "SGD")
+            .filter(|(ccy, qty)| **qty < -EPS && ccy.as_str() != base)
             .min_by(|a, b| a.1.total_cmp(b.1))
             .map(|(ccy, _)| ccy.clone())
         else {
@@ -822,19 +823,19 @@ where
     }
 
     // ── SGD side: the commissions above land here, so clear it too ──────
-    let hub_sgd = hub.get("SGD").copied().unwrap_or(0.0) - fees_sgd;
+    let hub_sgd = hub.get(base).copied().unwrap_or(0.0) - fees_sgd;
     if hub_sgd < -EPS {
         let owed = -hub_sgd;
         let Some(source) = hub
             .iter()
-            .filter(|(ccy, qty)| **qty > EPS && ccy.as_str() != "SGD")
+            .filter(|(ccy, qty)| **qty > EPS && ccy.as_str() != base)
             .max_by(|a, b| {
                 (a.1 * rates.get(a.0).copied().unwrap_or(1.0))
                     .total_cmp(&(b.1 * rates.get(b.0).copied().unwrap_or(1.0)))
             })
             .map(|(ccy, _)| ccy.clone())
         else {
-            tracing::error!("funding: hub SGD short {owed:.2}, no positive balance covers it");
+            tracing::error!("funding: hub {base} short {owed:.2}, no positive balance covers it");
             return Ok(hub);
         };
         let source_sgd = hub[&source] * rates.get(&source).copied().unwrap_or(1.0);
@@ -842,16 +843,16 @@ where
         // `sgd_topup_qty`), never more than the source can pay.
         let buy_qty = sgd_topup_qty(owed, usd_sgd).ceil().min(source_sgd.floor());
         if buy_qty <= EPS {
-            tracing::error!("funding: hub SGD short {owed:.2}, but {source} cannot fund the top-up");
+            tracing::error!("funding: hub {base} short {owed:.2}, but {source} cannot fund the top-up");
             return Ok(hub);
         }
 
-        let before = hub.get("SGD").copied().unwrap_or(0.0);
+        let before = hub.get(base).copied().unwrap_or(0.0);
         let mut order = market_order(Action::Buy, buy_qty);
         order.order_ref = UNALLOCATED.to_string();
         let order_ibkr = OrderIBKR::new(
             build_contract_from_stock(
-                &format!("FX:SGD/{source}"),
+                &format!("FX:{base}/{source}"),
                 &String::new(),
                 &String::new(),
             ),
@@ -860,7 +861,7 @@ where
         );
         let filled = order_ibkr.order().total_quantity;
         if filled <= EPS {
-            tracing::warn!("funding: SGD top-up of {buy_qty:.2} floors to zero");
+            tracing::warn!("funding: {base} top-up of {buy_qty:.2} floors to zero");
             return Ok(hub);
         }
         OrderEngine::place_fx_order(
@@ -870,16 +871,16 @@ where
             price_supplier,
         )
         .await
-        .map_err(|e| format!("funding: hub {source} -> SGD rejected: {e}"))?;
+        .map_err(|e| format!("funding: hub {source} -> {base} rejected: {e}"))?;
 
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             hub = hub_cash(pool).await?;
-            if hub.get("SGD").copied().unwrap_or(0.0) + EPS >= before + filled {
+            if hub.get(base).copied().unwrap_or(0.0) + EPS >= before + filled {
                 break;
             }
             if std::time::Instant::now() >= deadline {
-                tracing::error!("funding: hub SGD top-up did not arrive in 60s");
+                tracing::error!("funding: hub {base} top-up did not arrive in 60s");
                 break;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;

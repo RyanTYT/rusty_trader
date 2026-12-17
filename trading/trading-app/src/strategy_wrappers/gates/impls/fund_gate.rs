@@ -83,11 +83,14 @@ use crate::strategy_wrappers::intent::Intent;
 use crate::strategy_wrappers::payload::{BarFrame, Payload, ShareOut};
 use crate::strategy_wrappers::strategy::ClockCtx;
 
-/// SGD per USD — the fixed FX table shared by both engines (fx parity).
+/// Fixed-table value of one USD in the account base currency (1.2713 for SGD;
+/// the fixed FX table shared by both engines, fx parity).
 ///
-/// The gate uses it only in its cap arithmetic (`fund_eq_sgd / USD_FX`); the
-/// per-sleeve scale is the raw SGD equity over `SE_SLEEVE`.
-pub const USD_FX: f64 = 1.2713;
+/// The gate uses it only in its cap arithmetic (`fund_eq_sgd / usd_fx()`); the
+/// per-sleeve scale is the raw base-currency equity over `SE_SLEEVE`.
+pub fn usd_fx() -> f64 {
+    crate::contract::default_fx_rate("USD").unwrap_or(1.0)
+}
 /// Battery-exact end-of-day cap multiple (fund.py: EOD 1.95).
 pub const EOD_CAP: f64 = 1.95;
 /// Battery-exact intraday cap multiple (fund.py: intra 4.0).
@@ -540,9 +543,9 @@ impl PoolState {
                         let pk =
                             CurrentPositionsPrimaryKeys::Stock(CurrentStockPositionsPrimaryKeys {
                                 strategy: name.clone(),
-                                stock: "CASH:SGD".to_string(),
+                                stock: format!("CASH:{}", crate::contract::base_currency()),
                                 primary_exchange: "".to_string(),
-                                currency: "SGD".to_string(),
+                                currency: crate::contract::base_currency().to_string(),
                             });
                         let uk =
                             CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
@@ -562,9 +565,9 @@ impl PoolState {
                             let pk = CurrentPositionsPrimaryKeys::Stock(
                                 CurrentStockPositionsPrimaryKeys {
                                     strategy: name.clone(),
-                                    stock: "CASH:SGD".to_string(),
+                                    stock: format!("CASH:{}", crate::contract::base_currency()),
                                     primary_exchange: "".to_string(),
-                                    currency: "SGD".to_string(),
+                                    currency: crate::contract::base_currency().to_string(),
                                 },
                             );
                             let uk = CurrentPositionsUpdateKeys::Stock(
@@ -591,9 +594,9 @@ impl PoolState {
                             let pk = CurrentPositionsPrimaryKeys::Stock(
                                 CurrentStockPositionsPrimaryKeys {
                                     strategy: name.clone(),
-                                    stock: "CASH:SGD".to_string(),
+                                    stock: format!("CASH:{}", crate::contract::base_currency()),
                                     primary_exchange: "".to_string(),
-                                    currency: "SGD".to_string(),
+                                    currency: crate::contract::base_currency().to_string(),
                                 },
                             );
                             let uk = CurrentPositionsUpdateKeys::Stock(
@@ -636,11 +639,11 @@ impl PoolState {
         let mut led = FundLedger::new(names, capital);
         if sub > 0.0 {
             led.set_subscription(sub);
-            tracing::info!("fund ledger: monthly subscription {sub:.2} SGD enabled");
+            tracing::info!("fund ledger: monthly subscription {sub:.2} base units enabled");
         }
         *self.ledger.write().unwrap() = Some(led);
         tracing::info!(
-            "fund ledger installed: {} sleeves, e_i = {:.2} SGD each (capital {capital:.2})",
+            "fund ledger installed: {} sleeves, e_i = {:.2} base units each (capital {capital:.2})",
             names.len(),
             capital / names.len() as f64
         );
@@ -726,7 +729,7 @@ impl PoolState {
         let cap = if eod_edge { EOD_CAP } else { INTRA_CAP };
         let residual = unsafe { *self.residual.get() };
         let fund_eq_sgd = residual + vintage.iter().map(|v| v.eq_sgd).sum::<f64>();
-        let fund_eq_usd = fund_eq_sgd / USD_FX;
+        let fund_eq_usd = fund_eq_sgd / usd_fx();
         let priced_total = vintage.iter().map(|v| v.priced).sum::<f64>();
         let fixed_total = vintage.iter().map(|v| v.fixed).sum::<f64>();
         let (scale, viol, liquidate) =

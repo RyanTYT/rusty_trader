@@ -110,7 +110,7 @@ use ibapi::{contracts::Contract, orders::{ExecutionData, ExecutionSide}};
 use sqlx::{postgres::PgRow, prelude::FromRow};
 
 use crate::{
-    contract::get_local_symbol, database::{
+    contract::{base_currency, get_local_symbol}, database::{
         db::Exec,
         models::{
             AssetType, CurrentOptionPositionsFullKeys, CurrentOptionPositionsPrimaryKeys,
@@ -127,8 +127,6 @@ use crate::{
         },
     }, implement_crud_trait_for_interface, strategy::strategy::StrategyDetails,
 };
-
-const BASE_CURRENCY: &'static str = "SGD";
 
 /// Interface over the stock and option current-position tables.
 ///
@@ -356,7 +354,7 @@ impl CurrentPositionsPrimaryKeys {
                     currency: if strategy_details.is_fx_strategy {
                         contract.currency.to_string()
                     } else { 
-                        "SGD".to_string()
+                        base_currency().to_string()
                     },
                     strategy: strategy_details.name.clone(),
                 })
@@ -387,7 +385,7 @@ impl CurrentPositionsPrimaryKeys {
         contract: &Contract
     ) -> Self {
         let stock = if strategy_details.is_fx_strategy {
-            format!("FX:{}/{}", contract.currency, BASE_CURRENCY)
+            format!("FX:{}/{}", contract.currency, base_currency())
         } else {
             format!("CASH:{}", contract.currency)
         };
@@ -395,7 +393,7 @@ impl CurrentPositionsPrimaryKeys {
             strategy: strategy_details.name.clone(),
             stock,
             primary_exchange: "".to_string(),
-            currency: "SGD".to_string(),
+            currency: base_currency().to_string(),
         })
     }
 }
