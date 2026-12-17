@@ -8,7 +8,18 @@ The alerting system is mainly for monitoring the health of the docker containers
 
 > Some notes: most of the rust in the trading-bot IS handwritten. I only used AI to accelerate some code refactoring when refactoring to use traits/interfaces for organisation, and the sync -> async client migration. Especially with the updated design with traits, code coverage should be quite good (around 70% for all the key modules) and I have the bot running on my own personal server. If you run this and face any issues, please let me know under issues
 
-**On this page:** [Quickstart](#quickstart-dev) · [Documentation](#documentation) · [What's in the repo](#whats-in-the-repo) · [Architecture](#architecture) · [Adding your own strategy](#adding-your-own-strategy) · [Backtesting](#backtesting) · [Tests](#tests) · [Design notes & limits](#design-notes--limits) · [Where to read next](#where-to-read-next) · [Journal](#journal)
+**On this page:**
+
+- [Quickstart (dev)](#quickstart-dev)
+- [Documentation](#documentation)
+- [What's in the repo](#whats-in-the-repo)
+- [Architecture](#architecture)
+- [Adding your own strategy](#adding-your-own-strategy)
+- [Backtesting](#backtesting)
+- [Tests](#tests)
+- [Design notes & limits](#design-notes--limits)
+- [Where to read next](#where-to-read-next)
+- [Journal](#journal)
 
 ## Quickstart (dev)
 
@@ -388,10 +399,10 @@ Here is an annotated example. The comments are only for reading — the real fil
     // ... or the newest n bars instead ("num_bars": 50000); start/end are then ignored.
     "starting_capital_sgd": 100000.0,        // seeded evenly across the active strategies
     "mode": "in_memory",                     // "db" | "in_memory"
-    "stock_bar_interval_secs": 300,          // stock/option bar width (default 300)
-    "forex_bar_interval_secs": 60,           // FX bar width (default 60)
+    "stock_bar_interval_secs": 300,          // stock/option bar width (default 300) - used only to calculate stats
+    // "forex_bar_interval_secs": 60,           // FX bar width (default 60) - not used as of now, FX strategies not supported for now (stats-wise, trades and all still work 100%)
     "slippage_bps": 0.0,                     // market-order slippage in bps (default 0)
-    "commission_model": "Tiered",            // "Tiered" (default) | "Fixed"
+    "commission_model": "Tiered",            // IBKR Commission Model - "Tiered" (default) | "Fixed"
     "output_path": "backtest_results.json",  // results file (default)
     "fill_lag_bars": 0                       // delay fills by N of the order's own bars (default 0)
   },
