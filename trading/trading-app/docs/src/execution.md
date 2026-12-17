@@ -2,9 +2,9 @@
 
 Execution is split into three pieces: an **order engine** that turns strategy
 outcomes into IBKR orders, an **order-update stream** that turns IBKR events into
-database transactions, and a **syncer** that replays broker state after a
-restart. All three write through the same handlers, so live and recovery paths
-cannot drift.
+database transactions, and a **syncer** that replays broker state once at boot
+(after every process start). All three write through the same handlers, so live
+and recovery paths cannot drift.
 
 ## Orders
 
@@ -65,10 +65,13 @@ sharp edge of this subsystem.
 
 ## The order-update stream
 
-`OrderUpdateStreamController` is a process singleton. It owns one OS thread for
-the IBKR subscription, parses events, and dispatches them onto Tokio through a
-1024-slot channel. If the subscription errors, the thread resubscribes after a
-short delay.
+`OrderUpdateStreamController` is a process singleton. It owns one OS thread
+(`order_update_stream`) that runs its own `current_thread` Tokio runtime,
+opens a private 2-connection `PgPool`, and awaits the async account order
+stream. Each event is awaited straight into `on_order_update_received` — no
+channel, no per-event thread, no dispatch task. If the subscription errors or
+returns `None`, the loop sleeps briefly and keeps polling; shutdown is a watch
+channel awaited in the same `select!`.
 
 Routing:
 

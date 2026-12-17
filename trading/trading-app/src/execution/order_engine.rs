@@ -129,10 +129,11 @@ impl<T: OrderRouter> LocalOrderBroker for T {}
 
 /// Execution-layer façade for order placement and reconciliation.
 ///
-/// Holds only long-lived context — a pool and a runtime handle — so it is cheap
-/// to clone and safe to share. Every operation opens its own short-lived
-/// database session ([`crate::database::db::DbDirect`]) rather than caching a
-/// connection.
+/// An empty namespace struct: every entry point is an `async fn` that takes the
+/// `PgPool` and the broker handle (`&Weak<T>`) per call, so the engine owns no
+/// database pool, no runtime handle and no broker lifecycle. Each operation
+/// opens its own short-lived database session
+/// ([`crate::database::db::DbDirect`]) rather than caching a connection.
 #[derive(Debug, Clone)]
 pub struct OrderEngine {
     // pool: PgPool,

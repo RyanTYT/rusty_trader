@@ -20,6 +20,18 @@
 //! Losing a bar is reported, not fatal. Missed deadlines are warned because the
 //! strategy thread is too slow to keep the 5-second cadence. Execution rings
 //! are best-effort: `try_pop` only, no blocking.
+//!
+//! # Synchronous by design
+//!
+//! The thread is a plain OS thread that owns **no** Tokio runtime: it names
+//! itself through [`crate::helpers::thread_name::strategy_thread`] (kernel
+//! thread names are limited to 15 bytes), pins itself with
+//! [`crate::helpers::cpu_affinity::pin_strategy`], and runs
+//! [`StrategyExecutor::on_bar_update`] directly. The few async seams — the
+//! order engine's outcome handling, warm-up and cancellations — are bridged
+//! with `handle.block_on(...)` on the handle passed in at hook time. Because
+//! the thread is not a runtime worker, that call is legal and strategy code
+//! stays plain synchronous Rust.
 
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};

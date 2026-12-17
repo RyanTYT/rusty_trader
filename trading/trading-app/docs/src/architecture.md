@@ -172,15 +172,32 @@ same `on_fill`; only the clock and the broker behind them change.
 Details, including warm-up, fill models, funding and output, are in
 [Backtesting](backtesting.md).
 
-## Concurrency and blocking
+## Concurrency: async IBKR, synchronous strategies
 
-- The main runtime is **`current_thread`**: bootstrap, the supervisor loop and
-  every `tokio::spawn` from it run on the main OS thread. Strategy flushes are
-  synchronous and may bridge with `block_on`; `handle_bar_update_outcome` must
-  run off the async worker (the tests use `spawn_blocking`).
-- The order-update controller and the HTTP server each own a dedicated OS
-  thread with their own `current_thread` runtime; the producer, the grouped db
-  consumer and one thread per strategy are dedicated OS threads too.
+- `ibapi` is compiled with its **`async`** feature (`=6.1.0`, no default
+  features). Waiting on the broker (bar streams, order updates, historical
+  requests) is async and runs on **`current_thread`** Tokio runtimes: no
+  multi-threaded worker pool is used anywhere.
+- The main runtime is **`current_thread`** (thread `main`). Bootstrap and the
+  supervisor loop run on it; anything spawned from it stays on the main thread.
+- Each thread that waits on an IBKR stream owns a dedicated `current_thread`
+  runtime built inside its OS thread:
+  - the producer (`grp_prod`) awaits its bar streams inside `block_on`;
+  - the order-update controller (`order_update_stream`) opens its own 2-conn
+    pool, awaits the account order stream, and awaits each handler directly
+    (`on_order_update_received`) in one loop — there is no channel and no
+    per-event thread;
+  - the HTTP server (`Trading Bot Server`) runs axum on its own runtime.
+- The strategy layer stays **plain synchronous code** on one OS thread per
+  strategy (`{name}_strat`). Strategy threads own no runtime: they spin their
+  ring cursors, call `on_bar_update` directly, and bridge to async work with
+  `handle.block_on(...)` (e.g. `OrderEngine::handle_bar_update_outcome`,
+  warm-up queries, `OrderEngine::cancel_orders`). `on_bar_update` must never
+  run on a Tokio worker thread — live gives it its own OS thread, tests and
+  the backtest engine drive it inside `spawn_blocking`.
+- The grouped DB consumer (`*_grouped_consumer`) is also a synchronous loop on
+  its own OS thread; it persists bars with fire-and-forget tasks spawned onto
+  the main runtime handle (`rt_handle.spawn`).
 - `helpers::cpu_affinity` pins those threads once at boot, from the process
   affinity mask (the container cpuset). The layout keeps the two control-plane
   threads together and the HTTP surface far away:

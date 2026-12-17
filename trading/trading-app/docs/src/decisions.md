@@ -2,7 +2,7 @@
 
 Many decisions were made along the way - whether to use a combined table for Stock and Options;
 whether to use async or sync design; what DB crate to use; how to design the BarUpdateOutcome; 
-how to subscribe to and distribute data, etc, etc. Alas, here are five that I think either were
+how to subscribe to and distribute data, etc, etc. Alas, here are seven that I think either were
 particularly interesting, or a decision learned from an experience.
 
 ## 1. CRUD magic
@@ -188,3 +188,39 @@ and parked orders own theirs because redb persists them.
 Take a look at:
 `docs/src/code-architecture.md` (the trait table) and
 [Execution](execution.md) for the per-call `pool`/`&Weak<T>` contract.
+
+## 7. Async IBKR waits, synchronous strategies
+
+**Choice:**
+
+`ibapi` is compiled with its `async` feature (`=6.1.0`, no default features).
+Every thread that waits on the broker owns a `current_thread` Tokio runtime:
+the main thread (bootstrap and supervisor), the bar producer (`grp_prod`), the
+order-update controller (`order_update_stream`), and the HTTP server
+(`Trading Bot Server`). The controller awaits the account order stream and then
+awaits each handler directly in the same loop — no channel, no per-event thread,
+no dispatch task.
+
+The strategy layer stays synchronous: one OS thread per strategy spins its ring
+cursors and calls `on_bar_update` as a plain `fn`. Where it needs async work
+it bridges with `handle.block_on` (`OrderEngine::handle_bar_update_outcome`,
+warm-up queries, cancellations). The grouped DB consumer is also a synchronous
+loop; it spawns its writes onto the main runtime handle with `rt_handle.spawn`.
+
+**Why:**
+
+- Async gives broker waits real timeouts and cancellation. A blocking call
+  cannot be cancelled, so the old `sync_timeout` leaked a thread per timeout.
+- `current_thread` runtimes keep every event loop on one known OS thread, which
+  is what makes the [CPU layout](operations.md#threads-and-cpu-pinning) hold —
+  a multi-threaded pool would run tasks wherever it liked.
+- Strategies keep the benefits of plain synchronous code: no async colour
+  propagation into strategy logic, readable backtraces, a deterministic order
+  per contract, and tests that drive the same code under `spawn_blocking`.
+
+**Costs:**
+
+- `Handle::block_on` panics on a Tokio worker, so strategy threads must own no
+  runtime and `on_bar_update` must never run on a runtime thread.
+- Two worlds meet at the strategy boundary, so the bridge stays explicit: the
+  `Handle` is passed in, not stored in a global.

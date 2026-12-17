@@ -20,10 +20,11 @@ The bot's contract set is the union of what every strategy asks for plus the
 contracts needed for prices and FX. Duplicates collapse on `DataSubscription`, so
 each instrument is subscribed once no matter how many strategies use it.
 
-One OS thread (`grp_prod`) owns every stream. It runs a
-synchronous loop — the IBKR client is blocking, so this is a kernel thread, not a
-Tokio task — polls all subscriptions every 5 seconds on the bar grid, and pushes
-each closed bar into that subscription's ring.
+One OS thread (`grp_prod`) owns every stream. It builds its own
+`current_thread` Tokio runtime and awaits the async bar streams on it
+(`block_on`), publishing each closed bar to the grid every 5 seconds and
+pushing it into that subscription's ring. Waiting is suspending the runtime,
+not parking a kernel thread.
 
 The loop never blocks on a consumer: it pushes and moves on. Resubscription is
 driven from the same thread after missed bars (`STALE_AFTER = 60 s`), and equities
@@ -37,17 +38,21 @@ FX, 300 s for equities) while for Strategy consumer, are aggregated to whatever 
 
 ### DB consumer
 
-One thread drains every ring and writes the bars to TimescaleDB. It first
-updates the in-memory price cache, then fires a fire-and-forget upsert; a slow
-database therefore delays storage but not trading. Because all DB consumers
-share one thread, one slow table does not multiply into one slow thread per
-instrument.
+One synchronous thread drains every ring, aggregates bars to the storage
+timeframe, updates the in-memory price cache, then fires a fire-and-forget
+upsert with `rt_handle.spawn` onto the main runtime; a slow database therefore
+delays storage but not trading. Because all DB consumers share one thread, one
+slow table does not multiply into one slow thread per instrument.
 
 ### Strategy consumer
 
-Each strategy has its own thread (`{name}_strat`). It drains the rings for its
-contracts, calls `on_bar_update` synchronously, and hands the returned outcome to
-the order engine (`PendingDbQuery` outcomes are executed with `Handle::block_on`).
+Each strategy has its own synchronous OS thread (`{name}_strat`; long names
+are shortened and hashed to fit the 15-byte kernel limit — see
+[the CPU-pinning roles](operations.md#threads-and-cpu-pinning)). It drains the
+rings for its contracts, calls `on_bar_update` directly, and bridges the async
+seams with `handle.block_on` (`OrderEngine::handle_bar_update_outcome`, warm-up
+queries, cancellations). The thread owns no Tokio runtime; the handle points at
+the main one.
 
 If a strategy is slow, it can miss or delay the next bar, and that delay
 compounds for that strategy. It does not affect the others: every strategy has

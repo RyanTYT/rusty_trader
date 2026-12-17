@@ -48,10 +48,13 @@ described in full; specific alpha is out of scope.
 
 ## Status
 
-The architecture described here is the current one (late 2026). It is the second
-major design: the first version used a Python bot and an asynchronous IBKR
-client; the rewrite moved to Rust with a synchronous `ibapi` and one strategy
-thread per strategy. Where a design was later replaced, the replacement and the
+The architecture described here is the current one (late 2026). It is the
+second major design: the first version used a Python bot and an asynchronous
+IBKR client; the rewrite moved to Rust with a synchronous `ibapi` and one
+strategy thread per strategy; today `ibapi` is compiled with its `async`
+feature — broker waits run on `current_thread` Tokio runtimes, the strategy
+loops stay on plain synchronous OS threads, and the two meet at
+`Handle::block_on`. Where a design was later replaced, the replacement and the
 reason are recorded in [Decisions and trade-offs](decisions.md) rather than
 being erased.
 

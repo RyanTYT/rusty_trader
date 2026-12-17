@@ -15,9 +15,10 @@
 //!   (process/container liveness, not trading-engine health)
 //!
 //! Lifecycle: the listener binds synchronously on the caller's thread (bind
-//! errors surface immediately), the worker thread owns its own multi-thread
-//! runtime, and dropping [`ServerHandle`] shuts the server down and joins the
-//! thread so the port is released.
+//! errors surface immediately), a dedicated OS thread (`Trading Bot Server`)
+//! runs its own `current_thread` Tokio runtime for axum, and dropping
+//! [`ServerHandle`] shuts the server down and joins the thread so the port is
+//! released.
 
 use crate::broker::contract_broker::ContractBroker;
 use crate::broker::positions::PositionsTracker;

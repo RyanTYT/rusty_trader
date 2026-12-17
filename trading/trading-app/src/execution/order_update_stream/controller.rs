@@ -2,9 +2,10 @@
 //!
 //! IBKR delivers order state through one push subscription per client. This
 //! module owns that subscription for the whole process: a dedicated OS thread
-//! blocks on the stream, forwards every event into a bounded Tokio channel, and
-//! an async task dispatches each event to the matching handler in
-//! [`super::event_handlers`].
+//! (`order_update_stream`) runs its own `current_thread` Tokio runtime, opens
+//! a private 2-connection pool, awaits the account order stream, and awaits
+//! each event straight into the matching handler in
+//! [`super::event_handlers`] — no channel and no dispatch task.
 //!
 //! # Routing
 //!
@@ -27,12 +28,13 @@
 //!   account-wide order stream.
 //! - The stream is resubscribed after a subscription error while the controller
 //!   is alive; a dead client ends the thread instead of retrying forever.
-//! - Events are forwarded from a freshly spawned OS thread each time, so the
-//!   relative order of two callbacks is **not** guaranteed. Handlers must be
+//! - Events are awaited into their handlers one at a time on the runtime's
+//!   single thread, so requests from the stream keep their publication order;
+//!   IBKR may still resend or reorder its own events, so handlers must be
 //!   idempotent and tolerate the database already reflecting an earlier event.
-//! - The channel holds 1024 events. A producer uses `blocking_send`, so a stalled
-//!   consumer applies backpressure to the callback thread rather than dropping
-//!   updates.
+//! - The loop blocks the single-threaded runtime while it sleeps (1 s after a
+//!   stream error, 1 ms after an idle return); in exchange no event can pile up
+//!   behind a full channel.
 //!
 //! # Lifecycle
 //!
@@ -74,7 +76,7 @@ static ORDER_UPDATE_STREAM_NO: AtomicUsize = AtomicUsize::new(0);
 /// The subset of IBKR's `orderStatus.status` values this crate reacts to.
 ///
 /// IBKR sends a free-form string; anything unrecognised maps to
-/// [`Unknown`](StatusOfOrderStatus::Unknown), which the dispatcher treats as an
+/// [`Unknown`](StatusOfOrderStatus::Unknown), which the handler treats as an
 /// error rather than silently ignoring.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StatusOfOrderStatus {
@@ -138,25 +140,25 @@ impl StatusOfOrderStatus {
 pub struct OrderUpdateStreamController {
     /// Flipped to `false` to make the OS thread leave its loop.
     is_alive: Arc<AtomicBool>,
-    /// Wakes the OS thread out of a parked `next()` so it can observe the flag.
+    /// Wakes the OS thread's `select!` so it can observe the shutdown signal.
     shutdown: tokio::sync::watch::Sender<bool>,
-    /// The blocking subscription thread, joined by [`async_drop`](Self::async_drop).
+    /// The subscription thread, joined by [`async_drop`](Self::async_drop).
     stream_handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl OrderUpdateStreamController {
-    /// Stops the subscription and waits for both the OS thread and the async
-    /// dispatcher to finish.
+    /// Stops the subscription and waits for the OS thread to finish.
     ///
-    /// Clears the singleton latch first, flips the alive flag, joins the OS
-    /// thread on a blocking-pool thread, then awaits the async task. Errors from
-    /// either join are logged, not returned. Missing handles (already dropped or
-    /// partially initialised) are logged as `"Stream handle is empty"`.
+    /// Clears the singleton latch first, flips the alive flag, sends shutdown
+    /// over the watch channel its loop selects on, then joins the OS thread on a
+    /// blocking-pool thread. Join errors are logged, not returned. A missing
+    /// handle (already dropped or partially initialised) is logged as
+    /// `"Stream handle is empty"`.
     pub async fn async_drop(&mut self) {
         ORDER_UPDATE_STREAM_NO.store(0, std::sync::atomic::Ordering::Release);
         self.is_alive
             .store(false, std::sync::atomic::Ordering::Release);
-        // Wakes a thread parked in `next()`
+        // Wakes the thread out of its select!
         let _ = self.shutdown.send(true);
         let stream_handle_opt = self.stream_handle.take();
         let _ = tokio::task::spawn_blocking(move || {
@@ -186,13 +188,14 @@ impl Drop for OrderUpdateStreamController {
 }
 
 impl OrderUpdateStreamController {
-    /// Subscribes to the order stream and starts dispatching events.
+    /// Subscribes to the order stream and starts handling events.
     ///
-    /// The blocking half runs on a dedicated OS thread named
-    /// `order_update_stream`: it subscribes with a 5-second poll timeout,
-    /// resubscribes after a stream error, and forwards each event through a
-    /// 1024-slot channel. The async half drains that channel and calls
-    /// `on_order_update_received`.
+    /// One OS thread named `order_update_stream` builds its own
+    /// `current_thread` runtime, opens a private 2-connection pool on it, awaits
+    /// the account order stream, and awaits `on_order_update_received` for each
+    /// event directly in the same loop. A stream error is logged and retried
+    /// after 1 s; an idle stream sleeps 1 ms; shutdown is a watch channel
+    /// awaited in the same `select!`.
     ///
     /// `default_strategy` names the strategy used when an execution carries no
     /// order reference; `None` becomes `"unknown"`. `execution_events_queue`
@@ -303,7 +306,7 @@ impl OrderUpdateStreamController {
                                 );
                                 std::thread::sleep(Duration::from_secs(1));
                             }
-                            // The iterator is idle-polled: no event arrived this tick.
+                            // The stream is idle: no event arrived this tick.
                             None => std::thread::sleep(Duration::from_millis(1)),
                         }
                     }

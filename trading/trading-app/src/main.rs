@@ -1,13 +1,14 @@
 //! Binary entry point.
 //!
-//! Live build (`not(backtest)`) runs a single-threaded bootstrap on a fresh
-//! Tokio runtime:
+//! Live build (`not(backtest)`) runs a single-threaded bootstrap on a
+//! `current_thread` Tokio runtime (`Builder::new_current_thread().thread_name("main")`):
 //!
 //! 1. read `DATABASE_URL` / `TRADING_TYPE` and open a 50-connection pool
 //!    (`synchronous_commit = off`, 30 s acquire timeout);
 //! 2. run the embedded migrations (failure is logged, not fatal);
-//! 3. install the tracing registry — pretty stdout at INFO plus the IBKR
-//!    connection layer at WARN — and wire its alert channel;
+//! 3. install the tracing registry — pretty stdout at INFO, `WARN`+ forwarded
+//!    to `logs.logs` through the database log layer (`LOG_DB=false` disables
+//!    it), and the IBKR connection layer at WARN;
 //! 4. bind the HTTP server (`SERVER_URL`, default `0.0.0.0:8000`);
 //! 5. hand control to [`crate::schedule::program_scheduler::run_program`],
 //!    which boots the app, serves its weak state to the server, and restarts

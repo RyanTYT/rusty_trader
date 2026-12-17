@@ -150,8 +150,8 @@ impl Default for StrategyFund {
 
 /// The market context a strategy is handed, live runs included.
 ///
-/// Live strategies run on spawned tasks, so their context must be shareable; a
-/// replay keeps every strategy on its own thread.
+/// Live strategies run on their own synchronous OS threads; a replay keeps
+/// every strategy on its own thread too.
 ///
 /// ```text
 /// // live
@@ -172,7 +172,7 @@ impl<T: StrategyBrokerCore> StrategyBroker for T {}
 /// ```text
 /// pub trait StrategyBrokerCore: PriceSupplier + ContractBroker + GetStrategyValue {
 ///     // Required methods
-///     async fn validate_contract(&self, contract: Contract) -> Option<Contract>;
+///     async fn validate_contract(&self, contract: &Contract) -> Option<Contract>;
 ///
 ///     async fn get_fund_value(&self) -> Result<f64, String>;
 ///
@@ -267,8 +267,10 @@ pub trait StrategyExecutor: Send + Sync {
     ///
     /// ```text
     /// StrategyDetails {
-    ///     name: String,           // unique strategy name
-    ///     is_fx_strategy: bool,   // true if the strategy trades FX pairs
+    ///     priority: i32,            // tie-break: lower runs first
+    ///     name: String,             // unique strategy name
+    ///     is_fx_strategy: bool,     // true if the strategy trades FX pairs
+    ///     hooks_execution: bool,    // true to receive on_fill callbacks
     /// }
     /// ```
     fn get_strategy_details(&self) -> StrategyDetails;

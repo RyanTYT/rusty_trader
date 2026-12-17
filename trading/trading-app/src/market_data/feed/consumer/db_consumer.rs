@@ -12,9 +12,11 @@
 //! - [`begin_db_consumer_thread_grouped`] — one thread for a batch; a slow
 //!   writer or DB stall delays every subscription in the batch.
 //!
-//! Writes are asynchronous and fire-and-forget: a failed upsert is logged, not
-//! retried, and the bar is not re-queued. The cache update happens *before* the
-//! write, so prices can be fresher than the stored bars.
+//! Writes are asynchronous and fire-and-forget: each completed bucket is
+//! spawned with `rt_handle.spawn` onto the main runtime (the consumer thread
+//! itself is a synchronous OS thread and owns no runtime). A failed upsert is
+//! logged, not retried, and the bar is not re-queued. The cache update happens
+//! *before* the write, so prices can be fresher than the stored bars.
 
 use crate::database::tables::DbTables;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,25 +1,23 @@
-//! The account-wide order-event stream, normalised to an [`Iterator`].
+//! The account-wide order-event stream.
 //!
 //! IBKR exposes order state as one push subscription per client id (`0` for
-//! the master client). [`OrderFeed`] turns that subscription into an iterator
-//! of [`OrderUpdate`] events so the controller does not depend on `ibapi`
-//! subscription types directly.
+//! the master client). [`OrderFeed`] turns that subscription into a
+//! [`Stream`] of [`OrderUpdate`] events so the order-update controller does
+//! not depend on `ibapi` subscription types directly.
 //!
-//! # Iterator semantics
+//! # Stream semantics
 //!
-//! The iterator is a *poll handle*: [`Iterator::next`] performs one
-//! non-blocking [`Subscription::try_next`], because the stream lives on a
-//! single OS thread that polls all subscriptions in turn.
+//! The stream is awaited on the controller's own `current_thread` runtime:
 //!
 //! - `Some(Ok(event))` — one order event.
 //! - `Some(Err(e))` — the subscription could not be created; the caller
-//!   should back off and poll again.
-//! - `None` — nothing arrived on this tick. It does
-//!   **not** mean the stream has ended; keep polling.
+//!   backs off and polls again, which creates a fresh subscription.
+//! - the stream stays pending while the market is quiet; it never yields
+//!   `None`.
 //!
-//! A transient `Subscription::error` is logged, the dead subscription is
-//! dropped (which cancels it), and the next poll creates a fresh one. Dropping
-//! the iterator itself also cancels the current subscription.
+//! A transient subscription error is logged, the dead subscription is dropped
+//! (which cancels it), and the next poll creates a fresh one. Dropping the
+//! stream cancels the current subscription.
 
 use std::{sync::Arc, task::Poll};
 
@@ -33,16 +31,16 @@ use ibapi::{
 /// Source of order updates for the order-update controller.
 ///
 /// ```text
+/// #[async_trait::async_trait]
 /// pub trait OrderFeed: Send + Sync {
-///     // Required method
-///     fn order_updates(&self) -> impl Iterator<Item = Result<OrderUpdate, Error>> + Send;
+///     async fn order_updates(&self) -> impl Stream<Item = Result<OrderUpdate, Error>> + Send;
 /// }
 /// ```
 #[async_trait::async_trait]
 pub trait OrderFeed: Send + Sync {
-    /// Returns a pollable iterator of order events for this client.
+    /// Returns a stream of order events for this client.
     ///
-    /// The iterator owns its subscription and must not outlive `self`'s
+    /// The stream owns its subscription and must not outlive `self`'s
     /// client; the `Arc<Client>` implementation clones the handle.
     async fn order_updates(&self) -> impl Stream<Item = Result<OrderUpdate, Error>> + Send;
 }

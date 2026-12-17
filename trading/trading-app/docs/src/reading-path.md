@@ -22,7 +22,8 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
    plus `add_all_schedules`; IBKR contract details become UTC intervals.
 6. **Bar plane** — [`MarketDataHandler::new`](reference/trading_app/market_data/feed/struct.MarketDataHandler.html)
    then `load_all_subscription_producers`: a single producer OS thread
-   (`grp_prod`) drives the whole group (the union of all strategies'
+   (`grp_prod`, awaiting the async bar streams on its own `current_thread`
+   runtime) drives the whole group (the union of all strategies'
    contracts), with one SPMC ring per
    [`DataSubscription`](reference/trading_app/market_data/feed/struct.DataSubscription.html).
 7. **Read facade** — [`Consolidator::new`](reference/trading_app/market_data/consolidator/struct.Consolidator.html)
@@ -31,9 +32,11 @@ Each step below links to the rustdoc page for that item; every rustdoc page has 
    [`SyncerEngine::new`](reference/trading_app/execution/syncer/struct.SyncerEngine.html) and the three
    [`SyncOps`](reference/trading_app/execution/syncer/trait.SyncOps.html) passes (executions, open orders, positions).
 9. **Capital** — [`fund_strategies`](reference/trading_app/helpers/allocator/fn.fund_strategies.html)
-   runs on a blocking thread; the fund ledger is armed later, in warm-up.
+   is awaited on the main runtime right after boot replay; the fund ledger is
+   armed later, in warm-up.
 10. **Order updates** — [`OrderUpdateStreamController::new`](reference/trading_app/execution/order_update_stream/controller/struct.OrderUpdateStreamController.html)
-    takes the IBKR subscription and dispatches status/open-order/execution/commission events.
+    takes the IBKR subscription on its own `current_thread` runtime and awaits each
+    status/open-order/execution/commission event straight into its handler.
 11. **Warm-up** — [`StrategyExecutor::warm_up_data`](reference/trading_app/strategy/strategy/trait.StrategyExecutor.html)
     per strategy, on the consolidator.
 12. **Consumers** — [`StrategyDataBundler::hook_strategy`](reference/trading_app/market_data/feed/consumer/strategy_consumer/struct.StrategyDataBundler.html)

@@ -1,6 +1,6 @@
 # trading-app
 
-The Rust trading bot at the core of [rusty_trader](../../README.md). It connects to IB Gateway via a sync `ibapi` fork, ingests real-time 5-second bars, runs strategies over consolidated bars, reconciles state against the broker, and self-heals through IBKR's nightly restarts and connection drops.
+The Rust trading bot at the core of [rusty_trader](../../README.md). It connects to IB Gateway through the `ibapi` crate (`=6.1.0`, `async` feature), ingests real-time 5-second bars, runs strategies over consolidated bars, reconciles state against the broker, and self-heals through IBKR's nightly restarts and connection drops.
 
 > **Navigating the monorepo:** For the backend REST API, see [`api/backend/README.md`](../../api/backend/README.md). For the LLM research pipeline, see [`ai/llm_service/README.md`](../../ai/llm_service/README.md). For the database schema, see [`migrations/README.md`](migrations/README.md).
 
@@ -13,8 +13,8 @@ The trading-bot's threads and their interactions with the database:
 ```mermaid
 flowchart TB
     subgraph threads["trading-bot threads"]
-        IBKR["IBKR API<br/>(sync ibapi)"]
-        PROD("⚙ producer thread<br/>(1/contract)")
+        IBKR["IBKR API<br/>(async ibapi)"]
+        PROD("⚙ producer thread<br/>(grp_prod, all contracts)")
         RING[("SPMC ring<br/>Bar, 128, 10")]
         DBC("⚙ DB consumer")
         STRAT_NOISE("⚙ Noise strategy<br/>on_bar_update")
@@ -56,88 +56,62 @@ flowchart TB
     style REDB stroke:#666,stroke-width:2px
 ```
 
-All DB access happens via `Handle.block_on` / `Handle.spawn` — the threads are raw `std::thread`s, but the DB queries are dispatched onto the tokio runtime. The strategy threads and order engine also **read** from `target_positions`, `current_positions`, and `open_orders` during reconciliation (reads omitted from the diagram for clarity). See [Threading model](#threading-model--sync-ibapi) for the bridge details.
+All DB access from synchronous threads happens via `Handle.block_on` / `Handle.spawn` — the strategy threads and the grouped DB consumer are raw `std::thread`s with no runtime of their own; their async work is dispatched onto the tokio runtime. The strategy threads and order engine also **read** from `target_positions`, `current_positions`, and `open_orders` during reconciliation (reads omitted from the diagram for clarity). See [Threading model](#threading-model-async-ibkr-synchronous-strategies) for the bridge details.
 
 ---
 
-## Threading model & sync ibapi
+## Threading model: async IBKR, synchronous strategies
 
-The defining design decision: **`ibapi` is compiled with its `sync` feature** — every IBKR call blocks. This forces a split-world architecture: blocking IBKR I/O runs on raw `std::thread`s, async DB/HTTP work runs on a tokio multi-threaded runtime, and the two are bridged by captured `tokio::runtime::Handle`s.
+`ibapi` is compiled with its **`async`** feature (`=6.1.0`, default features off). Every event-waiting loop is an async function driven by its own Tokio `current_thread` runtime, on its own dedicated `std::thread`:
 
-The bridge in action — `on_bar_update` is a sync `fn` that spawns async DB tasks and joins them:
+- **main** — the bootstrap runtime (`thread_name("main")`)
+- **`grp_prod`** — the producer: awaits the async bar streams and pushes closed bars into the SPMC rings
+- **`order_update_stream`** — the order-update controller: awaits the order stream and runs each handler (`open_order`, `order_status`, `execution`, `commission_report`) directly, in order, on the same thread
+- **`Trading Bot Server`** — the HTTP server
 
-```rust
-// strategy/noise.rs:85 — on_bar_update is SYNC, runs on a dedicated OS thread
-fn on_bar_update(
-    &self,
-    contract: &Contract,
-    bar: &HistoricalDataFullKeys,
-    consolidator: &Arc<Consolidator>,
-) -> Result<BarUpdateOutcome, String> {
-    match self._on_bar_update(contract, bar, consolidator) {
-        Ok(v) => Ok(v),
-        Err(v) => Ok(v),
-    }
-}
-```
+There is no multi-threaded worker pool. The strategy layer stays plain synchronous code: each strategy runs on its own dedicated OS thread (named via `thread_name::strategy_thread(&name)` to fit Linux's 15-byte `comm` limit), owns no runtime, and bridges into async only when it needs to, through a captured `tokio::runtime::Handle` — `Handle::block_on` to wait on async work, `Handle::spawn` for fire-and-forget writes.
 
-Inside `_on_bar_update`, the async bridge:
+The bridge in action — `on_bar_update` is a sync `fn`; the one async hop is the order-engine outcome:
 
 ```rust
-// strategy/noise.rs:233 — block_on is legal here because this thread
-// is NOT a tokio worker. It's a dedicated OS thread spawned by hook_strategy.
-let (avg_move_since_open_joined, most_recent_open_joined,
-     most_recent_daily_vol_joined, vwap_joined,
-) = hotpath::measure_block!("noise_join_db_queries", {
-    self.tokio_handle.block_on(async {
-        tokio::join!(
-            avg_move_since_open_thread,
-            most_recent_open_thread,
-            most_recent_daily_vol_thread,
-            vwap_thread,
-        )
-    })
-});
+// strategy_consumer.rs — the strategy thread is a plain OS thread, not a runtime thread
+let outcome = strategy.on_bar_update(&contract, &bar, &consolidator, &pool);
+
+// ...then the outcome is run to completion on the main runtime
+let outcome = handle.block_on(OrderEngine::handle_bar_update_outcome(
+    pool.clone(), &client, &consolidator, outcome, &strategy_detail, &order_store_arc,
+));
 ```
 
-**Benefits of sync:**
-- **No async colour propagation.** If `on_bar_update` were `async`, every I/O function it calls would need `.await` + `Send + 'static` bounds rippling through the strategy layer. Sync keeps it a plain function; only the single DB seam pays the async tax.
+**Why strategies stay sync:**
+- **No async colour propagation.** If `on_bar_update` were `async`, every I/O function it calls would need `.await` + `Send + 'static` bounds rippling through the strategy layer. Sync keeps it a plain function; only the single bridge pays the async tax.
 - **Real backtraces.** A panic on a strategy thread gives a stack trace through code → ibapi → syscall. Async task panics give a waker chain that's much harder to read.
 - **Simple shutdown.** `std::thread` + `is_alive: Arc<AtomicBool>` checked in the loop is dead-simple. Async cancellation is subtler — abort is async, tasks may be mid-`.await`.
 
 **The costs:**
-- **`Handle::block_on` panics** if the calling thread is already inside a tokio context. This single rule is why the strategy must run on a non-runtime OS thread, which is why `hook_strategy` spawns a `std::thread`, which is why `warm_up_data` (the one async strategy method) must be wrapped in `spawn_blocking`. The whole topology is downstream of this one precondition.
-- **Doesn't scale to high fanout.** Thread-per-operation would explode with thousands of concurrent streams. Fine here; not fine for a high-fanout service.
+- **`Handle::block_on` panics** if the calling thread is already inside a Tokio runtime context. That is why strategies run on dedicated non-runtime OS threads. The same rule makes `warm_up_data` and `fund_strategies` await on the main runtime; tests drive the sync strategy code under `spawn_blocking`.
+- **A blocking call inside an async task stalls that runtime.** Each event loop therefore lives on its own thread with its own `current_thread` runtime — a stuck IBKR socket cannot stall the HTTP server or another loop.
 
 ```mermaid
 flowchart TB
-    subgraph tokio["tokio multi-threaded runtime"]
-        SQLX["sqlx DB queries"]
-        YFIN["yfinance fallback"]
-        SELECT["run_program select! loop"]
-        OR["order-update async receiver"]
-        AXUM["axum HTTP :8000"]
+    subgraph current["current_thread runtimes — one per dedicated OS thread"]
+        MAIN["main<br/>tokio_main + DB log layer"]
+        PROD["⚙ grp_prod producer<br/>awaits async bar streams"]
+        ORDUP["⚙ order_update_stream<br/>awaits stream + handlers directly"]
+        AXUM["⚙ Trading Bot Server<br/>axum HTTP :8000"]
     end
 
-    subgraph threads["raw std::threads — blocking ibapi"]
-        PROD["⚙ producer thread (1/contract)"]
+    subgraph threads["dedicated std::threads — synchronous loops, no runtime"]
         RING[("SPMC ring<br/>Bar, 128, 10")]
-        DBC["⚙ DB consumer"]
+        DBC["⚙ grouped DB consumer"]
         STRAT["⚙ strategy thread<br/>hot spin → on_bar_update"]
-        ORDUP["⚙ order_update_stream<br/>→ mpsc → async receiver"]
-        EPHEM["ephemeral: sync_timeout,<br/>place_order, cancel_orders"]
-        PROD -->|"try_push"| RING
-        RING --> DBC
-        RING --> STRAT
     end
 
-    STRAT -.->|"Handle.block_on"| SQLX
-    DBC -.->|"Handle.spawn"| SQLX
-    ORDUP -.->|"blocking_send → mpsc"| OR
-    EPHEM -.->|"Handle.spawn"| SQLX
-
-    style tokio stroke:#3776ab,stroke-width:2px
-    style threads stroke:#dea584,stroke-width:2px
+    PROD -->|"try_push"| RING
+    RING --> DBC
+    RING --> STRAT
+    DBC -.->|"Handle.spawn"| MAIN
+    STRAT -.->|"Handle.block_on"| MAIN
 ```
 
 ---
@@ -217,14 +191,13 @@ For the full table schema (columns, types, triggers), see [`migrations/README.md
 
 ## Execution
 
-`OrderEngine` is deliberately thin — just a `PgPool` and a `tokio::Handle`; `Client` and `OrderStore` are threaded in as method args, so it owns no IBKR lifecycle.
+`OrderEngine` is stateless — an empty namespace struct whose entry points are `async fn`s taking `pool: PgPool` by value plus a `&Weak<T>` broker handle; `Client` and `OrderStore` are threaded in as method args, so it owns no IBKR lifecycle.
 
 The key pattern: **optimistic order rows**. `place_order` writes a DB row keyed by `perm_id = -1` (a sentinel) *before* IBKR confirms, then returns the `order_id` immediately:
 
 ```rust
-// execution/order_engine.rs:234 — generic over the order router; returns before IBKR confirms
-pub fn place_order<T: OrderRouter>(
-    handle: tokio::runtime::Handle,
+// execution/order_engine.rs — generic over the order router; returns before IBKR confirms
+pub async fn place_order<T: OrderRouter>(
     pool: PgPool,
     weak_client: &Weak<T>,
     order_ibkr: OrderIBKR,
@@ -238,7 +211,7 @@ pub fn place_order<T: OrderRouter>(
     let asset_type = AssetType::from_str(&order_ibkr.contract.security_type);
     let pk = OpenOrdersPrimaryKeys::new(&asset_type, -1, order_id);   // sentinel
     let uk = OpenOrdersUpdateKeys::new(&asset_type, &order_ibkr.contract, &order_ibkr.order);
-    handle.spawn(async move {                                        // optimistic row
+    tokio::spawn(async move {                                        // optimistic row
         let mut db = DbDirect::connect(&pool);
         if let Err(e) = db.open_orders(&asset_type).create_or_update(&pk, &uk).await {
             tracing::error!("optimistic open order failed: {e:?}");
@@ -255,12 +228,12 @@ Other execution subsystems:
 - **Reconciliation.** `handle_bar_update_outcome` dispatches `BarUpdateOutcome`: `EmitOrders` → submit immediately; `PendingDbQuery` → load target-vs-current-vs-open-orders (from Postgres *and* redb), compute FX attachments, then cancel-all / cancel-and-replace / place-the-delta.
 - **FX attachments are pure.** `get_required_fx_attachments` is an associated function (no `&self`) that consumes three `HashMap`s by value — no I/O. Greedy shortfall satisfaction.
 - **redb `OrderStore`.** An embedded ACID KV store (postcard-serialized) backing orders that can't yet be submitted because their FX precondition hasn't settled. Keeps IBKR-unknown orders out of the `OpenOrders` table while surviving crashes.
-- **Order-update stream.** A three-thread fan-out — sync subscriber thread (`next_timeout(5s)`) → per-event OS thread → 1024-cap tokio mpsc → async receiver dispatching to four handlers (`open_order`, `order_status`, `execution`, `commission_report`). A `static AtomicUsize` + `compare_exchange` enforces singleton.
-- **Startup reconciliation.** `SyncerEngine` runs three syncs: executions (reuses the live handler over a 10s-bounded subscription), open orders, and positions (per-currency FX via `account_updates` `CashBalance`).
+- **Order-update stream.** One OS thread (`order_update_stream`) with its own `current_thread` runtime. It opens a private two-connection pool, awaits `feed.order_updates()`, and calls the four handlers (`open_order`, `order_status`, `execution`, `commission_report`) directly, in order, on that thread — no channel, no per-event thread. A `static AtomicUsize` + `compare_exchange` enforces singleton.
+- **Boot-time reconciliation.** `SyncerEngine` runs once per process start (a reconnect is a full restart by the supervisor): executions (reuses the live handler over a 10s-bounded subscription), open orders, and positions (per-currency FX via `account_updates` `CashBalance`).
 
 ```mermaid
 flowchart LR
-    PLACE["place_order<br/>(static fn)"] --> SPAWN["std::thread::spawn"]
+    PLACE["place_order<br/>(async fn)"] --> SPAWN["tokio::spawn"]
     SPAWN --> SENTINEL["DB row<br/>perm_id = -1"]
     SPAWN --> SUBMIT["IBKR submit_order"]
     SUBMIT --> EVENT["OpenOrder::submitted<br/>(order-update stream)"]
@@ -278,29 +251,37 @@ flowchart LR
 
 ## Strategy
 
-The `StrategyExecutor` trait carries a heavy super-trait bound - from legacy implementation:
+The `StrategyExecutor` trait is object-free: strategies are dispatched statically through the generated enum, so the trait only needs `Send + Sync`:
 
 ```rust
-// strategy/strategy.rs:25 — the trait
-#[async_trait::async_trait]
-pub trait StrategyExecutor: Ord + PartialOrd + Eq + PartialEq + Clone + Send + Sync {
+// strategy/strategy.rs — the trait
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
+pub trait StrategyExecutor: Send + Sync {
     fn get_name(&self) -> String;
-    fn on_bar_update(
-        &self,
+    async fn init(self, client: &dyn StrategyClient) -> StrategyParameters;
+    fn get_strategy_details(&self) -> StrategyDetails;
+    fn on_bar_update<M: StrategyBroker>(
+        &mut self,
         contract: &Contract,
         bar: &HistoricalDataFullKeys,
-        consolidator: &Arc<Consolidator>,
+        consolidator: &Arc<M>,
+        pool: &PgPool,
     ) -> Result<BarUpdateOutcome, String>;
-    fn get_contracts(&self, client: Arc<Client>) -> Vec<Contract>;
-    async fn warm_up_data(&self, consolidator: &Arc<Consolidator>) -> Result<(), String>;
-    fn is_fx_strategy(&self) -> bool;
+    async fn warm_up_data<M: StrategyBroker>(
+        &mut self,
+        consolidator: &Arc<M>,
+        pool: &PgPool,
+        #[cfg(feature = "backtest")] bar_time: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, String>;
+    fn warmup_bars_required(&self) -> usize;
 }
 ```
 
-Adding a strategy is implementation of trait and one line in the macro invocation:
+Adding a strategy is an implementation of the trait, one line in the macro invocation, one tag in `StrategyTag`, and one entry in `LIVE_ROSTER`:
 
 ```rust
-// strategy/strategy.rs:110 — adding a strategy is just one line
+// strategy/strategy.rs — the roster enum
 strategy_enum! {
     Noise(Noise),
     Manual(Manual),
@@ -374,7 +355,7 @@ impl Hash for HashContract {
 impl Eq for HashContract {}  // relies on derived PartialEq (raw, no trim)
 ```
 
-`sync_timeout` is a pure std-only timeout for sync ibapi calls: spawn OS thread + `mpsc` + `recv_timeout`. Bounds blocking calls without holding a tokio worker. Cost: the worker thread is leaked on timeout — Rust threads can't be cancelled.
+`sync_timeout` is a legacy std-only timeout helper (spawn OS thread + `mpsc` + `recv_timeout`), kept for tests and re-exported for compatibility. Production code bounds IBKR `async` futures with `tokio::time::timeout` instead.
 
 ---
 
@@ -505,11 +486,12 @@ Tests live under `tests/`, mirroring `src/`: one binary per domain, shared helpe
 
 ### Add a strategy
 
-1. Implement `StrategyExecutor` for a new struct (the trait requires `Ord`/`Eq`/`Clone`/`Send`/`Sync` — hand-write `Ord` as `priority.cmp().then(name.cmp())`).
+1. Implement `StrategyExecutor` for a new struct (only `Send + Sync` is required; `Ord` is no longer part of the trait).
 2. Add one line to the `strategy_enum!` invocation in `strategy/strategy.rs`: `NewVariant(NewStruct)`.
-3. Construct it in `init_strategies` (`init_app.rs`) with its `DataSubscription` list and a cloned `tokio::runtime::Handle`.
+3. Add a `StrategyTag` variant, an `init` arm in `StrategyTag::init` (`strategy/strategy.rs`) that builds the struct and awaits `StrategyExecutor::init(self, client)`, and an entry in `LIVE_ROSTER` (its position sets ring-mint order).
+4. Implement `init` to resolve your contracts through `client` and return the `StrategyParameters` (the `DataSubscription` list and the rest).
 
-That's the entire wiring — the macro generates the enum variant, the `Hash`-by-name, and the delegation impl. Strategies are dispatched statically (no `dyn`).
+That's the entire wiring — the macro generates the enum variant, the `Hash`-by-name, and the static delegation impl. Strategies are dispatched statically (no `dyn`).
 
 ### Add a table
 

@@ -8,6 +8,8 @@ The alerting system is mainly for monitoring the health of the docker containers
 
 > Some notes: most of the rust in the trading-bot IS handwritten. I only used AI to accelerate some code refactoring when refactoring to use traits/interfaces for organisation, and the sync -> async client migration. Especially with the updated design with traits, code coverage should be quite good (around 70% for all the key modules) and I have the bot running on my own personal server. If you run this and face any issues, please let me know under issues
 
+**On this page:** [Quickstart](#quickstart-dev) · [Documentation](#documentation) · [What's in the repo](#whats-in-the-repo) · [Architecture](#architecture) · [Adding your own strategy](#adding-your-own-strategy) · [Backtesting](#backtesting) · [Tests](#tests) · [Design notes & limits](#design-notes--limits) · [Where to read next](#where-to-read-next) · [Journal](#journal)
+
 ## Quickstart (dev)
 
 Prerequisites: Docker with Compose v2, and an IBKR paper account. No local Rust toolchain is needed — images build inside Docker.
@@ -74,7 +76,7 @@ Both are rebuilt from `trading/trading-app/docs/` on every push to `main` by `.g
 
 | Path | What it is | Port | Docs |
 | --- | --- | --- | --- |
-| [`trading/trading-app/`](trading/trading-app/) | Rust core: sync `ibapi`, SPMC bar rings, strategies, order engine, reconciliation, self-healing | 8000 | [`README`](trading/trading-app/README.md) · [`migrations`](trading/trading-app/migrations/README.md) |
+| [`trading/trading-app/`](trading/trading-app/) | Rust core: async `ibapi`, SPMC bar rings, strategies, order engine, reconciliation, self-healing | 8000 | [`README`](trading/trading-app/README.md) · [`migrations`](trading/trading-app/migrations/README.md) |
 | [`api/backend/`](api/backend/) | Rust REST API for portfolio, strategies, positions, orders, transactions, logs | 3000 | [`README`](api/backend/README.md) |
 | [`ai/llm_service/`](ai/llm_service/) | Python FastAPI research pipeline: KB triage → proposal → counter-proposer | 8001 | [`README`](ai/llm_service/README.md) |
 | [`ai/scraper/`](ai/scraper/) | Rust scraper: RSS + Playwright, dedupes articles, feeds `llm_service` | — | [`src`](ai/scraper/src/main.rs) |
@@ -93,12 +95,12 @@ flowchart LR
     KB --> API
     API -->|"targets"| TP[("trading.target_*_positions")]
     API -->|"REST"| BOT["trading-bot<br/>(Rust :8000)"]
-    IBKR["IB Gateway :4002"] <-->|"sync ibapi"| BOT
+    IBKR["IB Gateway :4002"] <-->|"async ibapi"| BOT
     BOT -->|"bars, orders,<br/>positions, fills"| DB[("TimescaleDB :5432")]
     API --> DB
 ```
 
-The defining constraint in `trading-app` is that **`ibapi` is compiled with its `sync` feature**: every IBKR call blocks, so blocking I/O lives on `std::thread`s while DB work runs on tokio, bridged by `Handle`. That split keeps the strategy layer pure. For the reasoning, see [Threading model & sync ibapi](trading/trading-app/README.md#threading-model--sync-ibapi).
+`ibapi` is compiled with its **`async`** feature (`=6.1.0`, no defaults). Every event-waiting loop — the main bootstrap, the bar producer (`grp_prod`), the order-update stream, and the HTTP server — awaits its async IBKR stream on its own dedicated `std::thread` with a `current_thread` Tokio runtime. The strategy layer stays plain synchronous code: each strategy runs on its own OS thread with no runtime, bridged into tokio with `Handle::block_on` / `Handle::spawn`. See [Threading model](trading/trading-app/README.md#threading-model-async-ibkr-synchronous-strategies) for the details.
 
 Inside the bot, one producer thread for all subscriptions pushes 5-second bars into one lock-free SPMC ring per `DataSubscription`; DB and strategy consumers aggregate them independently; the strategy returns a `BarUpdateOutcome`, and the order engine owns placement, FX funding, and reconciliation.
 
@@ -366,6 +368,55 @@ strategy_enum! { Manual(Manual), Unknown(Unknown), StopGuard(StopGuard) }
 …plus the name in `LIVE_ROSTER` (same file): that list is the order
 strategies are constructed and minted, so keep it stable once deployed.
 
+## Backtesting
+
+```sh
+cd trading/trading-app
+cargo run --bin backtest --features backtest
+```
+
+The binary reads `backtest.json` from its **working directory** (`std::fs::read_to_string("backtest.json")` in [`src/bin/backtest.rs`](trading/trading-app/src/bin/backtest.rs)) — from the command above that is `trading/trading-app/backtest.json`. It connects with `DATABASE_URL` (or `TEST_TRADING_DB_URL`), runs migrations, and needs at least one active strategy with a contract. `mode` selects the `db` lane (real TimescaleDB reads/writes) or the `in_memory` lane (no DB writes); both replay the same strategies.
+
+Here is an annotated example. The comments are only for reading — the real file must be strict JSON (no comments, no trailing commas):
+
+```jsonc
+{
+  "config": {
+    // Window: start + end (RFC3339) ...
+    "start": "2022-01-01T00:00:00Z",
+    "end": "2025-01-01T00:00:00Z",
+    // ... or the newest n bars instead ("num_bars": 50000); start/end are then ignored.
+    "starting_capital_sgd": 100000.0,        // seeded evenly across the active strategies
+    "mode": "in_memory",                     // "db" | "in_memory"
+    "stock_bar_interval_secs": 300,          // stock/option bar width (default 300)
+    "forex_bar_interval_secs": 60,           // FX bar width (default 60)
+    "slippage_bps": 0.0,                     // market-order slippage in bps (default 0)
+    "commission_model": "Tiered",            // "Tiered" (default) | "Fixed"
+    "output_path": "backtest_results.json",  // results file (default)
+    "fill_lag_bars": 0                       // delay fills by N of the order's own bars (default 0)
+  },
+  // One section per strategy, keyed by the name the binary knows.
+  "noise": {
+    "active": true,                          // optional; false (or omitted strategy) is not run
+    "contracts": [                           // traded instruments; the union across active
+      { "stock": "QQQ", "primary_exchange": "NASDAQ", "currency": "USD" }
+    ],                                       // strategies is the subscribed set
+    "params": { "daily_vol_threshold": 0.04 } // direct name -> value, overrides code defaults
+  }
+}
+```
+
+**Commission models.** `commission_model` chooses the IBKR Pro US-stock schedule charged on stock fills ([`src/backtester/helpers/fill_model.rs`](trading/trading-app/src/backtester/helpers/fill_model.rs)):
+
+- `"Tiered"` (default) — $0.0035 per share, $0.35 minimum per order, plus regulatory fees (SEC, FINRA TAF, FINRA CAT), NSCC/DTC clearing and NYSE/FINRA pass-through.
+- `"Fixed"` — $0.005 per share, $1.00 minimum per order, plus regulatory fees; exchange and clearing fees are included in the base.
+
+Both cap the base commission at 1 % of trade value. FX conversions always use IBKR's spot-currency schedule (0.20 bp of notional, USD 2.00 minimum) regardless of this setting.
+
+**Slippage and fill models.** `slippage_bps` applies to market orders: a buy fills at `close × (1 + bps/10⁴)`, a sell at `close × (1 − bps/10⁴)`. Limit (`LMT`) orders rest until the bar's range crosses the limit and fill at the limit price (no slippage); setting the environment variable `LIMIT_FILL=optimistic` switches every `LMT` order in the run to the gap-aware model, which fills at the open when the bar opens through the limit. A stop (`STP`) without a limit price triggers off the bar's range and fills as a market stop at the stop price; a stop-limit (`STP` with a limit price) waits one extra bar after triggering, then fills at the limit when a later bar crosses it. Partial fills are not modelled.
+
+For research outside Rust, `stratlab` carries the bar/cost/metrics/engine library and the CLI, providing an easy interface for LLMs to work with the architecture design and test, backtest and iterate strategies.
+
 ## Tests
 
 ```sh
@@ -390,16 +441,12 @@ cargo test --test backtester --features backtest
 
 `tests/database` mirrors `src/database` table-by-table plus ops/concurrency suites; `tests/execution` combines Rust tests with JSON scenario suites (order-engine outcomes, syncer passes, event handlers, FX funding). `--skip known_bug` filters tests pinned to known defects.
 
-## Backtesting
+## Design notes & limits
 
-```sh
-cd trading/trading-app
-cargo run --bin backtest --features backtest
-```
-
-The binary reads `backtest.json` from the working directory (schema documented at the top of [`src/bin/backtest.rs`](trading/trading-app/src/bin/backtest.rs)). `mode` selects the `db` lane (real TimescaleDB reads/writes, fills at bar close) or the `in_memory` lane (no DB writes); both replay the same strategies.
-
-For research outside Rust, `stratlab` carries the bar/cost/metrics/engine library and the CLI, providing an easy interface for LLMs to work with the architecture design and test, backtest and iterate strategies.
+- **Async `ibapi`, `current_thread` runtimes, synchronous strategies.** `ibapi` is compiled with its `async` feature (`=6.1.0`, default features off). Each event-waiting loop (main, the `grp_prod` producer, the `order_update_stream` controller, the HTTP server) owns a dedicated `std::thread` with its own `current_thread` Tokio runtime; the grouped DB consumer and each strategy run synchronous loops on their own OS threads, bridging into tokio with `Handle::block_on` / `Handle::spawn`. A wedged call on a dedicated thread cannot be cancelled and keeps that thread alive until the socket returns.
+- **Strategies are private.** The repo carries the framework, the `manual`/`unknown`/`noise` examples, the public gates, and one unreferenced `src/strategy/threshold_rebalancing.rs` (not declared in `mod.rs`); the strategies I actually run aren't included.
+- **Paper scale.** The account id (`DU0000000`) and SGD base currency are hard-coded, constants are tuned in practice, and public holidays are not modelled in the trading schedule.
+- **Stringly `order_ref`.** Parked openings carry `"{strategy}:{price}"`, parsed at runtime; submitted orders carry the bare `"{strategy}"` as `order_ref`.
 
 ## Where to read next
 
@@ -408,14 +455,6 @@ For research outside Rust, `stratlab` carries the bar/cost/metrics/engine librar
 - [`compose/README.md`](compose/README.md) — stacks, ports, volumes, release/deploy/rollback.
 - [`api/backend/README.md`](api/backend/README.md) — REST routes and how the UI drives strategies.
 - [`stratlab/README.md`](stratlab/README.md) — research workflow, cost model, parity checks, and known gaps.
-
-## Design notes & limits
-
-- **Sync `ibapi` is deliberate** — it forces blocking calls off the async runtime, at the cost of a thread-per-contract model and `Handle::block_on` bridges.
-- **Strategies are private.** Only the framework, the `manual`/`unknown`/`noise` examples, and the public gates are in this repo; real strategies I'm testing/running aren't included.
-- **Paper scale.** Hard-coded SGD base currency and account id, tuned-in-practice constants, and a minimal FX holiday calendar.
-- **Thread leaks on timeout.** `sync_timeout` cannot cancel a wedged Rust thread, and a leaked consolidator reference can stall teardown.
-- **Stringly `order_ref`.** Parked orders carry `"{strategy}:{price}"` conventions parsed at runtime, all orders submitted carry "{strategy}" as order_ref.
 
 ## Journal
 

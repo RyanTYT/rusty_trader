@@ -29,15 +29,17 @@ pub trait StrategyExecutor: Send + Sync {
     async fn init(self, client: &dyn StrategyClient) -> StrategyParameters;
     fn get_strategy_details(&self) -> StrategyDetails;
     fn fund_strategy(&mut self) -> StrategyFund;
-    fn on_bar_update(
+    fn on_bar_update<M: StrategyBroker>(
         &mut self,
         contract: &Contract,
         bar: &HistoricalDataFullKeys,
-        consolidator: &Arc<Consolidator>,
+        consolidator: &Arc<M>,
+        pool: &PgPool,
     ) -> Result<BarUpdateOutcome, String>;
-    async fn warm_up_data(
+    async fn warm_up_data<M: StrategyBroker>(
         &mut self,
-        consolidator: &Arc<Consolidator>,
+        consolidator: &Arc<M>,
+        pool: &PgPool,
         #[cfg(feature = "backtest")] bar_time: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, String>;
     fn warmup_bars_required(&self) -> usize;
@@ -82,12 +84,14 @@ the difference, the cash check and the parking.
 
 ## Where it runs
 
-One thread per strategy (`{name}_strat`) drains that strategy's ring cursors and
-calls `on_bar_update` synchronously, then hands the outcome to the order engine.
-The `PendingDbQuery` path bridges to the database with `Handle::block_on`; the
-tests run the same code under `spawn_blocking`. Being synchronous is what makes a
-strategy testable: no futures, no hidden yields, deterministic order per
-contract. A slow strategy delays only its own bars.
+One synchronous OS thread per strategy (`{name}_strat`, shortened and hashed
+when the name exceeds the kernel's 15-byte limit) drains that strategy's ring
+cursors and calls `on_bar_update` directly, then hands the outcome to the order
+engine. The thread owns no Tokio runtime: async work is bridged with
+`Handle::block_on` (`OrderEngine::handle_bar_update_outcome`, warm-up queries,
+cancellations). The tests run the same code under `spawn_blocking`. Being
+synchronous is what makes a strategy testable: no futures, no hidden yields,
+deterministic order per contract. A slow strategy delays only its own bars.
 
 ## Composition
 

@@ -1,12 +1,15 @@
 //! Run a blocking closure on a dedicated thread and bound how long the caller
 //! waits for it.
 //!
-//! The pattern everywhere here: spawn a `std::thread`, signal completion over a
+//! Legacy helper from the synchronous-ibapi era: production no longer wraps
+//! IBKR calls this way — async futures are bounded with `tokio::time::timeout`
+//! instead, which can actually cancel the wait. This module survives for tests
+//! that still drive blocking code (and is re-exported from the crate root).
+//!
+//! The pattern here: spawn a `std::thread`, signal completion over a
 //! channel, then `recv_timeout` (or `recv`). A timeout does **not** cancel the
 //! worker — the thread keeps running detached and its eventual result is
-//! discarded. That is acceptable for the IBKR calls these wrap (they block on
-//! the socket and cannot be cancelled cleanly), but it means a timed-out call
-//! can still mutate IBKR state later.
+//! discarded, which is exactly why it is not used for broker calls anymore.
 //!
 //! Panics in the worker are detected either by `JoinHandle::join` (when the
 //! completion signal arrived) or by the channel disconnecting before a send

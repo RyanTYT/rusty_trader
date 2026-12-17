@@ -12,13 +12,15 @@ making those events boring.
 2. Open the parked-order store (redb).
 3. Build the strategy roster and ensure its `trading.strategy` rows exist.
 4. Start the contract scheduler, market-data handler and consolidator.
-5. Create the per-strategy execution-event rings and run the startup sync:
-   executions, open orders, positions — through the same handlers as live.
+5. Create the per-strategy execution-event rings and run the boot replay
+   (syncer): executions, open orders, positions — through the same handlers
+   as live.
 6. Allocate fund capital and arm the ledger.
 7. Start the order-update controller, warm up strategies and attach consumers.
 
 Nothing trades before step 7, and step 5 means the database already matches the
-broker before the first bar is processed.
+broker before the first bar is processed. A gateway reconnect restarts the whole
+app through the supervisor, so the replay always runs from a clean start.
 
 ## The supervisor
 
@@ -39,8 +41,9 @@ gateway session.
 
 ## Teardown
 
-`OrderUpdateStreamController::async_drop` resets the process-global latch, joins
-the OS subscription thread via `spawn_blocking`, and awaits the dispatch task.
+`OrderUpdateStreamController::async_drop` resets the process-global latch, sends
+shutdown over the watch channel its loop selects on, and joins the OS thread via
+`spawn_blocking`.
 Every `MarketDataProducer` and consumer has a signal-only `Drop` plus an
 `async_drop` that actually joins. Teardown order matters: handlers drop before
 the consolidator, because weak references would otherwise panic.
@@ -90,8 +93,9 @@ and starts the stacks in order; `scripts/rollback.sh` reverses it.
 - `hotpath` instruments hot spans; the console container attaches to the bot's
   network namespace for profiling.
 - Logs go through `tracing` with a pretty layer for humans and a compact layer
-  for IBKR messages; the database logger is available but intentionally not
-  wired by default.
+  for IBKR messages. A `ChannelLayer` forwards `WARN` and above to
+  `logs.logs` (writing to Postgres via `init_db_logger`) so the alert bot can
+  read them; `LOG_DB=false` disables the DB write path.
 
 ## Operational constraints
 
@@ -101,14 +105,15 @@ and starts the stacks in order; `scripts/rollback.sh` reverses it.
   same process is refused.
 - The order-update controller must be dropped asynchronously; dropping it
   synchronously leaves the subscription thread running.
-- `sync_timeout` bounds a blocking IBKR call but leaks its worker thread on
-  timeout — Rust threads cannot be cancelled.
+- `sync_timeout` is no longer used by production code (it is kept as a test
+  helper / re-export): a blocking call could not be cancelled, so timeouts now
+  wrap futures instead of leaking worker threads.
 
 ## Failure modes seen in practice
 
 | Symptom | Cause | Response |
 |---|---|---|
 | No bars after a gateway restart | Subscription silently dead | Producer resubscribes after 12 missed bars; supervisor restarts the whole app if the client is gone |
-| Positions drift after a reconnect | Missed executions/orders while offline | Startup sync replays them through the live handlers |
+| Positions drift after a reconnect | Missed executions/orders while offline | Boot replay (syncer) reruns after the supervisor restarts the app, through the live handlers |
 | Cash-negative funding | Parked orders released against a stale balance | Release happens only after the fill transaction commits; the balance is re-read inside it |
 | Duplicate transaction rows | IBKR resends an execution | Duplicate `execution_id` check inside the fill transaction |

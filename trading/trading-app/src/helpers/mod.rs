@@ -2,8 +2,9 @@
 //!
 //! - [`memoise`](crate::helpers::memoise) — TTL memoisation with shared
 //!   in-flight computations;
-//! - [`sync_timeout`](crate::helpers::sync_timeout) — run blocking calls on a
-//!   worker thread, with optional deadline / panic-on-timeout variants;
+//! - [`sync_timeout`](crate::helpers::sync_timeout) — legacy blocking-call
+//!   timeout helper, kept as a test helper (production awaits futures inside
+//!   `tokio::time::timeout`);
 //! - [`sentinel`](crate::helpers::sentinel) — placeholder values for fixed-size
 //!   buffers;
 //! - [`allocator`](crate::helpers::allocator) — bounded mpsc-based queue

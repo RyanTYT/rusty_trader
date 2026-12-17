@@ -1,14 +1,15 @@
-//! Lazy, owning views over the ibapi subscription streams used by the syncer.
+//! Owning streams over the ibapi subscription streams used by the syncer.
 //!
-//! Each method opens the subscription and returns an iterator that owns it.
+//! Each method opens the subscription and returns a stream that owns it.
 //! Nothing is collected into a `Vec`: items are yielded as they arrive, and the
-//! iterator ends after `SYNC_IDLE_TIMEOUT` without an item. The final error (if
-//! any) is yielded as the last item, then the iterator stops; dropping the
-//! iterator cancels the subscription (`Subscription::drop` calls `cancel`).
+//! stream ends after `SYNC_IDLE_TIMEOUT` without an item. The final error (if
+//! any) is yielded as the last item, then the stream stops; dropping the
+//! stream cancels the subscription (`Subscription::drop` calls `cancel`).
 //!
 //! The subscription type is generic over ibapi's private `StreamDecoder`, so
-//! the adapter is built inside each method with `std::iter::from_fn` rather
-//! than a named struct. A macro keeps the four implementations identical.
+//! the adapter is built inside each method with `futures::stream::poll_fn`
+//! rather than a named struct. A macro keeps the four implementations
+//! identical.
 
 use std::{sync::Arc, task::Poll, time::Duration};
 
@@ -23,7 +24,7 @@ use ibapi::{
 /// How long an idle subscription waits before it is treated as finished.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Turns a subscription into an owning, lazy iterator.
+/// Turns a subscription into an owning stream.
 ///
 /// Yields `Ok` items until the subscription idles for
 /// [`SYNC_IDLE_TIMEOUT`] or ends; a terminal error is yielded once as `Err`.
@@ -62,11 +63,11 @@ macro_rules! timeout_iter {
 
 /// Streams the broker state the syncer reconciles against.
 ///
-/// Every method opens a subscription and returns an iterator that owns it.
-/// Items arrive lazily; the iterator ends after ten seconds without an item,
-/// and a stream error is yielded as the final `Err`. Dropping the iterator
-/// cancels the subscription, so callers should not collect unless they need
-/// the whole stream.
+/// Every method opens a subscription and returns a stream that owns it.
+/// Items arrive as they are pushed; the stream ends after ten seconds without
+/// an item, and a stream error is yielded as the final `Err`. Dropping the
+/// stream cancels the subscription, so callers should not collect unless they
+/// need the whole stream.
 ///
 /// # Panics
 ///
@@ -75,15 +76,19 @@ macro_rules! timeout_iter {
 /// reported as `Err` values.
 ///
 /// ```text
+/// #[async_trait::async_trait]
 /// pub trait PositionsTracker {
-///     // Required methods
-///     fn get_executions( &self, filter: ExecutionFilter, ) -> impl Iterator<Item = Result<Executions, Error>>;
-///
-///     fn get_all_open_orders(&self) -> impl Iterator<Item = Result<Orders, Error>>;
-///
-///     fn get_account_updates( &self, account_id: &AccountId, ) -> impl Iterator<Item = Result<AccountUpdate, Error>>;
-///
-///     fn get_positions_multi( &self, account_id: Option<&AccountId>, model_code: Option<&ModelCode>, ) -> impl Iterator<Item = Result<PositionUpdateMulti, Error>>;
+///     async fn get_executions(&self, filter: ExecutionFilter)
+///         -> impl Stream<Item = Result<Executions, Error>> + Send + Unpin;
+///     async fn get_all_open_orders(&self)
+///         -> impl Stream<Item = Result<Orders, Error>> + Send + Unpin;
+///     async fn get_account_updates(&self, account_id: &AccountId)
+///         -> impl Stream<Item = Result<AccountUpdate, Error>> + Send + Unpin;
+///     async fn get_positions_multi(
+///         &self,
+///         account_id: Option<&AccountId>,
+///         model_code: Option<&ModelCode>,
+///     ) -> impl Stream<Item = Result<PositionUpdateMulti, Error>> + Send + Unpin;
 /// }
 /// ```
 #[async_trait::async_trait]

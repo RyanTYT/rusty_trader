@@ -1,24 +1,22 @@
 //! Trait for streaming realtime bars from the broker.
 //!
-//! The live producer group multiplexes several subscriptions on one OS thread,
-//! so the trait returns a **lazy poll iterator** rather than a blocking stream:
+//! [`MarketDataFeed::get_realtime_bars`] is async and returns a [`Stream`] of
+//! realtime bars. The live producer group awaits it on a single OS thread with
+//! its own `current_thread` Tokio runtime:
 //!
-//! - `next()` performs one non-blocking [`Subscription::try_next`] poll;
-//! - `Ok(bar)` is one realtime bar;
-//! - `None` means *nothing arrived this tick* — it is not the end of the
-//!   stream. A group loop keeps polling the same iterator;
-//! - `Some(Err(..))` is a subscription failure. It is reported once; the
-//!   iterator then creates a fresh subscription on the next call;
-//! - dropping the iterator drops the owned subscription, which cancels it.
+//! - the stream yields one bar per `Some(Ok(bar))`;
+//! - a subscription failure is yielded once as `Err(..)`; the next poll
+//!   creates a fresh subscription;
+//! - a silent market leaves the stream pending (never ended).
 //!
-//! Resubscription is lazy and time-based: the iterator remembers the timestamp
-//! of the last bar it produced and, on a later `next()` call, cancels and
-//! re-subscribes when that bar is at least `STALE_AFTER` old (12 missed 5 s
-//! bars). No background timer and no per-subscription thread are involved.
+//! Resubscription is time-based: the stream remembers the timestamp of the
+//! last bar it produced and, once that bar is at least `STALE_AFTER` old (12
+//! missed 5 s bars), cancels and re-subscribes. No background timer and no
+//! per-subscription thread are involved.
 //!
 //! The [`ContractScheduler`] decides whether the contract is currently in a
 //! session; outside a session a stale subscription is left alone rather than
-//! being recreated for every poll.
+//! being recreated on every poll.
 
 use std::{sync::Arc, task::Poll, time::Duration};
 
@@ -52,22 +50,26 @@ fn should_resubscribe(now: i64, last_seen: i64, trading: bool) -> bool {
 
 /// Streams realtime bars for one contract.
 ///
-/// The returned iterator is non-blocking and is meant to be polled in a loop by
-/// the producer group; see the module docs for the `None`/`Err` contract.
+/// The returned stream is awaited by the producer group; the scheduler is
+/// consulted before any resubscription.
 ///
 /// ```text
+/// #[async_trait::async_trait]
 /// pub trait MarketDataFeed: Send + Sync {
-///     // Required method
-///     fn realtime_bars<S: ContractScheduler + Send + Sync + 'static>( &self, contract: Contract, what_to_show: WhatToShow, schedule: Arc<S>, ) -> impl Iterator<Item = Result<Bar, Error>> + Send;
+///     async fn get_realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
+///         &self,
+///         contract: Contract,
+///         what_to_show: WhatToShow,
+///         schedule: Arc<S>,
+///     ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin + '_;
 /// }
 /// ```
 #[async_trait::async_trait]
 pub trait MarketDataFeed: Send + Sync {
     /// Subscribes to 5-second bars for `contract`.
     ///
-    /// `schedule` is consulted before a lazy resubscription so the iterator
-    /// does not churn between sessions. Dropping the iterator cancels the
-    /// subscription.
+    /// `schedule` is consulted before a resubscription so the stream does not
+    /// churn between sessions. Dropping the stream cancels the subscription.
     async fn get_realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
         &self,
         contract: Contract,

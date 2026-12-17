@@ -19,7 +19,7 @@
 //! | [`ContractBroker`](crate::broker::contract_broker::ContractBroker) | validate and describe a contract | [`Consolidator`](crate::market_data::consolidator::Consolidator), the order engine |
 //! | [`DataBroker`](crate::broker::data_broker::DataBroker) | `PriceSource` + `ContractBroker` + `Clone` | [`Consolidator`](crate::market_data::consolidator::Consolidator) |
 //! | [`PositionsTracker`](crate::broker::positions::PositionsTracker) | stream executions, open orders, account updates, positions | the syncer |
-//! | [`OrderFeed`](crate::broker::order_feed::OrderFeed) | account-wide order-event iterator | the order-update controller |
+//! | [`OrderFeed`](crate::broker::order_feed::OrderFeed) | account-wide order-event stream | the order-update controller |
 //! | [`MarketDataFeed`](crate::broker::market_data_feed::MarketDataFeed) | realtime bar stream per contract | the producer group |
 //!
 //! # Same client or different clients
