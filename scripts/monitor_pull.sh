@@ -5,7 +5,7 @@
 # restarts the tws container (fresh Gateway), waits for login, then resumes
 # the pull (resumes from the last saved chunk).
 set -u
-cd "/Users/user/Downloads/Personal Project/rusty_trader"
+cd "$(dirname "$0")/.."
 
 LOG=/tmp/pull_monitor.log
 STALL_TIMEOUT=900   # 15 min without chunk progress = stalled

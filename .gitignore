@@ -35,3 +35,6 @@ data/backtest-results/
 research/
 # mdBook build output
 trading/trading-app/docs/book/
+
+# Generated rustdoc output
+trading/trading-app/docs/src/reference/
