@@ -65,6 +65,7 @@ services:
       - ORDERS_FILE_PATH=/data/orders/orders.redb
       - MEMORY_LIMIT=${MEMORY_LIMIT}
       - LOG_DB=${LOG_DB}
+      - BASE_CURRENCY=${BASE_CURRENCY:-SGD}
     ports:
       - 7462:7462
       - 4002:4002

@@ -5,7 +5,7 @@
 //! `reconcile` (the two position books merged row by row). Neither side is
 //! derived from the other, so a `mismatch` row is a real disagreement.
 //!
-//! The position list is shown top-5 by SGD with a button that edits the same
+//! The position list is shown top-5 by base-currency value with a button that edits the same
 //! message to the full list (callback data `acct:all`), and back (`acct:top`).
 
 use anyhow::Result;
@@ -68,9 +68,22 @@ pub(crate) fn render(snapshot: &Snapshot, all: bool) -> String {
     render_with_omission(snapshot, all).0
 }
 
+/// Account base currency for table labels: the broker snapshot carries the
+/// server's configured base (`BASE_CURRENCY`), falling back to SGD when IBKR
+/// gave no reply.
+fn base_currency(snapshot: &Snapshot) -> &str {
+    snapshot
+        .broker
+        .as_ref()
+        .map(|b| b.base_currency.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("SGD")
+}
+
 fn render_with_omission(snapshot: &Snapshot, all: bool) -> (String, bool) {
     let mut out = String::from("<h3>💼 Account</h3>");
     let mut omitted = false;
+    let base = base_currency(snapshot);
 
     match &snapshot.broker {
         Some(broker) => {
@@ -125,7 +138,7 @@ fn render_with_omission(snapshot: &Snapshot, all: bool) -> (String, bool) {
     );
     if !cash.is_empty() {
         let caption = format!(
-            "Δ in each currency · Σ|Δ| ≈ SGD {} · book last written {} (sync is boot-only)",
+            "Δ in each currency · Σ|Δ| ≈ {base} {} · book last written {} (sync is boot-only)",
             money(cash_sgd_delta),
             snapshot
                 .book_updated_at
@@ -133,9 +146,10 @@ fn render_with_omission(snapshot: &Snapshot, all: bool) -> (String, bool) {
                 .map(crate::tg::render::escape)
                 .unwrap_or_else(|| "?".into()),
         );
+        let delta_col = format!("Δ {base}");
         out.push_str("<h4>Cash</h4>");
         out.push_str(&table(
-            &["Ccy", "Broker", "Book", "Δ", "Δ SGD"],
+            &["Ccy", "Broker", "Book", "Δ", &delta_col],
             &cash,
             &[
                 Align::Left,
@@ -170,7 +184,7 @@ fn render_with_omission(snapshot: &Snapshot, all: bool) -> (String, bool) {
             })
             .collect::<Vec<_>>();
         let caption = format!(
-            "{} of {} positions · Σ|Δ| ≈ SGD {} · {} mismatch · {} broker-only · {} book-only",
+            "{} of {} positions · Σ|Δ| ≈ {base} {} · {} mismatch · {} broker-only · {} book-only",
             position_rows.len(),
             rows.len(),
             money(snapshot.reconcile.abs_delta_sgd),
@@ -178,11 +192,12 @@ fn render_with_omission(snapshot: &Snapshot, all: bool) -> (String, bool) {
             snapshot.reconcile.broker_only,
             snapshot.reconcile.book_only,
         );
+        let position_headers = [
+            "", "Symbol", "Asset", "Ccy", "Broker", "Book", "Avg", "Δ", base,
+        ];
         out.push_str("<h4>Positions</h4>");
         out.push_str(&table(
-            &[
-                "", "Symbol", "Asset", "Ccy", "Broker", "Book", "Avg", "Δ", "SGD",
-            ],
+            &position_headers,
             &position_rows,
             &[
                 Align::Center,
@@ -220,7 +235,7 @@ fn render_with_omission(snapshot: &Snapshot, all: bool) -> (String, bool) {
             })
             .collect::<Vec<_>>();
         out.push_str(&table(
-            &["Strategy", "SGD"],
+            &["Strategy", base],
             &rows,
             &[Align::Left, Align::Right],
             None,
@@ -348,7 +363,7 @@ fn positions_table(positions: &[Holding], all: bool) -> String {
 
 /// Merges the broker's cash list with the book's `CASH:*` rows.
 ///
-/// Returns the table rows plus Σ|Δ| in SGD — the only cross-currency number
+/// Returns the table rows plus Σ|Δ| in the base currency — the only cross-currency number
 /// that means anything, since the native deltas are in different units.
 fn cash_rows(broker: &[Cash], book: &[Cash]) -> (Vec<Vec<String>>, f64) {
     use std::collections::BTreeMap;
@@ -532,6 +547,18 @@ mod tests {
             text.contains("book last written 2026-12-08T22:00:00Z"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn labels_follow_the_configured_base_currency() {
+        let mut snapshot: Snapshot = serde_json::from_str(MULTI_CASH).unwrap();
+        if let Some(broker) = snapshot.broker.as_mut() {
+            broker.base_currency = "USD".into();
+        }
+        let text = render(&snapshot, true);
+        assert!(text.contains("≈ USD 545.00"), "{text}");
+        assert!(text.contains("Δ USD"), "{text}");
+        assert!(!text.contains("≈ SGD"), "{text}");
     }
 
     #[test]

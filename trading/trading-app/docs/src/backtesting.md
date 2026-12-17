@@ -129,14 +129,15 @@ parquet without an FX series therefore runs at a **frozen** rate (~1.2713
 USD/SGD); that is a property of the input, not of the engine.
 
 Forex commissions follow IBKR's spot schedule: 0.20 basis points of trade value,
-USD 2.00 minimum per order, charged to `CASH:SGD` in both modes.
+USD 2.00 minimum per order, charged to the base-currency cash row
+(`CASH:<base>`) in both modes.
 
 ## Output
 
 Each pass writes `backtest_results_{strategy}.json` with the equity curve and
 the summary stats (final equity, total P&L, return, max drawdown, win rate,
 Sharpe, Sortino, trade counts), plus a rollup file with the pooled curve and the
-residual. The rollup's equity is the sum of the sleeves' SGD values; the residual
+residual. The rollup's equity is the sum of the sleeves' base-currency values; the residual
 is reported separately and is not part of the curve.
 
 P&L is signed correctly for shorts: a sell that closes a long realises

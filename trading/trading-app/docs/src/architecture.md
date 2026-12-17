@@ -43,10 +43,12 @@ flowchart LR
   account id, net liquidation, total cash, the base-currency `base_cash`
   balance (`base_cash_derived` when backed out of the totals, because IBKR's
   `BASE` pseudo-currency `CashBalance` is a converted total and is never
-  treated as a balance), cash per currency valued in SGD, IBKR positions
-  valued in SGD — then our own per-strategy SGD equity and hub cash, a
+  treated as a balance), cash per currency and IBKR positions valued in the
+  account base currency (`BASE_CURRENCY`, default SGD; JSON fields keep their
+  `sgd` names) — then our own per-strategy base-currency equity and hub cash, a
   `reconcile` block that merges both position books row by row on symbol +
-  currency (`ok` / `mismatch` / `broker_only` / `book_only`, Σ|Δ| in SGD, IBKR
+  currency (`ok` / `mismatch` / `broker_only` / `book_only`, Σ|Δ| in the base
+  currency, IBKR
   `avg_cost` kept raw), the working-order count and `book_updated_at` (the sync
   runs once at boot); a failed broker read returns `broker: null` with
   `broker_error` instead of failing the request)
@@ -142,9 +144,10 @@ The fund layer runs several sleeves against one pool:
   `FundGate::new` on the constructing thread (thread-local lookup) and captured
   as an `Arc` by every gate; flush paths use the captured `Arc`, never TLS.
 - The ledger lives inside the run behind an `RwLock`. It is armed once in the
-  sleeve warm-up, with capital derived from the sleeves' SGD values
+  sleeve warm-up, with capital derived from the sleeves' base-currency values
   (`get_strategy_sgd_value`) and residual `0`; `e_i = capital / N`.
-- Month-end reallocation moves each sleeve's `CASH:SGD` toward the equal share.
+- Month-end reallocation moves each sleeve's base-currency cash row
+  (`CASH:<base>`) toward the equal share.
   The `PoolState` interior mutability assumes the run's single-thread execution
   contract; see the `unsafe impl Sync` safety note in `fund_gate.rs`.
 

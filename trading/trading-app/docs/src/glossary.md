@@ -36,8 +36,8 @@ comment mentions a domain term, prefer the meaning here.
   `PoolState`; its per-sleeve share is `e_i`.
 - **Ledger** — the fund's book of sleeve equity and subscription cash; armed at
   warm-up and reconciled on each slot/day.
-- **Month-end reallocation** — moving each sleeve's `CASH:SGD` toward the equal
-  share on the first flush of a month.
+- **Month-end reallocation** — moving each sleeve's base-currency cash row
+  (`CASH:<base>`) toward the equal share on the first flush of a month.
 
 ## Market data
 
@@ -79,9 +79,10 @@ comment mentions a domain term, prefer the meaning here.
 
 ## Units and encodings
 
-- **Money** — SGD is the fund/base currency for cash rows and sizing; prices
-  and `avg_price` are in the instrument's traded currency unless a field is
-  explicitly `_sgd`.
+- **Money** — the account base currency (`BASE_CURRENCY`, default SGD) is the
+  fund currency for cash rows and sizing; prices and `avg_price` are in the
+  instrument's traded currency unless a field is explicitly `_sgd` (the JSON
+  suffix is kept for compatibility).
 - **Quantity** — signed `f64`; buys positive, sells negative. Option contracts
   are multiplied by `multiplier` (usually `100`) when computing notional.
 - **Price** — per-share/per-contract `f64`; option prices are per contract unit,
@@ -94,8 +95,8 @@ comment mentions a domain term, prefer the meaning here.
 - **`order_ref`** — strategy name; opening/parked orders may use
   `"{strategy}:{price}"`. Comparisons of `OrderIBKR` ignore the `:price` suffix.
 - **`CASH:<ccy>`** — a cash position's `stock` pseudo-symbol; its currency
-  column is the fund base (historically `"SGD"` for cash rows), not the cash
-  currency.
+  column is the account base currency (default `SGD`), not the currency the
+  cash is held in.
 - **`perm_id` / `order_id`** — IBKR permanent and session order ids; together
   they key an open order. `-1` marks an optimistic placeholder.
 - **epsilon** — funding arithmetic treats differences below `1e-9` as zero.

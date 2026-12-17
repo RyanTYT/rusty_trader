@@ -15,8 +15,9 @@ balance. Two consequences:
 - Every fill updates the instrument position and its cash leg in the **same
   transaction**, so the two cannot diverge.
 
-The cash row's own `currency` column is the account base (SGD), a quirk that
-predates multi-currency support and is preserved for compatibility.
+The cash row's own `currency` column is the account base (`BASE_CURRENCY`,
+default SGD), a quirk that predates multi-currency support and is preserved for
+compatibility.
 
 ## Building a plan
 
@@ -69,19 +70,20 @@ the suffix, which lets a parked order be recognised once IBKR acknowledges it.
 
 `__unallocated__` is the funding hub. Its `CASH:` rows can be negative when a
 previous pass converted more than it held. `flush_hub_debit` clears that debit
-from the hub's own positive balances before allocating: non-SGD debts first,
-largest debt from the largest positive balance, one market order at a time, with
-the row re-read after each fill. A source is never drained below zero, so the
-operation is leverage-neutral.
+from the hub's own positive balances before allocating: non-base-currency debts
+first, largest debt from the largest positive balance, one market order at a
+time, with the row re-read after each fill. A source is never drained below
+zero, so the operation is leverage-neutral.
 
 IBKR charges every FX commission in the base currency, so each conversion adds
-an SGD cost that the cash rows do not see during the run. The pass accumulates
-`fee = 0.20 bp of trade value, USD 2.00 minimum` (converted with the USD/SGD
-rate) for the orders it submits, and once the non-SGD debts are cleared it
-settles the SGD side with a single top-up order sized to cover its own
-commission:
+a cost in the base currency that the cash rows do not see during the run. The
+pass accumulates `fee = 0.20 bp of trade value, USD 2.00 minimum` (converted
+with the USD/base rate) for the orders it submits, and once the
+non-base-currency debts are cleared it settles the base-currency side with a
+single top-up order sized to cover its own commission:
 
-- below roughly SGD 135k the USD 2.00 minimum binds: `q = deficit + 2 USD in SGD`;
+- below roughly USD 100k notional the USD 2.00 minimum binds:
+  `q = deficit + 2 USD in the base currency`;
 - above it the bps term binds: `q = deficit / (1 − 0.00002)`.
 
 With nothing to allocate (no funded strategy outside `unknown` and the hub), a
@@ -111,7 +113,8 @@ run**, not process-global:
   sleeve warm-up, with capital derived from the sleeves'
   `get_strategy_sgd_value` and residual `0`; each sleeve's share is
   `capital / N`.
-- Month-end reallocation moves each sleeve's `CASH:SGD` toward its equal share.
+- Month-end reallocation moves each sleeve's base-currency cash row
+  (`CASH:<base>`) toward its equal share.
 
 The interior mutability assumes the run's single-thread execution contract; the
 `unsafe impl Sync` in `fund_gate.rs` documents why that is sound.
@@ -122,6 +125,8 @@ The interior mutability assumes the run's single-thread execution contract; the
   funding ladder are easy to break and are covered by scenario cases for exactly
   that reason.
 - Only one FX hop; a chain of three currencies is not funded automatically.
-- SGD is hard-coded as the base in several places.
+- Identifier names keep the `sgd` suffix (`abs_delta_sgd`,
+  `get_strategy_sgd_value`, `sgd_topup_qty`) although the base itself is
+  `BASE_CURRENCY` (default SGD).
 - Sells require full cash coverage, which is conservative and occasionally
   leaves profitable rotations parked.

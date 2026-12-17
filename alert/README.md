@@ -65,16 +65,18 @@ Alertmanager must point its receiver at `http://alert:8080/alert?token=...`
 - `/account` — broker header (account, net liquidation, total cash, and the
   base-currency **balance**, e.g. `SGD cash -5.00`; a `*` marks one backed out
   of the totals because the broker sent no balance row), a cash table per
-  currency (broker vs book vs Δ, plus Δ valued in SGD and Σ|Δ|; the caption
+  currency (broker vs book vs Δ, plus Δ valued in the account base currency and
+  Σ|Δ|; the base comes from the server's `BASE_CURRENCY`, default SGD; the caption
   carries when the book was last written — the sync is boot-only), then a
   **reconciliation** table
   merged row by row on symbol + currency: broker qty, book qty, IBKR's raw
-  `avg_cost`, our SGD valuation and `Δ`, marked `✓ ok`, `⚠ mismatch`,
+  `avg_cost`, our base-currency valuation and `Δ`, marked `✓ ok`, `⚠ mismatch`,
   `＋ broker-only`, `− book-only`; the caption carries the counts and Σ|Δ| in
-  SGD. The list shows top 5 by SGD with "Show all" / "Top 5" buttons that edit
-  the same message in place; the toggle is also armed whenever strategy
-  holdings would be omitted by the message length limit, and expands to show
-  all of them. Below it SGD equity per strategy (largest first, `?` when a
+  the base currency. The list shows top 5 by value with "Show all" / "Top 5"
+  buttons that edit the same message in place; the toggle is also armed whenever
+  strategy holdings would be omitted by the message length limit, and expands
+  to show all of them. Below it base-currency equity per strategy (largest
+  first, `?` when a
   valuation failed) and total vs hub. When IBKR does not answer the broker
   block is replaced by the error and the cash/equity halves still render. Needs
   `TRADING_API_URL` (default `http://trading-bot:8000`).

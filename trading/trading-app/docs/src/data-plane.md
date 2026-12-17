@@ -65,7 +65,7 @@ for the slow consumer; proper backpressure accounting there is a known gap.
 
 Consumers do not read the ring directly for prices. The consolidator sits in
 front of it and memoises: 15 minutes for a current price, 60 seconds for a
-strategy's SGD value, and a 5-day / 100-entry contract-details cache. It also
+strategy's base-currency value (`sgd`), and a 5-day / 100-entry contract-details cache. It also
 owns the session calendar: equities 09:30–16:30 New York on a 5-minute grid,
 options 09:00–16:00, FX Sunday 17:00 to Friday 17:00, with New York holidays and
 Good Friday excluded. That calendar is what decides whether "the last bar" is
