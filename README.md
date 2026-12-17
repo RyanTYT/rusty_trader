@@ -18,6 +18,7 @@ The alerting system is mainly for monitoring the health of the docker containers
 - [Backtesting](#backtesting)
 - [Tests](#tests)
 - [Design notes & limits](#design-notes--limits)
+- [NautilusTrader comparison](#nautilustrader-comparison)
 - [Where to read next](#where-to-read-next)
 - [Journal](#journal)
 
@@ -460,6 +461,22 @@ cargo test --test backtester --features backtest
 - **Strategies are private.** The repo carries the framework, the `manual`/`unknown`/`noise` examples, the public gates, and one unreferenced `src/strategy/threshold_rebalancing.rs` (not declared in `mod.rs`); the strategies I actually run aren't included.
 - **Paper scale.** The paper account id is set with `IBKR_ACCOUNT` (the account base currency defaults to SGD and is set with `BASE_CURRENCY`), constants are tuned in practice, and public holidays are not modelled in the trading schedule.
 - **Stringly `order_ref`.** Parked openings carry `"{strategy}:{price}"`, parsed at runtime; submitted orders carry the bare `"{strategy}"` as `order_ref`.
+
+## NautilusTrader comparison
+
+NautilusTrader wins on a few key aspects related to breadth, including data retrieval, and exchanges they support (mainly for crypto).
+
+| feature | NautilusTrader | This repo |
+| :--- | :---: | :---: |
+| IBKR-native order flows | ❌ generic order domain | ✅ funding gate, parked orders, FX aggregation, OCA parent-child |
+| Risk engine | ⚠️ generic pre-trade checks (submit rate, notional caps) | ✅ IBKR-specific (PendingDbQuery arm): funding gate, odd-lot avoidance, commission-aware flatten |
+| Restart reconciliation | ⚠️ generic report generators, synthetic fills, fail-closed | ✅ boot replay over IBKR's own data, FX settlement split, nightly-restart ready |
+| Backtest fidelity | ❌ simulated venue, generic maker/taker fees | ✅ same live strategy code, IBKR commissions, FX legs, slippage, brackets |
+| Cash allocation | ❌ per-currency balances | ✅ allocator converts to `BASE_CURRENCY` via live FX, funds strategies |
+| Order lifecycle depth | ⚠️ normalized domain model | ✅ direct IBKR paths: parking, sibling deletion, commission-aware flatten (Direct ibapi Order Types) |
+| Strategy execution | ⚠️ all strategies on one node loop | ✅ one OS thread per strategy, CPU-pinned |
+| Monitoring & ops | ❌ queue metrics only, no alerting (Pro sells it) | ✅ Prometheus hotpath metrics, Telegram bot, autoheal, cpusets |
+| Breadth | ✅ many venues (mainly crypto), Python, community | ❌ IBKR only, single maintainer |
 
 ## Where to read next
 
