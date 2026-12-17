@@ -13,9 +13,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-S = "/Users/ryantan/Downloads/Personal Projects/auto ibkr/py_book/APP/scripts/data_puller"
-BASE = ("/Users/ryantan/Downloads/Personal Projects/auto ibkr/py_book/APP/"
-        "data/backtest-results/stats/raw_bars.parquet")
+S = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE = os.path.join(os.path.dirname(os.path.dirname(S)), "data/backtest-results/stats/raw_bars.parquet")
 sys.path.insert(0, S)          # pull_bars imports ib_throttle lazily
 spec = importlib.util.spec_from_file_location("PB", f"{S}/pull_bars.py")
 P = importlib.util.module_from_spec(spec)

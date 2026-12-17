@@ -42,8 +42,8 @@ enforces what makes the numbers legitimate in the first place.
 
 5. **Deployment-matched comparison (user rule, 30 Oct 2026).** Never quote a
    low-deployment book side-by-side with a max-leverage book of the same
-   strategy family (e.g. py MEW u173 m0.8, u_eod 0.58, next to connw u173mkt
-   drift whose u_eod rides ~1.8). Quote MEW at the m that maximises leverage
+   strategy family (e.g. a low-deployment Python book next to a
+   max-leverage Rust book). Quote MEW at the m that maximises leverage
    (matches the target book's deployment) or state plainly that the two books
    differ in deployment and cannot be compared.
 

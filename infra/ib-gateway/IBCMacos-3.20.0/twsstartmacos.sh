@@ -19,13 +19,13 @@
 
 
 TWS_MAJOR_VRSN=10.30
-IBC_INI=/Users/ryantan/Downloads/Personal\ Projects/auto\ ibkr/py_book/IBCMacos-3.20.0/config.ini 
+IBC_INI="$(cd "$(dirname "$0")" && pwd)/config.ini"
 TRADING_MODE=paper
 TWOFA_TIMEOUT_ACTION=restart
-IBC_PATH=/Users/ryantan/Downloads/Personal\ Projects/auto\ ibkr/py_book/IBCMacos-3.20.0
+IBC_PATH="$(cd "$(dirname "$0")" && pwd)"
 TWS_PATH=/Applications
 TWS_SETTINGS_PATH=
-LOG_PATH=/Users/ryantan/Downloads/Personal\ Projects/auto\ ibkr/py_book/IBCMacos-3.20.0/logs
+LOG_PATH="$(cd "$(dirname "$0")" && pwd)/logs"
 TWSUSERID=
 TWSPASSWORD=
 JAVA_PATH=

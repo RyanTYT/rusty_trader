@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 # pull_bars.py lives at the data_puller root (NOT experiments/ — that is the
 # archive of the retired per-tf pullers).
-S = "/Users/ryantan/Downloads/Personal Projects/auto ibkr/py_book/APP/scripts/data_puller"
+S = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("PB", f"{S}/pull_bars.py")
 M = importlib.util.module_from_spec(spec); spec.loader.exec_module(M)
 

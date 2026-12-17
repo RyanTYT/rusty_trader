@@ -11,8 +11,7 @@ import pyarrow.parquet as pq
 # archive of the retired per-tf pullers). sys.path must carry the root too:
 # pull_bars imports ib_throttle (its pacing twin) lazily inside the run paths,
 # and direct script execution gets sys.path[0] for free — specloading does not.
-S = ("/Users/ryantan/Downloads/Personal Projects/auto ibkr/py_book/APP/"
-     "scripts/data_puller")
+S = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, S)
 spec = importlib.util.spec_from_file_location("PB", f"{S}/pull_bars.py")
 M = importlib.util.module_from_spec(spec); spec.loader.exec_module(M)

@@ -60,8 +60,7 @@ guess.
 ## The vbo umbrella (the one structural exception)
 
 `study/vbo/` holds the `vbo_*` variant dirs with no class layer; variants
-are per-era strategy homes (e.g. former `vbo_xgb` → `xgb_entry_filter`,
-former `vbo_intx` → `interaction_grids`, the tc1 home). Each variant
+are per-era strategy homes. Each variant
 follows the same leaf conventions above.
 
 ## When adding a NEW program

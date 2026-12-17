@@ -1,5 +1,5 @@
 [env]
 TRADING_BOT_URL = "localhost:8000"
-DATABASE_URL = "postgresql://ryantan:admin@localhost:5432/rust_trading_system"
-BEARER_TOKEN = "12345"
-SERVER_HOST="127.0.0.1"
+DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/trading_system"
+BEARER_TOKEN = "change-me"
+SERVER_HOST = "127.0.0.1"

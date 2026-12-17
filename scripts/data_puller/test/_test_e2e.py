@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pyarrow.parquet as pq
 
-S = "/Users/ryantan/Downloads/Personal Projects/auto ibkr/py_book/APP/scripts/data_puller"
+S = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, S)          # pull_bars imports ib_throttle lazily
 spec = importlib.util.spec_from_file_location("PB", f"{S}/pull_bars.py")
 P = importlib.util.module_from_spec(spec)
