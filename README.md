@@ -1,8 +1,57 @@
 # rusty_trader
 
-A personal live-trading stack for Interactive Brokers (IBKR). A Rust trading bot ingests real-time bars, runs strategies, places and reconciles orders against the broker, and self-heals through IBKR's nightly restarts; around it sit a Rust REST API, a Python LLM research pipeline, a news scraper, and a Python research/backtest lab.
+A personal live-trading stack for Interactive Brokers (IBKR). A Rust trading bot ingests real-time bars, runs strategies, places and reconciles orders against the broker, and self-heals through IBKR's nightly restarts; around it sit a Rust Alert System (via Prometheus/Grafana & another Rust Axum Server) via Telegram Bot, a full-featured Backtester (directly with the code for live strategies), with a Python mirror with stratlab/ directory to allow for quick prototyping of strategies with LLMs, and optionally a Python LLM Knowledge Base (that suggests positions based on a personal news knowledge base).
+
+The alerting system is mainly for monitoring the health of the docker containers, though I have plans to extend it to monitor and send alerts for drawdowns, and other similar strategy-specific key info to attach onto.
 
 > **Scope:** run against a paper-trading account at personal scale. This is not production financial infrastructure and makes no claims about fitness for live capital.
+
+> Some notes: most of the rust in the trading-bot IS handwritten. I only used AI to accelerate some code refactoring when refactoring to use traits/interfaces for organisation, and the sync -> async client migration. Especially with the updated design with traits, code coverage should be quite good (around 70% for all the key modules) and I have the bot running on my own personal server. If you run this and face any issues, please let me know under issues
+
+## Quickstart (dev)
+
+Prerequisites: Docker with Compose v2, and an IBKR paper account. No local Rust toolchain is needed — images build inside Docker.
+
+```sh
+# 1. Clone
+git clone https://github.com/RyanTYT/rusty_trader.git
+cd rusty_trader
+
+# 2. Configuration
+cp .env.example .env
+#   - DB_USER / DB_PW / DB_DB           database credentials (defaults: trading / change-me / trading_system)
+#   - IBC_CONFIG_PATH                   path to your IBC config.ini (default: infra/ib-gateway/IBCMacos-3.20.0/config.ini)
+#   - TG_BOT_TOKEN / TG_CHAT_ID         Telegram alert bot (optional; monitoring stack only)
+#   - ALERT_TOKEN                       shared secret between Alertmanager and the alert bot
+#   - DB_CPUSET / TRADING_CPUSET / MONITORING_CPUSET
+#                                       cpu sets per stack; defaults (0 / 1-3 / 0) fit a 4-vCPU daemon,
+#                                       on 6 vCPUs use TRADING_CPUSET=1-4 and MONITORING_CPUSET=5
+
+# IB Gateway credentials: put your IBKR paper username and password into the IBC
+# config.ini selected by IBC_CONFIG_PATH (the gateway container forces --mode=paper).
+# The tracked infra/ib-gateway/IBCMacos-3.20.0/config.ini is a template — copy it
+# outside git and point IBC_CONFIG_PATH at the copy if you do not want it in git status.
+
+# 3. External network shared by every stack
+docker network create autotrader
+
+# 4. Build dev images (runtime files never build; the *.build.yml overlays add build:)
+docker compose --env-file .env -f compose/trading.yml -f compose/trading.build.yml build
+docker compose --env-file .env -f compose/platform.yml -f compose/platform.build.yml build        # optional - for the LLM research pipeline that suggests positions with rusty_trader_front
+docker compose --env-file .env -f compose/monitoring.yml -f compose/monitoring.build.yml build alert  # optional (Recommended - for tracking the health status of the docker containers via telegram)
+
+# 5. Start
+docker compose --env-file .env -f compose/trading.yml up -d      # db (TimescaleDB) + IB Gateway + trading-bot
+docker compose --env-file .env -f compose/platform.yml up -d     # optional: backend, llm_service, scraper
+docker compose --env-file .env -f compose/monitoring.yml up -d   # optional: prometheus, alertmanager, alert, grafana, autoheal
+
+# Optional hotpath TUI (console profile)
+docker compose --env-file .env -f compose/trading.yml --profile console up -d
+```
+
+Ports on the host: `8000` trading-bot, `3000` backend, `8001` llm_service, `4002` IB Gateway (API), `5432` TimescaleDB, `3001` Grafana, `9093` Alertmanager; `5433` is the `test-db` (`docker compose --env-file .env -f compose/tests.yml up -d test-db`). Migrations run automatically when the bot starts (`sqlx::migrate!`), so the first boot creates the schema.
+
+`compose/README.md` covers dev builds vs prebuilt images, release tags, deployment, and rollback.
 
 ## Documentation
 
@@ -53,26 +102,269 @@ The defining constraint in `trading-app` is that **`ibapi` is compiled with its 
 
 Inside the bot, one producer thread for all subscriptions pushes 5-second bars into one lock-free SPMC ring per `DataSubscription`; DB and strategy consumers aggregate them independently; the strategy returns a `BarUpdateOutcome`, and the order engine owns placement, FX funding, and reconciliation.
 
-## Quickstart (dev)
+## Adding your own strategy
 
-Prerequisites: Docker Compose v2, a Rust toolchain (edition 2024), and an IBKR paper account.
+A strategy is one file under `trading/trading-app/src/strategy/` implementing the
+[`StrategyExecutor`](trading/trading-app/src/strategy/strategy.rs) trait — that
+trait is the whole contract. The lifecycle is:
 
-```sh
-# 1. Configuration
-cp .env.example .env            # set DB_USER / DB_PW / DB_DB and any API keys
-# IB Gateway credentials: edit infra/ib-gateway/IBCMacos-3.20.0/config.ini locally; never commit it
+1. **`init`** — resolve the contracts you trade via the provided
+   `&dyn StrategyClient` and return a [`StrategyParameters`](trading/trading-app/src/strategy/mod.rs)
+   (your instance plus the realtime subscriptions you need). Startup only:
+   a strategy that needs a contract resolved mid-bar holds its own handle instead.
+2. **`warm_up_data`** — runs once before live trading / replay; load the history
+   you need and return the timestamp you are warm through. In the backtester
+   the replay cursor is passed in; the backtester also preloads
+   `warmup_bars_required()` extra bars so your warm-up never eats into the
+   tested window.
+3. **`on_bar_update`** — called for every completed 5-second bar. It must be
+   synchronous and I/O-free: read your in-memory state, decide, and return a
+   `BarUpdateOutcome` (see the three variants in the example).
+4. **`on_fill`** — optional, only invoked when `StrategyDetails::hooks_execution`
+   is set, and only after the fill's database transaction has committed.
 
-# 2. Start the trading stack (db, IB Gateway, trading-bot, hotpath-console)
-scripts/up.sh trading
+The smallest live example is
+[`manual.rs`](trading/trading-app/src/strategy/manual.rs); the file below is a
+complete (if simplified) strategy in the same shape, with every field
+commented:
 
-# 3. Optionally bring up the API + research services, or everything
-scripts/up.sh platform
-scripts/up.sh all               # trading + platform + monitoring
+```rust
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use ibapi::{
+    orders::{Action, ExecutionData, ExecutionSide},
+    orders::order_builder::market_order,
+    prelude::{Contract, RealtimeWhatToShow, Symbol},
+};
+use sqlx::PgPool;
+
+use crate::database::models::AssetType;
+use crate::database::models_crud::historical_data::historical_data::HistoricalDataFullKeys;
+use crate::execution::order_engine::OrderIBKR;
+use crate::market_data::feed::DataSubscription;
+use crate::strategy::strategy::{
+    BarUpdateOutcome, StrategyBroker, StrategyClient, StrategyDetails, StrategyEnum,
+    StrategyExecutor, StrategyFund,
+};
+use crate::strategy::StrategyParameters;
+
+/// How many recent trading days of history warm-up guarantees.
+const WARMUP_DAYS: u32 = 20;
+/// 5-second bars in one regular trading day (6.5 h RTH session).
+const BARS_PER_DAY: u32 = 6 * 60 * 12 + 30 * 12; // 4 680
+
+/// Exits its position the first time a completed bar closes through the
+/// configured stop. Deliberately minimal: one contract, one order per
+/// decision, no scheduling.
+pub struct StopGuard {
+    /// The one contract this instance trades; resolved in `init`.
+    contract: Contract,
+    /// Stop distance as a fraction below the entry price (0.02 = 2 %).
+    stop_fraction: f64,
+    /// Size to flatten, set at construction.
+    quantity: f64,
+    // ── runtime state (kept in memory; the DB is owned by the engine) ──
+    /// Filled average price of the position this strategy manages.
+    entry_price: Option<f64>,
+    /// Whether the strategy currently holds a position worth guarding.
+    position_open: bool,
+}
+
+impl StopGuard {
+    pub fn new(symbol: &str, stop_fraction: f64, quantity: f64) -> Self {
+        Self {
+            contract: Contract {
+                symbol: Symbol::new(symbol),
+                security_type: Some(ibapi::prelude::SecurityType::Stock),
+                exchange: "SMART".into(),
+                currency: ibapi::prelude::Currency("USD".to_string()),
+                ..Default::default()
+            },
+            stop_fraction,
+            quantity,
+            entry_price: None,
+            position_open: false,
+        }
+    }
+}
+
+#[cfg_attr(feature = "backtest", async_trait::async_trait(?Send))]
+#[cfg_attr(not(feature = "backtest"), async_trait::async_trait)]
+impl StrategyExecutor for StopGuard {
+    /// Unique and stable: this string is the `trading.strategy` DB key, the
+    /// metric-label prefix, and part of the OS thread name.
+    fn get_name(&self) -> String {
+        "stop_guard".to_string()
+    }
+
+    /// How much of the shared cash pool this strategy gets.
+    fn fund_strategy(&mut self) -> StrategyFund {
+        StrategyFund {
+            // Tie-break among equal weights; lower runs first.
+            priority: 2,
+            // `false` = a fixed sleeve: keeps its book between rounds and is
+            // never drained by reallocation. `true` = participates in the
+            // sweep that evens out over-subscribed priority levels.
+            to_reallocate: false,
+            // Absolute share of the whole fund in [0, 1]; over-subscription
+            // inside a priority level is rescaled automatically.
+            weight: 0.10,
+            // Floor below which the sleeve gets 0 instead of its weight;
+            // `<= 0` can never knock the strategy out.
+            min_capital: 10_000.0,
+            // Currencies accepted as funding; empty accepts anything.
+            cash_prefs: vec!["USD".to_string()],
+        }
+    }
+
+    /// Metadata the engine reads to route fills and FX.
+    fn get_strategy_details(&self) -> StrategyDetails {
+        StrategyDetails::new(
+            // Allocation priority; lower runs first (private field, set here).
+            2,
+            // Unique name; the DB key and metric prefix.
+            self.get_name(),
+            // `is_fx_strategy` — true only for strategies whose *targets* are
+            // `CASH:` rows; a stock strategy funding in USD stays `false`.
+            false,
+            // `hooks_execution` — gate for `on_fill`; `true` here because the
+            // ledger below needs fills.
+            true,
+        )
+    }
+
+    /// Startup: resolve the contract against IBKR, then hand back this
+    /// instance plus the subscriptions it needs.
+    async fn init(self, client: &dyn StrategyClient) -> StrategyParameters {
+        let resolved = client
+            .get_contract_details(&self.contract)
+            .await
+            .map(|details| details.contract)
+            .expect("stop guard contract must resolve at startup");
+        let mut me = self;
+        me.contract = resolved;
+        StrategyParameters {
+            // The app never needs to know which contracts a strategy wants.
+            strategy: StrategyEnum::StopGuard(me),
+            // One ring + consumer thread is minted per subscription; keep
+            // this list to what the bar logic actually reads.
+            subscribed_contracts: vec![DataSubscription::new(
+                me.contract.clone(),
+                RealtimeWhatToShow::Trades,
+            )],
+        }
+    }
+
+    /// Runs once before trading / replay. Loads `WARMUP_DAYS` of history
+    /// into the consolidator so indicator buffers start filled.
+    async fn warm_up_data<M: StrategyBroker>(
+        &mut self,
+        consolidator: &Arc<M>,
+        _pool: &PgPool,
+        // Backtest lane only: the replay cursor at warm-up time.
+        #[cfg(feature = "backtest")] bar_time: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, String> {
+        consolidator
+            .update_at_least_n_days_data(&self.contract, WARMUP_DAYS, true)
+            .await?;
+        // Report the moment the strategy is warm through: the replay cursor
+        // in a backtest, "now" live.
+        #[cfg(feature = "backtest")]
+        return Ok(bar_time);
+        #[cfg(not(feature = "backtest"))]
+        return Ok(Utc::now());
+    }
+
+    /// The backtester preloads exactly this many extra 5-second bars before
+    /// the replay window so the warm-up above does not consume tested bars.
+    fn warmup_bars_required(&self) -> usize {
+        (WARMUP_DAYS * BARS_PER_DAY) as usize
+    }
+
+    /// One completed bar for one subscribed contract. Synchronous, no I/O.
+    ///
+    /// The three outcomes, in plain terms:
+    ///
+    /// - `EmitOrders` — you already know what to do (all inputs are in
+    ///   memory). The engine submits these orders and persists them.
+    /// - `PendingDbQuery(vec![...])` — you need the book. Hand back the
+    ///   asset types to compare and the engine computes
+    ///   `target − current` for *your* strategy name and places the
+    ///   difference. Use this whenever a decision depends on current
+    ///   positions or cash — `on_bar_update` must not touch the DB.
+    /// - `NoAction` — nothing to do for this bar; the engine moves on.
+    fn on_bar_update<M: StrategyBroker>(
+        &mut self,
+        _contract: &Contract,
+        bar: &HistoricalDataFullKeys,
+        _consolidator: &Arc<M>,
+        _pool: &PgPool,
+    ) -> Result<BarUpdateOutcome, String> {
+        // Nothing held, nothing to guard.
+        if !self.position_open {
+            return Ok(BarUpdateOutcome::NoAction);
+        }
+        // Stop level from the recorded entry price.
+        let entry = self.entry_price.expect("open position implies an entry");
+        let stop = entry * (1.0 - self.stop_fraction);
+        // A completed close through the stop exits in full, as a single
+        // market order tagged with this strategy's name.
+        if bar.data.close < stop {
+            let mut order = market_order(Action::Sell, self.quantity);
+            order.order_ref = self.get_name();
+            return Ok(BarUpdateOutcome::EmitOrders {
+                place_orders: vec![OrderIBKR::new(self.contract.clone(), order, -1)],
+                cancel_orders: vec![],
+            });
+        }
+        Ok(BarUpdateOutcome::NoAction)
+    }
+
+    /// Optional fill hook (gated by `hooks_execution`), run only after the
+    /// fill's DB transaction has committed. Must stay idempotent: duplicate
+    /// executions are filtered upstream, but a replayed fill must not
+    /// double-count.
+    fn on_fill(&mut self, execution_data: ExecutionData) -> Result<(), String> {
+        match execution_data.execution.side {
+            ExecutionSide::Bought => {
+                // Cost basis of the position we now guard.
+                self.entry_price = Some(execution_data.execution.average_price);
+                self.position_open = true;
+            }
+            ExecutionSide::Sold => {
+                // Our only sale is the stop exit; reset the ledger.
+                self.entry_price = None;
+                self.position_open = false;
+            }
+        }
+        Ok(())
+    }
+}
 ```
 
-Ports on the host: `8000` trading-bot, `3000` backend, `8001` llm_service, `4002` IB Gateway (API), `5432` TimescaleDB. Migrations run automatically when the bot starts (`sqlx::migrate!`), so the first boot creates the schema.
+The runtime state is deliberately in-memory: a restarted process re-arms flat,
+because `on_fill` only fires for fills seen while running. A production strategy
+that must survive restarts rehydrates in `warm_up_data` from the DB instead.
 
-`compose/README.md` covers dev builds vs prebuilt images, release tags, deployment, and rollback; `scripts/up.sh tests` starts the `test-db` on port `5433`.
+Registering it is three edits in
+[`src/strategy/strategy.rs`](trading/trading-app/src/strategy/strategy.rs):
+
+```rust
+// 1. the roster tag
+pub enum StrategyTag { Manual, Unknown, StopGuard }
+
+// 2. the dispatch arm inside StrategyTag::init
+StrategyTag::StopGuard => {
+    StopGuard::new("SPY", 0.02, 100.0).init(client).await
+}
+
+// 3. the type list of the internal enum (bottom of the file)
+strategy_enum! { Manual(Manual), Unknown(Unknown), StopGuard(StopGuard) }
+```
+
+…plus the name in `LIVE_ROSTER` (same file): that list is the order
+strategies are constructed and minted, so keep it stable once deployed.
 
 ## Tests
 
