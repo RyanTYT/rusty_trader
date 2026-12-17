@@ -80,7 +80,7 @@ pub struct IbkrState {
     pub pool: PgPool,
     /// Master connection; `/account` opens broker subscriptions through it.
     pub client: Arc<Client>,
-    /// IBKR account id for those subscriptions (`DU0000000` today).
+    /// IBKR account id for those subscriptions (set with `IBKR_ACCOUNT`).
     pub account: String,
 }
 
@@ -271,7 +271,7 @@ async fn connect_to_client_with_retry(
 /// subscription was not registered, or a consumer slot is exhausted.
 pub async fn init_app(
     api_port_addr: &str,
-    account: &'static str,
+    account: &str,
     pool: PgPool,
     // ibc_log_file: &'static str,
     // strat_params: Vec<StrategyParameters>,
