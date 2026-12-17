@@ -456,7 +456,7 @@ cargo test --test backtester --features backtest
 
 - **Async `ibapi`, `current_thread` runtimes, synchronous strategies.** `ibapi` is compiled with its `async` feature (`=6.1.0`, default features off). Each event-waiting loop (main, the `grp_prod` producer, the `order_update_stream` controller, the HTTP server) owns a dedicated `std::thread` with its own `current_thread` Tokio runtime; the grouped DB consumer and each strategy run synchronous loops on their own OS threads, bridging into tokio with `Handle::block_on` / `Handle::spawn`. A wedged call on a dedicated thread cannot be cancelled and keeps that thread alive until the socket returns.
 - **Strategies are private.** The repo carries the framework, the `manual`/`unknown`/`noise` examples, the public gates, and one unreferenced `src/strategy/threshold_rebalancing.rs` (not declared in `mod.rs`); the strategies I actually run aren't included.
-- **Paper scale.** The paper account id is hard-coded (the account base currency defaults to SGD and is set with `BASE_CURRENCY`), constants are tuned in practice, and public holidays are not modelled in the trading schedule.
+- **Paper scale.** The paper account id is set with `IBKR_ACCOUNT` (the account base currency defaults to SGD and is set with `BASE_CURRENCY`), constants are tuned in practice, and public holidays are not modelled in the trading schedule.
 - **Stringly `order_ref`.** Parked openings carry `"{strategy}:{price}"`, parsed at runtime; submitted orders carry the bare `"{strategy}"` as `order_ref`.
 
 ## Where to read next
