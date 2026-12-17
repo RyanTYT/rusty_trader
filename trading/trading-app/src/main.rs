@@ -122,21 +122,24 @@ fn main() {
 /// Environment:
 ///
 /// - `DATABASE_URL` — required Postgres URL;
+/// - `IBKR_ACCOUNT` — required IBKR account id;
 /// - `TRADING_TYPE` — `live` selects the gateway port `4001`, anything else
 ///   uses `4002` (paper);
 /// - `SERVER_URL` — bind address, default `0.0.0.0:8000`.
 ///
-/// The IBKR account (`DU0000000`) and the `unknown` default strategy are
-/// hard-coded here; the supervisor reconnects with a fresh `init_app` on every
-/// restart.
+/// The `unknown` default strategy is hard-coded here; the supervisor
+/// reconnects with a fresh `init_app` on every restart.
 ///
 /// # Panics
 ///
-/// When `DATABASE_URL` / `TRADING_TYPE` are missing or the pool cannot connect.
+/// When `DATABASE_URL` / `IBKR_ACCOUNT` / `TRADING_TYPE` are missing or the
+/// pool cannot connect.
 async fn tokio_main() {
     // ================== INITIALISATION ======================
     let database_url = std::env::var("DATABASE_URL")
         .expect("Expected DATABASE_URL environment variable to be set!");
+    let ibkr_account = std::env::var("IBKR_ACCOUNT")
+        .expect("Expected IBKR_ACCOUNT environment variable to be set!");
     let trading_type = std::env::var("TRADING_TYPE")
         .expect("Expected TRADING_TYPE environment variable to be set!");
     crate::contract::init_base_currency()
@@ -210,11 +213,12 @@ async fn tokio_main() {
         move || {
             let gateway_url_clone = gateway_url.clone();
             let cloned_pool_clone = cloned_pool.clone();
+            let ibkr_account_clone = ibkr_account.clone();
 
             async move {
                 init_app(
                     &gateway_url_clone,
-                    "DU0000000",
+                    &ibkr_account_clone,
                     cloned_pool_clone,
                     "unknown".to_string(),
                 )
@@ -224,7 +228,7 @@ async fn tokio_main() {
         // move || {
         //     init_app(
         //         &gateway_url,
-        //         "DU0000000",
+        //         &ibkr_account_clone,
         //         cloned_pool.clone(),
         //         "noise".to_string(),
         //     )
