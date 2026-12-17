@@ -33,6 +33,8 @@ cd rusty_trader
 # 2. Configuration
 cp .env.example .env
 #   - DB_USER / DB_PW / DB_DB           database credentials (defaults: trading / change-me / trading_system)
+#   - BASE_CURRENCY                     account base currency, 3-letter ISO code (default: SGD)
+#   - IBKR_ACCOUNT                      your IBKR account id (required; e.g. the paper account id shown in TWS)
 #   - IBC_CONFIG_PATH                   path to your IBC config.ini (default: infra/ib-gateway/IBCMacos-3.20.0/config.ini)
 #   - TG_BOT_TOKEN / TG_CHAT_ID         Telegram alert bot (optional; monitoring stack only)
 #   - ALERT_TOKEN                       shared secret between Alertmanager and the alert bot
