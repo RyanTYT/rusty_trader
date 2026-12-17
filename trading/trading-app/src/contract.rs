@@ -45,6 +45,16 @@ pub const DEFAULT_BASE_CURRENCY: &str = "SGD";
 
 static BASE_CURRENCY: OnceLock<String> = OnceLock::new();
 
+fn parse_base_currency(raw: &str) -> Result<String, String> {
+    let code = raw.trim().to_ascii_uppercase();
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(format!(
+            "BASE_CURRENCY={raw:?} is not a 3-letter ISO currency code"
+        ));
+    }
+    Ok(code)
+}
+
 /// Reads and validates the `BASE_CURRENCY` environment variable.
 ///
 /// Call once at startup. Unset defaults to [`DEFAULT_BASE_CURRENCY`]; a value
@@ -57,12 +67,7 @@ static BASE_CURRENCY: OnceLock<String> = OnceLock::new();
 /// code, or was already initialised to a different currency.
 pub fn init_base_currency() -> Result<(), String> {
     let raw = std::env::var("BASE_CURRENCY").unwrap_or_else(|_| DEFAULT_BASE_CURRENCY.to_string());
-    let code = raw.trim().to_ascii_uppercase();
-    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return Err(format!(
-            "BASE_CURRENCY={raw:?} is not a 3-letter ISO currency code"
-        ));
-    }
+    let code = parse_base_currency(&raw)?;
     match BASE_CURRENCY.get() {
         Some(existing) if *existing != code => Err(format!(
             "BASE_CURRENCY already initialised as {existing}"
@@ -544,5 +549,57 @@ pub(crate) fn get_contract_from(pos_diff: &LocalContractTypes) -> Contract {
                 contract
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_base_currency_normalises_and_validates() {
+        assert_eq!(parse_base_currency("  eur ").as_deref(), Ok("EUR"));
+        assert_eq!(parse_base_currency("SGD").as_deref(), Ok("SGD"));
+        for bad in ["", "US", "USDD", "U1D", "U D", "€UR"] {
+            assert!(
+                parse_base_currency(bad).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+        let err = parse_base_currency("US").unwrap_err();
+        assert_eq!(err, "BASE_CURRENCY=\"US\" is not a 3-letter ISO currency code");
+    }
+
+    #[test]
+    fn default_fx_rates_are_rebased_to_base_currency() {
+        let base = base_currency();
+        assert_eq!(default_fx_rate(base), Some(1.0));
+
+        let base_sgd = fixed_sgd_rate(base).expect("base currency is in the fixed table");
+        for (ccy, sgd) in FIXED_SGD_RATES {
+            let expected = Some(*sgd / base_sgd);
+            let actual = default_fx_rate(ccy);
+            match (expected, actual) {
+                (Some(a), Some(b)) => assert!(
+                    (a - b).abs() < 1e-12,
+                    "{ccy}: expected {a}, got {b}"
+                ),
+                (None, None) => {}
+                _ => panic!("{ccy}: expected {expected:?}, got {actual:?}"),
+            }
+        }
+        assert_eq!(default_fx_rate("NOT_A_CURRENCY"), None);
+
+        let map = default_fx_map();
+        assert_eq!(map.len(), FIXED_SGD_RATES.len());
+        for (ccy, sgd) in FIXED_SGD_RATES {
+            let key = ((*ccy).to_string(), base.to_string());
+            let rate = map[&key];
+            assert!(
+                (rate - *sgd / base_sgd).abs() < 1e-12,
+                "{ccy}: map rate {rate} is not rebased"
+            );
+        }
+        assert_eq!(map[&(base.to_string(), base.to_string())], 1.0);
     }
 }

@@ -12,6 +12,7 @@ use ibapi::orders::{CommissionAndFeesReport, ExecutionData};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use trading_app::contract::base_currency;
 use trading_app::database::crud::CRUDTrait;
 use trading_app::database::db::DbDirect;
 use trading_app::database::models::{
@@ -404,7 +405,7 @@ async fn run_concurrent_pairs(stagger_arrival: bool) {
         .create(&CurrentStockPositionsFullKeys {
             stock: "CASH:USD".to_string(),
             primary_exchange: String::new(),
-            currency: "SGD".to_string(),
+            currency: base_currency().to_string(),
             strategy: STRATEGY.to_string(),
             quantity: 5000.0,
             avg_price: 0.0,
@@ -522,7 +523,7 @@ async fn run_concurrent_pairs(stagger_arrival: bool) {
                 "asset": "stock",
                 "stock": "CASH:USD",
                 "primary_exchange": "",
-                "currency": "SGD",
+                "currency": base_currency(),
                 "strategy": STRATEGY,
                 "quantity": 4000.0,
                 "avg_price": 0.0

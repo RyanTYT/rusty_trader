@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use trading_app::contract::base_currency;
 use trading_app::database::crud::CRUDTrait;
 use trading_app::database::models::{
     AssetType, CurrentStockPositionsPrimaryKeys, CurrentStockPositionsUpdateKeys, Status,
@@ -47,7 +48,7 @@ async fn seed_cash(pool: &sqlx::PgPool, strategy: &str, currency: &str, quantity
                 strategy,
                 stock: format!("CASH:{currency}"),
                 primary_exchange: String::new(),
-                currency: "SGD".to_string(),
+                currency: base_currency().to_string(),
             }),
             CurrentPositionsUpdateKeys::Stock(CurrentStockPositionsUpdateKeys {
                 quantity: Some(quantity),
@@ -94,7 +95,8 @@ async fn four_equal_weight_strategies_split_the_hub_evenly() {
             .await
             .expect("seed strategy row");
     }
-    seed_cash(&db.pool, UNALLOCATED, "SGD", 100_000.0).await;
+    let base = base_currency();
+    seed_cash(&db.pool, UNALLOCATED, base, 100_000.0).await;
 
     let handle = tokio::runtime::Handle::current();
     let client = Arc::new(FakeClient::new());
@@ -150,13 +152,13 @@ async fn four_equal_weight_strategies_split_the_hub_evenly() {
             (target - 25_000.0).abs() < 1.0,
             "{name} target was {target}, expected 25,000"
         );
-        let cash = cash_of(&db.pool, name, "SGD").await;
+        let cash = cash_of(&db.pool, name, base).await;
         assert!(
             (cash - 25_000.0).abs() < 1.0,
-            "{name} holds {cash} SGD, expected 25,000"
+            "{name} holds {cash} {base}, expected 25,000"
         );
     }
-    let hub = cash_of(&db.pool, UNALLOCATED, "SGD").await;
+    let hub = cash_of(&db.pool, UNALLOCATED, base).await;
     assert!(hub.abs() < 1.0, "hub should be drained, holds {hub}");
 }
 

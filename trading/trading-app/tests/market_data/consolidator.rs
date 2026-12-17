@@ -54,6 +54,7 @@ use chrono_tz::{America::New_York, Tz, UTC};
 use ibapi::contracts::{Contract, Currency, Exchange, OptionRight, SecurityType, Symbol};
 
 use trading_app::{
+    contract::base_currency,
     database::models::{
         AssetType, CurrentOptionPositionsFullKeys, CurrentStockPositionsFullKeys, OptionType,
     },
@@ -418,13 +419,13 @@ fn hash_contract_forex_identity_table() {
             true,
         ),
         (
-            "CASH:xxx matches the strategy-value USD/SGD FX contract",
+            "CASH:xxx matches the strategy-value FX contract quoted in the base currency",
             build_contract_from_stock(&"CASH:USD".to_string(), &String::new(), &String::new()),
             Contract {
                 symbol: Symbol::from("USD"),
                 security_type: Some(SecurityType::ForexPair),
                 exchange: Exchange::from("IDEALPRO"),
-                currency: Currency::from("SGD"),
+                currency: Currency::from(base_currency()),
                 ..Default::default()
             },
             true,
@@ -1016,7 +1017,7 @@ fn build_contract_from_stock_prefix_table() {
             },
         ),
         (
-            "CASH prefix is an FX pair quoted in SGD",
+            "CASH prefix is an FX pair quoted in the base currency",
             "CASH:USD",
             "",
             "",
@@ -1024,7 +1025,7 @@ fn build_contract_from_stock_prefix_table() {
                 security_type: SecurityType::ForexPair,
                 symbol: "USD",
                 exchange: "IDEALPRO",
-                currency: "SGD",
+                currency: base_currency(),
                 primary_exchange: "",
             },
         ),
@@ -1202,13 +1203,13 @@ fn get_contract_from_current_positions_table() {
     assert_eq!(fx_contract.exchange.as_str(), "IDEALPRO");
     assert_eq!(fx_contract.currency.as_str(), "USD");
 
-    // CASH position → USD/SGD forex contract, regardless of the model currency.
+    // CASH position → USD/base forex contract, regardless of the model currency.
     let cash_position = CurrentPositionsFullKeys::Stock(stock_full_keys("CASH:USD", "", "EUR"));
     let cash_contract = get_contract_from(&LocalContractTypes::CurrentPosFk(cash_position));
     assert_eq!(cash_contract.symbol.as_str(), "USD");
     assert_eq!(cash_contract.security_type, Some(SecurityType::ForexPair));
     assert_eq!(cash_contract.exchange.as_str(), "IDEALPRO");
-    assert_eq!(cash_contract.currency.as_str(), "SGD");
+    assert_eq!(cash_contract.currency.as_str(), base_currency());
 
     // Option position → OCC-style option contract.
     let call_position =

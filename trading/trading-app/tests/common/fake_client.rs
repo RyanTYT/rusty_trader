@@ -487,12 +487,13 @@ impl Stream for OrderUpdateStream {
 
 #[async_trait::async_trait]
 impl MarketDataFeed for FakeClient {
+    #[allow(refining_impl_trait)]
     async fn get_realtime_bars<S: ContractScheduler + Send + Sync + 'static>(
         &self,
         contract: Contract,
         _what_to_show: ibapi::market_data::realtime::WhatToShow,
         _schedule: Arc<S>,
-    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin {
+    ) -> impl Stream<Item = Result<Bar, Error>> + Send + Unpin + 'static {
         futures::stream::iter(
             self.state
                 .bars

@@ -11,6 +11,7 @@
 
 use chrono::{DateTime, Utc};
 use ibapi::contracts::{Contract, OptionRight, SecurityType};
+use trading_app::contract::base_currency;
 use trading_app::database::models::{
     OpenOptionOrdersFullKeys, OpenStockOrdersFullKeys, OptionType,
 };
@@ -104,7 +105,7 @@ fn get_contract_from_target_stock_table() {
             expected_currency: "USD",
         },
         Case {
-            label: "CASH: is an FX pair quoted in SGD",
+            label: "CASH: is an FX pair quoted in the base currency",
             stock: "CASH:USD",
             primary_exchange: "",
             currency: "EUR",
@@ -112,7 +113,7 @@ fn get_contract_from_target_stock_table() {
             expected_symbol: "USD",
             expected_exchange: "IDEALPRO",
             expected_primary: "",
-            expected_currency: "SGD",
+            expected_currency: base_currency(),
         },
         Case {
             label: "CFD: prefix",
@@ -527,7 +528,7 @@ fn build_contract_from_stock_prefix_edge_cases() {
             expected_symbol: "",
             expected_exchange: "IDEALPRO",
             expected_primary: "",
-            expected_currency: "SGD",
+            expected_currency: base_currency(),
         },
         Case {
             label: "FX: keeps only the first two segments",
